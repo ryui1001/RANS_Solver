@@ -18,7 +18,7 @@
 | ツール | 場所 | 備考 |
 |---|---|---|
 | OpenCode CLI 2.2.3 | `~/.local/bin/opencode` | デスクトップ版バイナリのコピー。ローカルLLM(strata)動作確認済 |
-| Superpowers V2 | `~/.config/opencode/opencode.jsonc` の plugin | **要アプリ再起動**で全セッション有効 |
+| Superpowers V2 | `~/.config/opencode/opencode.jsonc` の plugin | ロード確認済(brainstorming 等17スキル) |
 | OpenSpec CLI 1.15.0 | `~/.local/bin/openspec` | オフィシャルインストーラ(ハッシュ検証済) |
 | Bun 1.4.4 | `~/.bun/bin` | 公式インストーラ。`~/.bashrc` に PATH 追記済 |
 | Ralph TUI 0.12.0 | `~/.cache/.bun/bin/ralph-tui` | `~/.local/bin/` に symlink。`doctor --live` で OpenCode 接続確認済 |
