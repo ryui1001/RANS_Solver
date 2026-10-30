@@ -1,0 +1,10 @@
+build/
+results/
+.venv/
+__pycache__/
+*.py[cod]
+.compile-check/
+*.o *.a *.so
+compile_commands.json
+.cache/
+*.log
