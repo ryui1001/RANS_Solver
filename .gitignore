@@ -4,7 +4,9 @@ results/
 __pycache__/
 *.py[cod]
 .compile-check/
-*.o *.a *.so
+*.o
+*.a
+*.so
 compile_commands.json
 .cache/
 *.log
