@@ -1,0 +1,22 @@
+# ls89 (Loehr-Werle Rotor 89) ベンチマーク合否基準 — 承認前 draft
+schema_version = 1
+status = "draft"
+dataset = "ls89"
+criteria_file_reviewed_utc = "2026-11-02"
+
+[approval]
+approved_by = ""
+approved_utc = ""
+basis = """
+未記入。LS89 はファンチ(1990)の測定不確かさ表が正。
+数値比較は mur43–49 の FST/圧力分布と同一測点の再サンプリング方式を
+確定してから閾値を導く(criteria/README.md 手順)。
+"""
+
+[thresholds]
+# 意図的に空
+
+[draft_notes]
+# 比較候補: isentropic work / entropy 子午面分布(mur43–49)、
+# 翼根〜翼頂 pressureDistribution。回転フレーム定数・
+# 翼先クリアランス处理の差に注意(datasets/ls89/README.md §7)。

@@ -1,0 +1,26 @@
+# nasa_tmr_bump3d ベンチマーク合否基準 — 承認前 draft
+schema_version = 1
+status = "draft"
+dataset = "nasa_tmr_bump3d"
+criteria_file_reviewed_utc = "2026-11-02"
+
+[approval]
+approved_by = ""     # 人間承認後に記入
+approved_utc = ""
+basis = """
+未記入。承認手順(criteria/README.md):
+1. 参照データ不確かさ: TMR bump3d 公式ページ・Dambach et al. 実験論文の
+   測定不確かさ(人間入手待ち文献)から抽出
+2. 計算側感受性: 网格収束・格式オーダーの見積り(knowledge/ 文献 ID 付き)
+の 2 点をbasisに閾値を確定する。
+"""
+
+[thresholds]
+# 意図的に空: 根拠なしの閾値を書かない(AGENTS.md)。導出手順は README を見ること。
+
+[draft_notes]
+# 検討中の比較量(値は未設定):
+# - 対称面静圧分布 Cp の最大値・形状(位置/ピーク比較)
+# - 対称面入口・出口全圧損失係数
+# - 対称面上の境界層剥離有無(定性)
+# 参照: datasets/nasa_tmr/README.md §8, knowledge/README.md 011
