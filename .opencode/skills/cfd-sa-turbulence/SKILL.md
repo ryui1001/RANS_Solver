@@ -21,12 +21,12 @@ metadata:
 1. ゼロ方程式極限: 分子粘性のみで Poiseuille/Couette が laminar 解に一致
 2. 平板翼型 zero-pressure-gradient: 壁則 u+=f(y+) と \tildeν 分布が
    001 の図と定性一致(定量は後で基準化)
-3. 後向き段差 or TMR bump 剥離: 再付着点の网格依存を確認
+3. 後向き段差 or TMR bump 剥離: 再付着点の格子依存を確認
    (cfd-grid-convergence スキル)
 4. conformability 検査: 均一流に乱流源項が入らないこと(機械精度)
 
 ## 既知の落とし穴
 - 壁距離の再計算タイミング(毎反復 vs 初回)で \tildeν 壁値がずれる
-- 回転源項(Cor里olis)を入れると \tildeν 方程式にも移行項が出る
+- 回転源項(コリオリ)を入れると \tildeν 方程式にも移行項が出る
   (Spalart 1996 系、Bardina)。入れるなら OpenSpec で別タスクに
 - 渦粘性比 \tildeν/ν > 3e4 が出たら解ではなく数値の異常
