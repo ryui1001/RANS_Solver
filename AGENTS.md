@@ -36,12 +36,22 @@
 - `third_party/` を増やす時は必ず `docs/conventions/third-party-licenses.md` の
   手順に従い、ライセンス記録を追加する。
 
+## データ・文献の扱い(Phase 2 で追加)
+
+- `datasets/*/README.md` がベンチマークの台帳。生データ(zip/tar.gz/p3d/pdf など)は
+  改変せず、Git に入れない(`.gitignore` 済み・`datasets/CHECKSUMS.sha256` で照合)。
+  復元は各 README の出典 URL から。
+- 検証合格基準は `validation/criteria/` に置き、**開発コードと同じコミットで
+  変更しない。基準の緩和には人間の承認が必要**(根拠を criteria 内に明記)。
+- 文献は `knowledge/README.md` の索引が正。物理実装はその文献 ID(001 等)か
+  文献名をコメントに書くこと。ペイウォール文献は索引の「人間入手待ち」表を確認。
+
 ## 環境の既知の制約
 
-- C++ コンパイラ(g++/clang)は未導入(apt 承認待ち)。コンパイラがない状態で
-  C++ ビルドを試行しない。`docs/environment-setup.md` を確認すること。
+- C++ コンパイラ g++ 15.2.0 / gfortran / OpenMPI は導入済み(2026-11-02 検証)。
+  clang 系は uvx のみ。詳細は `docs/environment-setup.md`。
 - cmake / ninja / clang-format / clang-tidy は `uvx` で利用可能
-  (`uvx clang-format --version` 等)。
+  (`uvx clang-format --version` 等)。ctest は `uvx --from cmake ctest` を使う。
 - ローカルLLM(Strata, http://127.0.0.1:8080)を再起動・多重起動しない。
   GPU メモリは既にほぼ使用中(~45GB×2)。
 

@@ -24,22 +24,35 @@
 | Ralph TUI 0.12.0 | `~/.cache/.bun/bin/ralph-tui` | `~/.local/bin/` に symlink。`doctor --live` で OpenCode 接続確認済 |
 | cmake / ninja / clang-format / clang-tidy (23.x) | `uvx` 経由 | システム導入は下記の承認待ち |
 
-## 未導入(管理者承認が必要なコマンド)
+## 導入済み(管理者承認済み・人間が sudo 実行 / 2026-11-02 検証)
 
-以下のコマンドは **未実行**。実行には sudo が必要なので、人間の承認後に手動で実行する。
+| ツール | 検証結果 |
+|---|---|
+| g++ / gcc 15.2.0, GNU Make 4.4.1 | `g++ --version` OK。C++20 ソートテスト PASS(std::format 可、std::print は C++23 のため不可) |
+| gfortran 15.2.0, OpenMPI(mpif90), libhypre-dev | `gfortran --version` / `which mpif90` OK |
+| bubblewrap | `bwrap --version` OK(Ralph 等のサンドボックス用) |
+| poppler-utils(pdftotext 26.01.0) | 論文テキスト化に使用。`pdftotext -v` OK |
+
+### 検証に使用したスモークテスト(再現手順)
 
 ```bash
-# 1. C++ ビルド基盤(最重要: ソルバー開発の前提)
-sudo apt update
-sudo apt install -y build-essential          # g++ / gcc / make
-# 理由: C++ ソルバーのコンパイルに必須。現状 g++/clang が存在しない
-# 影響: システム全体にコンパイラを追加(既存環境への影響は小さい)
+mkdir -p /tmp/opencode/smoke && cd /tmp/opencode/smoke
+# C++20 + CMake + CTest の一連確認(2026-11-02 PASS)
+printf 'int main(){return 0;}\n' > main.cpp
+cat > CMakeLists.txt <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(smoke CXX)
+add_executable(smoke main.cpp)
+enable_testing()
+add_test(NAME run COMMAND smoke)
+EOF
+uvx cmake -B build -G "Unix Makefiles" && uvx cmake --build build
+uvx --from cmake ctest --test-dir build   # 1/1 Test PASS
+```
 
-# 2. Fortran(外部ベンチコード・古い参照ソルバーのビルドに必要になる可能性)
-sudo apt install -y gfortran libopenmpi-dev openmpi-bin libhypre-dev
-# 理由: ベンチマーク/参照コードに Fortran・MPI 利用の見込み
-# 影響: MPI/HYPRE をシステムに追加。不要と判断するなら後回し可
+## 未実施(承認待ちのまま保留)
 
+```bash
 # 3. 最新 LLVM ツールチェーン(clang-format/tidy をシステム導入したい場合)
 #    uvx で代替済のため必須ではない。必要になるまで保留でよい
 sudo mkdir -p /etc/apt/keyrings
