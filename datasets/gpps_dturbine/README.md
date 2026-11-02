@@ -1,0 +1,78 @@
+# GPPS D-Turbine — ETH Zurich LEC 1.5 段軸流タービン(申請待ち・文書のみ)
+
+**注意: データは未受領。本フォルダは公開文書のみ(フォーマット推測・パースコード作成禁止)。**
+
+## 1. 正式名称・ID
+GPPS Data Set「ETH Zurich: D-Turbine — 1.5 stage high work axial turbine」。
+ETH Zurich Laboratory for Energy Conversion (LEC) の 1.5 段、アンシュラウド
+(翼先クリアランスあり)軸流タービン。NGV + 回転子 + 2 段目ステータ。
+
+## 2. 出典 URL
+- GPPS データセット一覧: https://gpps.global/data-sets/
+- 本ケース利用契約(公開 PDF・取得済み):
+  `Agreement-governing-data-sets_ETH.pdf`
+  (元 URL: https://gpps.global/wp-content/uploads/2021/03/Agreement-governing-data-sets_ETH.pdf)
+
+## 3. ライセンス(契約書の要点)
+- データは LEC の所有物。**個人利用のみ**(企業利用不可)、第三者再配布は
+  LEC の書面許可が必要
+- 公開リリースまでの間、データおよびその解析結果の出版は、受領登録者本人が
+  著者である場合に限り可能
+- 無償・as-is。ETH に免責。準拠法はスイス法(チューリッヒ市裁判所専属管轄)
+- **引用必須**: Behr T., Kalfas A.I., Abhari R.S., 2007, "Unsteady Flow Physics
+  and Performance of a One-and-1/2-Stage Unshrouded Axial Turbine",
+  ASME J. Turbomachinery 129(2) (GT2006-90959)
+
+## 4. 内容記述(公式ページ記載のまま)
+- 翼列全体の 3D 翼形状(NGB、回転子、2 段目ステータ)が提供対象
+- 測定位置: NGV 入口 / 回転子入口 / 回転子出口 / 2 段目ステータ出口
+- 計測: 2 センサ FRAP 非定常(時間平均・位相ロック平均)、4 センサ FRAP
+  (+完全非定常、プロード径 3/4/5mm)、FENT 非定常エントロピー probes。
+  いずれも 1 翼周期あたり 1500〜2000 点級、通常 2 運転点
+- FRAP: 全圧・静圧・速度・全温(定常)・各種流れ角の局所非定常。
+  FENT: 全圧・全温の局所非定常
+- 高速高仕事量タービンであり、翼先クリアランス漏れとロータ/ステータ
+  干渉が主要論点(引用論文 Behr et al. 2007 参照)
+
+## 5. メッシュ情報
+**未受領のため不明**。翼形状(CAD)が提供されるとのみ記載されている。
+受領後に本項を実データで更新すること。推測で形式を書かないこと。
+
+## 6. 参照データ
+**未受領(人間が GPPS へ申請中)**。受領プロセス:
+1. 人間が GPPS 技術会議登録または LEC への申請で受領者登録(個人)
+2. 契約書への署名(ETH が写しを保持。本リポジトリには署名済み契約を置かない)
+3. データ受領 → このフォルダに生データ保存(Git 管理対象外にするか個別判断)
+**受領前はいかなる検証コード・パーサも書かない。**
+
+## 7. 必要ソルバー機能(推測でなくデータ特徴から必然なもののみ)
+3D 圧縮 RANS、回転座標 or 多段連成(回転子あり)、翼先クリアランスを持つ
+3D 翼列、非定常または mixing-plane 定常近似。プロード面での全圧・全温・
+流れ角比較にはポストプロセスでの等時間面サンプリングが必要。
+
+## 8. 比較方法(受領後に確定)
+時間平均/位相ロック平均のプロードデータに対し、対応する定常(mixing-plane)
+または非定常計算から同一断面・同一周方向分解の量を比較。
+1 段目/回転子の性能(压力比・効率)は 0D/1D 整理で比較。
+
+## 9. 受入基準
+**PENDING(データ未受領のため設定不可)**。受領後、実験不確かさと
+プロード補正(探針較正・三次元効果)を検討してから人間承認で設定。
+
+## 10. 取得状況
+**mesh: PENDING / reference solution: PENDING**(人間申請待ち。文書のみ取得済)
+
+## 11. 引用情報
+- Behr, Kalfas, Abhari (2007), ASME J. Turbomachinery 129(2)(契約上の必須引用)
+- GPPS Data Sets page (accessed 2026-11-02)
+
+## 12. 更新日・検証コマンド
+2026-11-02 公開文書取得。検証:
+`pdftotext Agreement-governing-data-sets_ETH.pdf - | head` で契約書本文が
+読めること。公式ページ https://gpps.global/data-sets/ の該当セクション。
+
+## 13. 既知問題
+- 公開リリーススケジュール(「release schedule」)はページに文言はあるが
+  時限表そのものは掲載が見つからない → 受領可否は人間が GPPS/LEC に直接確認
+- 受領まで本ケースは検証計画の PENDING 項目。検証順序の設計上、Aachen で
+  MRP/多段機能の検証を先行させる(datasets/su2_aachen/README.md 参照)
