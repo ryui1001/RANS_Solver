@@ -1,0 +1,18 @@
+# 検証・データ処理用 Python 環境(py/ に限る)。実行はプロジェクト直下 .venv。
+# 作成: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e py
+[project]
+name = "rans-verification"
+version = "0.1.0"
+description = "Verification and data processing for the RANS_Solver project"
+requires-python = ">=3.12"
+dependencies = ["numpy", "pandas", "openpyxl", "matplotlib"]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "mypy"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["verification"]

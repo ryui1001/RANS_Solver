@@ -1,0 +1,9 @@
+# docs/conventions/cpp-style.md が正。ここはその機械設定。
+---
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+AllowShortFunctionsOnASingleLine: Inline
+PointerAlignment: Left
+DerivePointerAlignment: false
+IncludeBlocks: Preserve

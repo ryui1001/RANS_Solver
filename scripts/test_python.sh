@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Python 検証テスト: pytest を .venv があればそれで、無ければ uvx で実行。
+# 使い方: scripts/test_python.sh [pytest 追加引数...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ! -d py/verification ]]; then
+  echo "SKIP: py/verification が無い" >&2
+  exit 2
+fi
+# git ls-files ではなく find: 未コミットの新作テストも対象に含める必要がある
+mapfile -t TESTS < <(find py/verification -name 'test_*.py' 2>/dev/null)
+if [[ ${#TESTS[@]} -eq 0 ]]; then
+  echo "SKIP: pytest 収集対象のテストファイルが無い"
+  exit 2
+fi
+if [[ -x .venv/bin/pytest ]]; then
+  exec .venv/bin/pytest py/verification "$@"
+else
+  exec uvx --with pytest --with numpy pytest py/verification "$@"
+fi

@@ -1,0 +1,10 @@
+# clang-tidy 設定。ソルバー実装時に warning を拡大する(最初は最小構成)。
+Checks: >
+  bugprone-*,
+  performance-*,
+  readability-misleading-indentation,
+  readability-simplify-boolean-expr
+
+WarningsAsErrors: 'bugprone-*'
+HeaderFilterRegex: '(src|include)/.*'
+FormatStyle: file
