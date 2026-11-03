@@ -19,4 +19,4 @@ basis = """
 [draft_notes]
 # 比較候補: isentropic work / entropy 子午面分布(mur43–49)、
 # 翼根〜翼頂 pressureDistribution。回転フレーム定数・
-# 翼先クリアランス处理の差に注意(datasets/ls89/README.md §7)。
+# 翼先クリアランス处理の差に注意(datasets/benchmarks/ls89/README.md §7)。

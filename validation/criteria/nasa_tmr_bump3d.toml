@@ -23,4 +23,4 @@ basis = """
 # - 対称面静圧分布 Cp の最大値・形状(位置/ピーク比較)
 # - 対称面入口・出口全圧損失係数
 # - 対称面上の境界層剥離有無(定性)
-# 参照: datasets/nasa_tmr/README.md §8, knowledge/README.md 011
+# 参照: datasets/benchmarks/nasa_tmr/README.md §8, knowledge/README.md 011

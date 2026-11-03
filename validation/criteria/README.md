@@ -11,7 +11,7 @@
 |---|---|
 | `schema_version` | 現在 1 |
 | `status` | `draft`(人間承認前・合否判定に使わない)/ `approved` |
-| `dataset` | 対象ベンチマーク(datasets/README.md の ID と対応) |
+| `dataset` | 対象ベンチマーク(datasets/benchmarks/README.md の ID と対応) |
 
 ## 閾値の定め方(未承認の暫定値を書かないための手順)
 
@@ -41,3 +41,7 @@
 
 外部への配置・権限設計は人間作業(H)依頼済み。缓解(緩和)・閾値の確定自体は
 人間の承認が必須のまま(draft 間は skip 扱い)。
+
+## 2026-11-03の配置変更
+
+基準TOMLの内容・承認対象ハッシュは変更していない。TOML内の旧参照パスdatasets/ls89/とdatasets/nasa_tmr/は、それぞれdatasets/benchmarks/ls89/とdatasets/benchmarks/nasa_tmr/に読み替える。書誌・物理内容の修正は今回の配置変更と分離してレビューする。
