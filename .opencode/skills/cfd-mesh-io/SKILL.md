@@ -30,5 +30,5 @@ metadata:
 - 対称流が対称でない: メッシュ対称性の不一致が最頻(数値のせいではない)
 
 ## 既存実資産
-- `datasets/ls89/repo/p3d2gmsh.py`(p3d→msh 変換の参照実装)
-- `datasets/nasa_tmr/` .nmf(座標は PENDING 継続 — human_actions 参照)
+- `datasets/benchmarks/ls89/repo/p3d2gmsh.py`(p3d→msh 変換の参照実装)
+- `datasets/benchmarks/nasa_tmr/` .nmf(座標は PENDING 継続 — human_actions 参照)

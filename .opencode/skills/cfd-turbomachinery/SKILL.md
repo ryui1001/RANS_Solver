@@ -12,7 +12,7 @@ metadata:
 - 性能係数: 全圧比 π_t、全圧効率 η_t、流量関数。仕事は rothalpy または
   Euler 仕事 (r V_θ) の段差から — **どの基準か必ず仕様へ書く**
 - 照合例: SU2 Aachen cfg の ROTATING_FRAME = -366.52 rad/s、
-  MACH_MOTION 0.35(datasets/su2_aachen/ 参照。実数値のソース)
+  MACH_MOTION 0.35(datasets/benchmarks/su2_aachen/ 参照。実数値のソース)
 
 ## 回転座標の実装
 1. 相対速度 w = u - Ω×r で通量を書く(絶対速度版から変換ミスを防ぐ)
@@ -32,4 +32,4 @@ metadata:
 ## デバッグ順
 1. 1 段ロータのみ + 壁なし: rothalpy が流線上保存されているか
 2. 段間面の質量流量が両側で一致するか(符号規約含む)
-3. 性能係数が実験の誤差バーに入るか(datasets/*/README.md §9)
+3. 性能係数が実験の誤差バーに入るか(datasets/benchmarks/*/README.md §9)

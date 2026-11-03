@@ -38,7 +38,7 @@
 
 ## データ・文献の扱い(Phase 2 で追加)
 
-- `datasets/*/README.md` がベンチマークの台帳。生データ(zip/tar.gz/p3d/pdf など)は
+- `datasets/benchmarks/*/README.md` がベンチマークの台帳。生データ(zip/tar.gz/p3d/pdf など)は
   改変せず、Git に入れない(`.gitignore` 済み・`datasets/CHECKSUMS.sha256` で照合)。
   復元は各 README の出典 URL から。
 - 検証合格基準は `validation/criteria/` に置き、**開発コードと同じコミットで
@@ -60,3 +60,12 @@
 - 会話内開発: OpenCode + Superpowers skills(brainstorming, TDD, debugging 等)
 - ループ開発(認定制): Ralph TUI(`ralph-tui`)。有効化する際は人間が明示的に指示する。
 - 仕様管理: OpenSpec CLI(`openspec`)。`openspec/specs` が正、`docs/specs/` は補完資料。
+
+## ディレクトリの責務（2026-11-03整理）
+
+- 外部ベンチマーク原本と台帳は `datasets/benchmarks/`、論文PDF・要約・参照対応は `knowledge/`。
+- 実装計画・実装レポート・環境構築記録は `docs/`。旧 `setup/` は `docs/setup/`。
+- `src/` はソルバー本体、`include/rans/` は公開ヘッダ、`main/` はケース別の入力・境界条件・解析・出力の実行入口。
+- 環境確認用コードは `tests/smoke/`。ソルバー実装と混在させない。
+- 計算・前処理の生成物は `results/`、再生成可能なビルドは `build/`。
+- チェックサム照合はリポジトリルートで `sha256sum -c datasets/CHECKSUMS.sha256`。

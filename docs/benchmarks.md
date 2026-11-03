@@ -1,7 +1,7 @@
 # ベンチマーク検証計画
 
-データ台帳の正は `datasets/README.md`(13 項目カタログ)と各
-`datasets/<id>/README.md`。本文書は**検証の順序・各本が検証する
+データ台帳の正は `datasets/benchmarks/README.md`(13 項目カタログ)と各
+`datasets/benchmarks/<id>/README.md`。本文書は**検証の順序・各本が検証する
 ソルバー機能・比較方法**の計画を立てる。合否は criteria と
 `results/validation/` の証跡でのみ主張する(cfd-validation-protocol)。
 

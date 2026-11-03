@@ -7,7 +7,7 @@
 ## 全体構成
 
 ```
-mesh (datasets/* → py/processing で内部形式化)
+mesh (datasets/benchmarks/* → py/processing で内部形式化)
   → C++ ソルバ本体 (src/、圧縮性 RANS・セル中心 FVM)
   → results/ (解・残差履歴 CSV・整合性の取れた実行メタデータ)
   → py/verification (比較テスト) × validation/criteria (閾値)
@@ -49,7 +49,7 @@ mesh (datasets/* → py/processing で内部形式化)
 | 系統 | 目的 | 実体 |
 |---|---|---|
 | MMS | 離散の次数が理論通りか(数値バグ検出) | cfd-mms-verification スキル。criteria は次数下限のみ・導出可能なので初期から approved 可 |
-| ベンチマーク | 実対象流との比較 | cfd-validation-protocol スキル + datasets/*/README.md §8。基準 draft の間は skip |
+| ベンチマーク | 実対象流との比較 | cfd-validation-protocol スキル + datasets/benchmarks/*/README.md §8。基準 draft の間は skip |
 
 ## ディレクトリ規約
 

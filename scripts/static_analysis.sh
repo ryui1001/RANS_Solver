@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILD_DIR="${1:-build}"
-mapfile -t FILES < <(find src -name '*.cpp' -type f 2>/dev/null)
+mapfile -t FILES < <(find src main tests -name '*.cpp' -type f 2>/dev/null)
 if [[ ${#FILES[@]} -eq 0 ]]; then
   echo "SKIP: 解析対象の C++ ソースが無い"
   exit 2

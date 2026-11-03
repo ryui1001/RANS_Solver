@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MODE="${1:-check}"
-mapfile -t FILES < <(find src include \( -name '*.cpp' -o -name '*.hpp' \) -type f 2>/dev/null)
+mapfile -t FILES < <(find src include main tests \( -name '*.cpp' -o -name '*.hpp' \) -type f 2>/dev/null)
 if [[ ${#FILES[@]} -eq 0 ]]; then
   echo "SKIP: 整形対象の C++ ファイルが無い"
   exit 2

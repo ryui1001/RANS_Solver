@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A3: 資源制限(CPU時間 / 経過時間 / RAM / 並列数 / 子プロセス終了)の小規模模擬試験。
-# 対応手順: setup/phase2_completion_procedure.md A3 / 記録: docs/sandbox_limits.md
+# 対応手順: docs/setup/phase2_completion_procedure.md A3 / 記録: docs/sandbox_limits.md
 # 注意: ここで設定する上限は「安全な小規模試験用」の値であり、CFD 本番の格子・並列数とは
 #       区別する(docs/sandbox_limits.md の表を参照)。
 set -u

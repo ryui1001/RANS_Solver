@@ -27,4 +27,4 @@ metadata:
 - 境界層内 refine と翼周り refine を混ぜない(異方収束は p を壊す)
 - 渦粘性比 1〜3 の領域が残る場合、RANS 定常解自体が格子依存が強い。
   収束したふりをしない
-- ベンチマーク毎の手順は datasets/<id>/README.md §8 を正とする
+- ベンチマーク毎の手順は datasets/benchmarks/<id>/README.md §8 を正とする

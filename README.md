@@ -1,34 +1,34 @@
 # RANS_Solver
 
-3次元圧縮性 RANS 求解器の開発プロジェクト。
-
-- **ソルバー本体**: C++
-- **検証・データ処理**: Python
-- **開発方式**: AIエージェント(OpenCode + ローカルLLM)による自律開発。人間は承認と境界管理を担当する。
-
-## 現在の状態
-
-環境準備フェーズ(2026-10-31)。ソルバー本体はまだ実装しない。
+3次元圧縮性RANSソルバーの自律開発プロジェクト。現在は環境準備段階で、ソルバー本体は未実装。
 
 ## ディレクトリ構成
 
 | パス | 内容 |
 |---|---|
-| `docs/conventions/` | コーディング規約・テスト規約・Git規約・ライセンス方針 |
-| `docs/specs/` | 設計仕様・要件(詳細は `openspec/` と連携) |
-| `docs/devlog/` | 作業日誌(年月/日付単位) |
-| `docs/environment-setup.md` | 開発環境の現状と管理者承認待ちコマンド |
-| `include/rans/` | C++ ヘッダー |
-| `src/rans/` | C++ ソース |
-| `tests/unit/` `tests/regression/` | 単体テスト・回帰テスト |
-| `py/verification/` | Python 検証スクリプト |
-| `py/processing/` | Python データ処理 |
-| `benchmarks/` | ベンチマークデータ・参照解 |
-| `literature/` | 文献・参考資料 |
-| `third_party/` | 外部依存(ライセンス記録必須) |
-| `openspec/` | OpenSpec 仕様管理 |
+| datasets/benchmarks/ | 外部から取得したベンチマーク・形状・メッシュ・実験値・設定と出典台帳 |
+| knowledge/ | 論文PDF、要約、数値手法と文献の対応表 |
+| docs/ | 実装計画・レポート・開発記録・規約 |
+| docs/setup/ | 既存setup/から移動した環境構築計画・報告 |
+| src/ | ソルバー本体のC++実装 |
+| main/ | ケース別の入力読取り・境界条件設定・解析・出力の実行プログラム |
+| include/rans/ | ソルバーの公開C++ヘッダ |
+| tests/ | C++単体・回帰テスト、環境確認用smoke |
+| py/ | Pythonのデータ処理・検証 |
+| scripts/ | ビルド・品質検査・隔離・検証の実行スクリプト |
+| validation/ | 合否基準・承認情報・結果スキーマ |
+| openspec/ | 仕様・タスクの正本 |
+| .opencode/ | OpenCodeスキルとコマンド |
+| third_party/ | 外部依存のライセンス記録 |
+| results/ | 計算・検証ログと生成結果（Git対象外） |
+| build/ | 再生成できるビルド成果物（Git対象外） |
 
-## 開発を始める前に
+benchmarksはユーザー指定の綴り。原本は改変せず、大容量データ・制限付きデータをGitへ登録しない。
 
-1. `AGENTS.md` と `docs/conventions/` を読む
-2. `docs/environment-setup.md` で環境の制約(C++コンパイラ未導入等)を確認する
+## 開発前に読むもの
+
+1. AGENTS.mdとdocs/conventions/
+2. docs/setup/readiness_report.mdとdocs/setup/human_actions_required.md
+3. docs/setup/phase2_completion_procedure.md
+
+古い報告の判定は作成時点のもの。フォルダ整理は環境構築の完了や実装開始の承認を意味しない。Strataの変更、ソルバー実装、ralph-tui runは行わない。

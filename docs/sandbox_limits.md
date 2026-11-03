@@ -1,6 +1,6 @@
 # 隔離と資源制限の実測記録(A3)
 
-対応手順: `setup/phase2_completion_procedure.md` A3 / 実施: 2026-11-03
+対応手順: `docs/setup/phase2_completion_procedure.md` A3 / 実施: 2026-11-03
 再現スクリプト: `scripts/sandbox/isolation_bwrap.sh`, `scripts/sandbox/resource_limits.sh`,
 `scripts/sandbox/loop_stop_demo.py`
 測定ログ: `results/sandbox/20261103T050000Z/`(gitignore 済み。要点は本書にも記載)

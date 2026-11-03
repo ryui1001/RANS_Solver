@@ -112,5 +112,5 @@ PDF は `papers/` に保存（Git には登録しない — `.gitignore` 参照�
 | Dambach et al. (2000) 3D bump 実験 | 上記。データ取得とセットで人間依頼 |
 
 備考: TMR の 3D bump-in-channel 検証データ（数値解・メッシュ）は
-`datasets/nasa_tmr/` で取得済み。上記有料文献の実装上の要点は
+`datasets/benchmarks/nasa_tmr/` で取得済み。上記有料文献の実装上の要点は
 FUN3D/CFL3D マニュアルと NASA ガイドでほぼ代替できる。

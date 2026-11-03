@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A3: 自律ループ停止機構の模擬試験(手順書 setup/phase2_completion_procedure.md A3)。
+"""A3: 自律ループ停止機構の模擬試験(手順書 docs/setup/phase2_completion_procedure.md A3)。
 
 タイムアウト / 連続失敗 / 進展なし / 反復上限 の 4 種類の停止条件を、
 小規模な模擬タスクで実測し、停止理由・再試行回数・進展の定義を JSON で出力する。

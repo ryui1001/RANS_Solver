@@ -13,6 +13,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # target_include_directories(rans PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 enable_testing()
+add_subdirectory(tests/smoke)
 add_test(NAME harness_smoke COMMAND ${CMAKE_COMMAND} -E echo "harness ok")
 set_tests_properties(harness_smoke PROPERTIES
   PASS_REGULAR_EXPRESSION "harness ok")

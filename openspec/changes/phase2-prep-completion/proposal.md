@@ -2,7 +2,7 @@
 
 ## Why
 
-Phase 2 の環境・準備成果物は完成したはずだが、人間レビュー(setup/phase2_completion_procedure.md 2026-11-03)で
+Phase 2 の環境・準備成果物は完成したはずだが、人間レビュー(docs/setup/phase2_completion_procedure.md 2026-11-03)で
 検証基盤と記載に未修正の欠陥が見つかった: 全体判定が checks を含まない、終了コード2の一律skip化、
 古いビルド成果の誤用、承認メタデータなしの approved 文字列、隔離・資源制限の実測証拠なし、
 文献・ベンチマーク記載の不整合。自律開発ループ開始前にこれを実データで補正し、
@@ -32,4 +32,4 @@ Phase 2 の環境・準備成果物は完成したはずだが、人間レビュ
 
 - Affected specs: validation-harness, criteria-protection, autonomous-sandbox, reference-catalog
 - Affected code: scripts/validation_runner.py, scripts/check_criteria_change.sh, py/verification/(テスト),
-  validation/criteria/, setup/*, docs/*, .opencode/skills/*, datasets/*/README.md, knowledge/README.md
+  validation/criteria/, docs/setup/*, docs/*, .opencode/skills/*, datasets/benchmarks/*/README.md, knowledge/README.md

@@ -8,7 +8,7 @@ metadata:
 # 検証プロトコル(ベンチマーク 1 本の完走)
 
 ## 順番(飛ばさない)
-1. **台帳確認**: `datasets/<id>/README.md` の 13 項目を読む。mesh/reference
+1. **台帳確認**: `datasets/benchmarks/<id>/README.md` の 13 項目を読む。mesh/reference
    の取得状況が PENDING なら、ここで検証は始められない → readiness 表は
    PENDING のまま。データなしで「検証済み」と書かない
 2. **前処理**: 生データは改変しない(AGENTS.md)。変換は
@@ -22,7 +22,7 @@ metadata:
    `validation/criteria/README.md`。開発コミットと分離する
 6. **記録**: devlog へ実施・コマンドと結果・次点。readiness 表を更新
 
-## 比較の型(datasets/*/README.md §8 に応じて)
+## 比較の型(datasets/benchmarks/*/README.md §8 に応じて)
 - 分布量(Cp, Mach, y+): 同一測線へ再サンプリング → 平均絶対誤差と
   最大誤差の両方。可視化図は results/ に PNG で出す(コミットしない)
 - 積分値(抗力、圧力比、効率): 単一値 + 実験不確かさ + 格子感度(GCI)を並べる

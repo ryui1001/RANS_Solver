@@ -20,7 +20,7 @@ fi
 mapfile -t CRIT <<< "$CRIT_OUT"
 echo "criteria 変更検出:"
 printf '  %s\n' "${CRIT[@]}"
-if ! DEV_OUT=$(git diff --name-only "$RANGE" -- 'src/' 'include/' 'py/'); then
+if ! DEV_OUT=$(git diff --name-only "$RANGE" -- 'src/' 'include/' 'main/' 'tests/' 'py/'); then
   echo "NG: 開発コード差分の取得に失敗(git diff --name-only ${RANGE})" >&2
   exit 1
 fi

@@ -75,4 +75,4 @@ ETH Zurich Laboratory for Energy Conversion (LEC) の 1.5 段、アンシュラ�
 - 公開リリーススケジュール(「release schedule」)はページに文言はあるが
   時限表そのものは掲載が見つからない → 受領可否は人間が GPPS/LEC に直接確認
 - 受領まで本ケースは検証計画の PENDING 項目。検証順序の設計上、Aachen で
-  MRP/多段機能の検証を先行させる(datasets/su2_aachen/README.md 参照)
+  MRP/多段機能の検証を先行させる(datasets/benchmarks/su2_aachen/README.md 参照)

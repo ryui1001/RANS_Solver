@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A3: bwrap(bubblewrap 0.11.1)による書き込み隔離の実測試験。
-# 対応手順: setup/phase2_completion_procedure.md A3 / 記録: docs/sandbox_limits.md
+# 対応手順: docs/setup/phase2_completion_procedure.md A3 / 記録: docs/sandbox_limits.md
 # 規約:
 #   - 外側の試験ファイルは承認済み一時領域 /tmp/opencode/sandbox_a3/ のみ(実ユーザーファイルを対象にしない)。
 #   - ルートは --ro-bind で読取専用にし、許可した書き込み先だけ --bind で上書き許可する。
