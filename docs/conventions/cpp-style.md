@@ -23,7 +23,7 @@
 ## レイアウトとイデオーム
 
 - インデント 4スペース、波括弧は同一行制御・関数で新行(K&R 混在不可、`.clang-format` 準拠)。
-- ヘッダーは `include/rans/`、実装は `src/rans/` に `rans/` プレフィックス付きで対応させる。
+- ヘッダーは `src/include/rans/`、実装は `src/rans/` に `rans/` プレフィックス付きで対応させる。
 - ガードは `#pragma once`。インクルード順: 対応ヘッダー→C標準→C++標準→プロジェクト→第三者。
 - 生 `new/delete` 禁止。所有は `std::unique_ptr`、共有は根拠がある場合のみ `std::shared_ptr`。
 - 数値コードの熱経路(セルループ)は SoA または固定長 `std::array` を優先し、

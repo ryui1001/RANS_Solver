@@ -8,7 +8,7 @@ metadata:
 # メッシュ I/O と品質検査
 
 ## 読み込みの実装原則
-- パーサは 1 ファイル形式 1 クラス、`py/processing/reader.py` に一元化
+- パーサは 1 ファイル形式 1 クラス、`tools/processing/reader.py` に一元化
   (python-style.md)。C++ ソルバー側は内部バイナリ形式のみ読み、
   テキスト形式変換は Python 側で行う
 - 生データ(datasets/)は入力専用に読み、出力は results/ か build/ に

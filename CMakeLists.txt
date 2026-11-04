@@ -10,7 +10,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ソルバー実装時: src/rans を有効化し、include/rans を公開ヘッダとして登録する。
 # add_subdirectory(src/rans)
-# target_include_directories(rans PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# target_include_directories(rans PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/include)
 
 enable_testing()
 add_subdirectory(tests/smoke)

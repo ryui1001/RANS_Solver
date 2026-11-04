@@ -12,14 +12,14 @@ metadata:
    の取得状況が PENDING なら、ここで検証は始められない → readiness 表は
    PENDING のまま。データなしで「検証済み」と書かない
 2. **前処理**: 生データは改変しない(AGENTS.md)。変換は
-   `py/processing/` のスクリプトで生データ→内部形式を毎回再生成できる形に
+   `tools/processing/` のスクリプトで生データ→内部形式を毎回再生成できる形に
 3. **計算実行**: sol 結果は `results/`(git 除外)。実行コマンド・メッシュ・
    自由流条件・反復数・残差履歴 CSV を results/ にそろうように出す
-4. **比較**: `py/verification/test_<dataset>_*.py` を追加。閾値は
-   `validation/criteria/<dataset>.toml` から読む(**テストに直書き禁止**)。
+4. **比較**: `tests/verification/test_<dataset>_*.py` を追加。閾値は
+   `tests/criteria/<dataset>.toml` から読む(**テストに直書き禁止**)。
    criteria が draft なら check は skip になり、**pass と報告しない**
 5. **基準の確定**: draft→approved の変更は人間承認。手順は
-   `validation/criteria/README.md`。開発コミットと分離する
+   `tests/criteria/README.md`。開発コミットと分離する
 6. **記録**: devlog へ実施・コマンドと結果・次点。readiness 表を更新
 
 ## 比較の型(datasets/benchmarks/*/README.md §8 に応じて)

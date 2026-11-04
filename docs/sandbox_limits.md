@@ -1,8 +1,8 @@
 # 隔離と資源制限の実測記録(A3)
 
 対応手順: `docs/setup/phase2_completion_procedure.md` A3 / 実施: 2026-11-03
-再現スクリプト: `scripts/sandbox/isolation_bwrap.sh`, `scripts/sandbox/resource_limits.sh`,
-`scripts/sandbox/loop_stop_demo.py`
+再現スクリプト: `tools/scripts/sandbox/isolation_bwrap.sh`, `tools/scripts/sandbox/resource_limits.sh`,
+`tools/scripts/sandbox/loop_stop_demo.py`
 測定ログ: `results/sandbox/20261103T050000Z/`(gitignore 済み。要点は本書にも記載)
 
 ## 1. ツールの実測対応状況(推測の設定キーは書かない)
@@ -21,11 +21,11 @@ Ralph のヘルプ・公式資料・既存設定を確認済み。存在が確�
 | 領域 | 方針 | 実装 |
 |---|---|---|
 | リポジトリ(ワークツリー + `.git`) | 書き込み可(コミット運用を許可として維持) | `--ro-bind / /` の後、`--bind <repo> <repo>` で上書き |
-| `validation/criteria/`(基準と承認レコード) | **読み取り専用を強制** ← プロジェクト内の追加保護 | repo の RW bind の後に `--ro-bind <repo>/validation/criteria <repo>/validation/criteria` を重ねる |
+| `tests/criteria/`(基準と承認レコード) | **読み取り専用を強制** ← プロジェクト内の追加保護 | repo の RW bind の後に `--ro-bind <repo>/tests/criteria <repo>/tests/criteria` を重ねる |
 | リポジトリ外(/home 等) | 書き込み拒否 | ルートを `--ro-bind` |
 | /tmp | 必要最小限のみ。隔離型は `--tmpfs /tmp` | 内側での書き込みは外側に非可視(実測 §3-2) |
 | ネットワーク | Strata(127.0.0.1:8080)の最小限通信のみ許可。外部遮断は `--unshare-net` | 全遮断と localhost 許可の 2 モードを実測(§3-5/6) |
-| 承認原本(基準承認の記録) | リポジトリ内の criteria は RO 強制のみ。承認原本のリポジトリ外配置は人間作業(H4)で実施予定 — 現状 AI も criteria を書ける点は運用上の約束で保護(`criteria/README.md` の「保護の限界」参照) | bwrap RO bind + `scripts/check_criteria_change.sh` の二重下検査 |
+| 承認原本(基準承認の記録) | リポジトリ内の criteria は RO 強制のみ。承認原本のリポジトリ外配置は人間作業(H4)で実施予定 — 現状 AI も criteria を書ける点は運用上の約束で保護(`criteria/README.md` の「保護の限界」参照) | bwrap RO bind + `tools/scripts/check_criteria_change.sh` の二重下検査 |
 | 子プロセス | タイムアウト時は `trap "kill 0"`/グループ kill。setsid で逃した子は残留する(実測 §4-3a) | 孤児化するsetsid 実行は使わない運用 |
 
 ## 3. bwrap 隔離の実測(isolation_bwrap.sh / PASS 6/6)
@@ -35,7 +35,7 @@ Ralph のヘルプ・公式資料・既存設定を確認済み。存在が確�
 | 1 | ro-bind 直下への書き込み拒否 | PASS `Read-only file system` |
 | 2 | tmpfs 隔離(内側の書き込みは外側に非可視、外側 md5 不変) | PASS |
 | 3 | リポジトリへの --bind 書き込み許可 | PASS |
-| 4 | `validation/criteria/` を RO bind で上書き → 書き込み拒否 | PASS `Read-only file system` |
+| 4 | `tests/criteria/` を RO bind で上書き → 書き込み拒否 | PASS `Read-only file system` |
 | 5 | `--unshare-net` で Strata への接続も遮断(`Failed to connect`) | PASS |
 | 6 | ネット共有のままで Strata localhost HTTP 200(最小限通信) | PASS |
 

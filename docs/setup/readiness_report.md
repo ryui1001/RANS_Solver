@@ -6,12 +6,12 @@ PASS は再現可能な実行証拠があるものだけ(skip・未実行・ dra
 
 | # | 項目 | 判定 | 証拠・備考 |
 |---|---|---|---|
-| 1 | C++ ツールチェーン + ビルド harness | PASS | `scripts/build.sh`→cmake(uvx)+C++20 スモーク成功。`results/validation/*/logs/build.log` |
-| 2 | Python 検証 harness(.venv+pytest) | PASS | `scripts/test_python.sh -q` → 7 passed(収束処理・CHECKSUMS 検査) |
+| 1 | C++ ツールチェーン + ビルド harness | PASS | `tools/scripts/build.sh`→cmake(uvx)+C++20 スモーク成功。`results/validation/*/logs/build.log` |
+| 2 | Python 検証 harness(.venv+pytest) | PASS | `tools/scripts/test_python.sh -q` → 7 passed(収束処理・CHECKSUMS 検査) |
 | 3 | 整形・静的解析 harness | PASS | format/static_analysis はソース無しで **exit 2=skip** を正しく区別(下記 run 参照)。ソース投入後は実走になる |
-| 4 | 検証パイプライン統合 + 結果スキーマ | PASS | `scripts/run_validation.sh` 完走、overall=pass_with_skips、run.json/summary.md/checks.csv/logs を自動保存 |
-| 5 | 基準保護機構(criteria lint) | PASS | `scripts/check_criteria_change.sh HEAD~1` が criteria 変更を検出・WARN 出力(実測 2026-11-02) |
-| 6 | 文献ライブラリ | PASS | PDF 13 本(001–015、003/004 欠番)+ `knowledge/README.md` 索引(モジュール対応・未取得表)。ペイウォール 6 件は H2 として人間依頼 |
+| 4 | 検証パイプライン統合 + 結果スキーマ | PASS | `tools/scripts/run_validation.sh` 完走、overall=pass_with_skips、run.json/summary.md/checks.csv/logs を自動保存 |
+| 5 | 基準保護機構(criteria lint) | PASS | `tools/scripts/check_criteria_change.sh HEAD~1` が criteria 変更を検出・WARN 出力(実測 2026-11-02) |
+| 6 | 文献ライブラリ | PASS | PDF 13 本(001–015、003/004 欠番)+ `datasets/knowledge/README.md` 索引(モジュール対応・未取得表)。ペイウォール 6 件は H2 として人間依頼 |
 | 7 | ベンチマーク: nasa_tmr_bump3d | PENDING | 公式 CFD 参照解 8 zip 取得済・Checksums 登録済。**グリッド座標が取得不可**(H4)→ 計算実行前は PENDING |
 | 8 | ベンチマーク: ls89 | PASS | Plot3D メッシュ + mur43–49 参照データ + 変換参照実装(p3d2gmsh.py)取得済。VETAG 文献は任意(H2 任意見込み) |
 | 9 | ベンチマーク: su2_aachen | PENDING | 実 cfg 4 枚(回転数・BC 要求仕様は明確)。**メッシュ配布消滅**(H3)、SU2 golden run も未実施 |
@@ -35,4 +35,4 @@ H3(Aachen メッシュ)・H4(TMR 座標)・H5(基準承認)・H1(GPPS)で、
 
 - skip・draft・「実行したが未確認」は PASS にしない
 - 各 PASS にはコマンド出力またはコミット/ログの所在を書く
-- 次回更新時は `scripts/run_validation.sh` の再実行値で #1–#5 を更新する
+- 次回更新時は `tools/scripts/run_validation.sh` の再実行値で #1–#5 を更新する

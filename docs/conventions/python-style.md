@@ -3,7 +3,7 @@
 ## 基本
 
 - Python **3.12 以上**。仮想環境はプロジェクト直下 `.venv`(uv で作成、git 除外)。
-- 依存管理: `pyproject.toml` + `uv lock`(検証用は `py/` 配下にまとめてよい)。
+- 依存管理: `pyproject.toml` + `uv lock`(検証用は `tools/` 配下にまとめてよい)。
 - リンタ/フォーマット: **ruff**(`uvx ruff check` / `uvx ruff format`)、型チェック: **mypy**。
 - 主要ライブラリ: `numpy`, `matplotlib`, `pytest`。科学計算依存は用途を絞って追加する。
 
@@ -11,10 +11,10 @@
 
 - PEP 8 準拠(ruff format が正)。識別子は snake_case、クラスは PascalCase。
 - 公開関数には型ヒント必須。docstring は NumPy 形式(引数・戻り値・参照)。
-- 検証スクリプトは `py/verification/test_*.py`(pytest 収集可)とし、
-  データ処理・可視化の utility は `py/processing/` に置く。
+- 検証スクリプトは `tests/verification/test_*.py`(pytest 収集可)とし、
+  データ処理・可視化の utility は `tools/processing/` に置く。
 - 検証コードは決定的でなければならない: 乱数を使う場合は seed を固定し、記録する。
-- ソルバー出力の読み取りはパーサを一元化する(`py/processing/reader.py`)。
+- ソルバー出力の読み取りはパーサを一元化する(`tools/processing/reader.py`)。
   フォーマット変更は仕様変更として OpenSpec に起こす。
 
 ## データと出力

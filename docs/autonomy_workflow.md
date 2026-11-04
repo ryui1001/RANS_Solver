@@ -16,7 +16,7 @@
 
 1. `openspec new change <id>` で仕様起こし(proposal / specs / design / tasks)
 2. 人間が承認するまで実装しない(承認 = tasks.md の構造まで含む)
-3. 物理の数値は `docs/specs/` の数式と `knowledge/README.md` の文献 ID を
+3. 物理の数値は `docs/specs/` の数式と `datasets/knowledge/README.md` の文献 ID を
    tasks の各項目に対応づける
 4. 実装完了 → `openspec archive` で `openspec/specs/` に反映
 
@@ -25,7 +25,7 @@
 ```
 tasks.md の未チェック項目を 1 つ選ぶ
   → 実装(TDD: 失敗するテストを先に)
-  → scripts/run_validation.sh が fail を出さないことを確認
+  → tools/scripts/run_validation.sh が fail を出さないことを確認
   → tasks.md のチェックを入れ、開発コードと分離したコミットへ
   → docs/devlog/ に追記(実施・検証コマンドと結果・次点)
   → 次のタスク(同じ変更の範囲内でのみ連続可)
@@ -33,7 +33,7 @@ tasks.md の未チェック項目を 1 つ選ぶ
 
 停止条件(いずれかでループを止め人間に報告):
 - 同一タスクで 3 回連続テスト失敗
-- `validation/criteria/` や `datasets/` 生データの変更が必要になった
+- `tests/criteria/` や `datasets/` 生データの変更が必要になった
   (基準緩和は人間承認事項)
 - 担当タスク外のファイル変更が必要になった(スコープ拡大)
 - Strata の起動・多重起動・設定変更が必要になった(禁止事項)
@@ -54,8 +54,8 @@ tasks.md の未チェック項目を 1 つ選ぶ
 
 | 策 | 実体 |
 |---|---|
-| 基準の密かな緩和防止 | `scripts/check_criteria_change.sh` + criteria draft→skip 規則 |
-| 検証の捏造防止 | results/validation/<run_id>/ にログ・JSON を自動保存。skip を pass と区別(validation/schema.md) |
+| 基準の密かな緩和防止 | `tools/scripts/check_criteria_change.sh` + criteria draft→skip 規則 |
+| 検証の捏造防止 | results/validation/<run_id>/ にログ・JSON を自動保存。skip を pass と区別(docs/validation-schema.md) |
 | 未検証の PASS 主張防止 | readiness 報告は PASS/FAIL/PENDING のみ、skip≠PASS |
 | 環境の多重起動防止 | AGENTS.md に Strata 起動禁止を明記 |
 | 作業追跡 | docs/devlog/ + .superpowers/sdd/phase2/progress.md(台帳) |
@@ -67,11 +67,11 @@ tasks.md の未チェック項目を 1 つ選ぶ
 
 | 輪の要素 | 実演内容 |
 |---|---|
-| 実装 | `py/processing/convergence.py`(残差履歴 CSV→対数低下桁数。型ヒント・NumPy docstring 規約準拠) |
-| テスト | `py/verification/test_convergence.py`(決定的・tmp_path 使用・例外系含む 4 件) |
-| 検証 | `scripts/test_python.sh -q` → 7 passed(既存 CHECKSUMS 検査含む) |
+| 実装 | `tools/processing/convergence.py`(残差履歴 CSV→対数低下桁数。型ヒント・NumPy docstring 規約準拠) |
+| テスト | `tests/verification/test_convergence.py`(決定的・tmp_path 使用・例外系含む 4 件) |
+| 検証 | `tools/scripts/test_python.sh -q` → 7 passed(既存 CHECKSUMS 検査含む) |
 | コミット | 1 論理変更 1 コミット(英語命令形) |
-| 副産物 | pytest rootdir が `py/pyproject.toml` で `py/` になることを確認。`py/conftest.py` で `from processing.x import y` 形式のインポート規約を固定(`py` はライブラリ名と衝突するため使用不可) |
+| 副産物 | pytest rootdir が `tools/pyproject.toml` で `py/` になることを確認。`tests/conftest.py` で `from processing.x import y` 形式のインポート規約を固定(`py` はライブラリ名と衝突するため使用不可) |
 
 教訓: タスク記述が「関数 1 つ + テスト」粒度だと 1 輪が短く、
 Ralph の 1 エントリーに収まりよい。実装フェーズの tasks.md は

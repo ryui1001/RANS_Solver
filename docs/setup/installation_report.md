@@ -24,7 +24,7 @@
 - clang コンパイラ一式 → clang-format/tidy は uvx で足りるため不要
 - scipy 等の変更中 — 必要になった時点で venv に追加(AGENTS.md の
   third_party 手順は Python 依存には不要、venv 完結のため)
-- RAG/ベクタ DB → 文献検索は `knowledge/README.md` 索引方式で確定(Phase 2 要件)
+- RAG/ベクタ DB → 文献検索は `datasets/knowledge/README.md` 索引方式で確定(Phase 2 要件)
 
 ## 注意
 

@@ -76,7 +76,7 @@ PDF は `papers/` に保存（Git には登録しない — `.gitignore` 参照�
 ### 011 — TMR Uncertainty Summary (2018)
 - 出典: https://tmbwg.github.io/turbmodels/Papers/uncertainty_summary.pdf
 - 内容: TMR が検証データに付ける不確かさ評価の要約 — 検証許容差設定の根拠
-- [モジュール] validation/criteria（数値許容差の正当化資料）
+- [モジュール] tests/criteria（数値許容差の正当化資料）
 
 ### 013 — OVERFLOW TMR Verification (NAS-2014-03)
 - 出典: https://tmbwg.github.io/turbmodels/Papers/NAS_Technical_Report_NAS-2014-03.pdf

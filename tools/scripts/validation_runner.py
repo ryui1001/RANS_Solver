@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """検証パイプラインオーケストレータ(標準ライブラリのみ)。
 
-scripts/build.sh 等のランナーを実行し、結果を results/validation/<run_id>/ に
+tools/scripts/build.sh 等のランナーを実行し、結果を results/validation/<run_id>/ に
 JSON(run.json)/ CSV(checks.csv, steps.csv)/ Markdown(summary.md) で書き出す。
-スキーマ定義: validation/schema.md
+スキーマ定義: docs/validation-schema.md
 
 ステータス意味(手順書 A2 で厳密化):
   pass  正常終了(exit 0)
@@ -30,7 +30,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 # デフォルトの step タイムアウト(秒)。CFD 本番ビルドではない準備用ハーネス向け。
 DEFAULT_TIMEOUT_S = 900
@@ -54,12 +54,12 @@ class Step:
 
 # (step 名, 実行コマンド) — exit 2 は SKIP マーカー付きの時だけ skip(上記 docstring)
 STEPS: list[Step] = [
-    Step("build", ["scripts/build.sh"]),
+    Step("build", ["tools/scripts/build.sh"]),
     Step("test_cpp", ["uvx", "--from", "cmake", "ctest", "--test-dir", "build",
                       "--output-on-failure"], requires=("build",)),
-    Step("format", ["scripts/format.sh", "check"]),
-    Step("static_analysis", ["scripts/static_analysis.sh"]),
-    Step("test_python", ["scripts/test_python.sh", "-q"]),
+    Step("format", ["tools/scripts/format.sh", "check"]),
+    Step("static_analysis", ["tools/scripts/static_analysis.sh"]),
+    Step("test_python", ["tools/scripts/test_python.sh", "-q"]),
 ]
 
 
@@ -135,7 +135,7 @@ def criteria_content_hash(path: Path) -> str:
 
 
 def criteria_lint(criteria_dir: Path) -> list[dict]:
-    """validation/criteria/*.toml を構文・必須キー・承認情報つきで検査する。
+    """tests/criteria/*.toml を構文・必須キー・承認情報つきで検査する。
 
     契約:
     - status=draft → skip(理由つき)。合格判定には使わない。
@@ -186,7 +186,7 @@ def criteria_lint(criteria_dir: Path) -> list[dict]:
             item.update(status="fail", detail=f"未知の status: {data['status']!r}")
         checks.append(item)
     if not checks:
-        checks.append({"id": "criteria:any", "file": "validation/criteria/",
+        checks.append({"id": "criteria:any", "file": "tests/criteria/",
                        "status": "skip", "detail": "基準ファイル 0 件(検証未整備)"})
     return checks
 
@@ -204,7 +204,7 @@ def pipeline_steps(criteria_range: str) -> list[Step]:
     """実行する step の並び。パイプライン工程 + 基準変更検査(未コミット変更 +
     指定範囲のコミット差分)を通常の検証手順へ接続する。"""
     return list(STEPS) + [Step("criteria_change",
-                               ["scripts/check_criteria_change.sh", criteria_range])]
+                               ["tools/scripts/check_criteria_change.sh", criteria_range])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         rec = run_step(step, done, out / "logs")
         done[rec["name"]] = rec
     steps = list(done.values())
-    checks = criteria_lint(ROOT / "validation" / "criteria")
+    checks = criteria_lint(ROOT / "tests" / "criteria")
     finished = dt.datetime.now(dt.timezone.utc)
     overall = compute_overall([s["status"] for s in steps] + [c["status"] for c in checks])
     record = {

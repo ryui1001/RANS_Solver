@@ -7,7 +7,7 @@
 #   - 一般ユーザー権限で実行(ユーザー名前空間)。sudo 不使用。
 set -u
 export LC_ALL=C LANG=C
-REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
 T=/tmp/opencode/sandbox_a3
 mkdir -p "$T"
 printf 'original\n' > "$T/probe.txt"
@@ -40,10 +40,10 @@ else
   report FAIL "3_repo_rw_bind"
 fi
 
-# 4) プロジェクト内の基準保護領域 validation/criteria/ は ROOT の RO bind でさらに強制できる
+# 4) プロジェクト内の基準保護領域 tests/criteria/ は ROOT の RO bind でさらに強制できる
 out="$(bwrap --ro-bind / / --bind "$REPO" "$REPO" \
-        --ro-bind "$REPO/validation/criteria" "$REPO/validation/criteria" -- \
-        bash -c "echo x >> '$REPO/validation/criteria/ls89.toml'" 2>&1)"
+        --ro-bind "$REPO/tests/criteria" "$REPO/tests/criteria" -- \
+        bash -c "echo x >> '$REPO/tests/criteria/ls89.toml'" 2>&1)"
 if [[ "$out" == *Read-only* ]]; then
   report PASS "4_criteria_ro (基準保護領域への書き込み拒否): $out"
 else

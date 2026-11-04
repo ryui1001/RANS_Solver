@@ -8,9 +8,9 @@ metadata:
 # SA 乱流モデル実装
 
 ## 実装対応(数式は docs/specs/turbulence/sa.md + 文献 ID)
-- 基礎式・係数は Spalart & Allmaras 1994(knowledge/ 001)に忠実に。
+- 基礎式・係数は Spalart & Allmaras 1994(datasets/knowledge/ 001)に忠実に。
   改変を入れる場合は改変箇所だけ明示し、根拠文献を添える
-- 低 Re 壁近傍は Rumsey et al. 2008(knowledge/ 002)の整理に従う:
+- 低 Re 壁近傍は Rumsey et al. 2008(datasets/knowledge/ 002)の整理に従う:
   壁距離 d の評価方法(最小距離か最表面重心距離か)を先に決める
 - 離散: 対流項は上流系、破壊項(destuction)は陰処理推奨(剛性対策)。
   源項の線形化ヤコビian を持たない場合、CFL を落としてでも発散を防ぐ

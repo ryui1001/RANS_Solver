@@ -24,8 +24,8 @@ metadata:
    (時間離散の次数が空間より低いと見えないことに注意)。
 4. 次数: `p = log2(E(h)/E(h/2))`。設計次数 −0.1 以内で pass。
    境界近傍は次数が落ちるため、内部領域限定と全体を分けて報告する。
-5. 記録: `py/verification/test_mms_<case>.py` に実装し、閾値は
-   `validation/criteria/mms.toml`(次数下限のみ。実験誤差と違い導出可能なので
+5. 記録: `tests/verification/test_mms_<case>.py` に実装し、閾値は
+   `tests/criteria/mms.toml`(次数下限のみ。実験誤差と違い導出可能なので
    根拠つきで最初から approved 可)。
 
 ## 落とし穴
@@ -33,5 +33,5 @@ metadata:
 - ゴーストセル境界の MMS 適用(線形外挿は 2 次で壊れる)に注意
 - 乱流源項は MMS しない(剛性で支配される)。Euler/ laminar で実施
 
-参照: knowledge/README.md 008(Roe 系スキーム)、Salari & Knapp「Overview of
+参照: datasets/knowledge/README.md 008(Roe 系スキーム)、Salari & Knapp「Overview of
 MMS」(NTRS 20000089771・入手済みなら ID を追加)。

@@ -9,4 +9,6 @@
 - conventions/: 開発規約
 - specs/: 数式等の補足資料。仕様の正本はopenspec/
 
-文献の要約・参照箇所はknowledge/、外部データの台帳はdatasets/benchmarks/に置く。
+文献の要約・参照箇所はdatasets/knowledge/、外部データの台帳はdatasets/benchmarks/に置く。
+
+- validation.md / validation-schema.md: 検証基盤の説明・出力形式。判定基準の実体はtests/criteria/。

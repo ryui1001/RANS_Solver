@@ -1,4 +1,4 @@
-"""py/processing/convergence.py の单元测试(mock 自律タスク実演・2026-11-02)。
+"""tools/processing/convergence.py の单元测试(mock 自律タスク実演・2026-11-02)。
 
 決定的: 入力は tmp_path に合成 CSV を書き、外部データに依存しない。
 """

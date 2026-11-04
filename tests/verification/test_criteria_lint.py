@@ -26,7 +26,7 @@ def criteria_dir(tmp_path):
 def approved_body() -> str:
     return ("schema_version = 1\nstatus = 'approved'\ndataset = 'bench_w'\n"
             "[approval]\napproved_by = 'human:inui'\napproved_utc = '2026-11-03'\n"
-            "basis = 'knowledge/README.md#001'\n")
+            "basis = 'datasets/knowledge/README.md#001'\n")
 
 
 def test_draft_is_skip_with_reason(criteria_dir) -> None:

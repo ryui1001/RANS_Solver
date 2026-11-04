@@ -31,5 +31,5 @@ Phase 2 の環境・準備成果物は完成したはずだが、人間レビュ
 ## Impact
 
 - Affected specs: validation-harness, criteria-protection, autonomous-sandbox, reference-catalog
-- Affected code: scripts/validation_runner.py, scripts/check_criteria_change.sh, py/verification/(テスト),
-  validation/criteria/, docs/setup/*, docs/*, .opencode/skills/*, datasets/benchmarks/*/README.md, knowledge/README.md
+- Affected code: tools/scripts/validation_runner.py, tools/scripts/check_criteria_change.sh, tests/verification/(テスト),
+  tests/criteria/, docs/setup/*, docs/*, .opencode/skills/*, datasets/benchmarks/*/README.md, datasets/knowledge/README.md

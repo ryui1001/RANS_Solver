@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# 検証合格基準(validation/criteria/)の変更検査。
+# 検証合格基準(tests/criteria/)の変更検査。
 # AGENTS.md のルール「基準変更は開発コードと同じコミットに入れない・緩和は人間承認」を
 # 機械的に下検査する。検証パイプライン(validation_runner の criteria_change step)が
 # 毎回実行する。差分取得に失敗した場合は「変更なし」にせず non-zero で失敗する。
-# 使い方: scripts/check_criteria_change.sh [コミット範囲(既定 HEAD=未コミット変更)]
+# 使い方: tools/scripts/check_criteria_change.sh [コミット範囲(既定 HEAD=未コミット変更)]
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 RANGE="${1:-HEAD}"
 
 # git diff の失敗は「変更なし」にしない(明示的に fail 化する)
-if ! CRIT_OUT=$(git diff --name-only "$RANGE" -- 'validation/criteria/'); then
+if ! CRIT_OUT=$(git diff --name-only "$RANGE" -- 'tests/criteria/'); then
   echo "NG: 基準変更差分の取得に失敗(git diff --name-only ${RANGE})。変更なしとは扱わない" >&2
   exit 1
 fi
@@ -20,7 +20,7 @@ fi
 mapfile -t CRIT <<< "$CRIT_OUT"
 echo "criteria 変更検出:"
 printf '  %s\n' "${CRIT[@]}"
-if ! DEV_OUT=$(git diff --name-only "$RANGE" -- 'src/' 'include/' 'main/' 'tests/' 'py/'); then
+if ! DEV_OUT=$(git diff --name-only "$RANGE" -- 'src/' 'main/' 'tests/' 'tools/' ':(exclude)tests/criteria/**'); then
   echo "NG: 開発コード差分の取得に失敗(git diff --name-only ${RANGE})" >&2
   exit 1
 fi

@@ -48,14 +48,14 @@ mut フィールドの剥離泡形態。参照解と同じ y=0 断面・同じ�
 
 ## 9. 受入基準(暫定 — 参照解のモデル間ばらきを検討後、人間承認で確定)
 暫定案: 壁面 Cp について剥離〜再付着領域 RMS ≤ 0.005(≒SA/NBA/SST ばらき内)、
-再付着位置 ≤ 5% 周期長。根拠資料: knowledge/papers/011(検証tolerance論拠)。
+再付着位置 ≤ 5% 周期長。根拠資料: datasets/knowledge/papers/011(検証tolerance論拠)。
 
 ## 10. 取得状況
 **mesh: PENDING(座標実体)/ reference solution: ACQUIRED(8 zip + 収束履歴)**
 
 ## 11. 引用情報
 Rumsey, N.A. and Vatsa, V.N., "Turbulence Model Resource—URLs and Status
-Report," ASME J. Fluids Eng., 2024. (knowledge/papers/ に PDF 保管)
+Report," ASME J. Fluids Eng., 2024. (datasets/knowledge/papers/ に PDF 保管)
 
 ## 12. 更新日・検証コマンド
 2026-11-02 取得・内容検証。検証: `cd bump3d && for z in *.zip; do unzip -l "$z" | tail -1; done`

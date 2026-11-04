@@ -1,22 +1,22 @@
 # ソルバー設計概要(計画 — 実装はソルバーフェーズ)
 
 状態: **設計案**。実装されたコードは存在しない(Phase 2 は足場まで)。
-実装時の数式根拠は `docs/specs/` と `knowledge/README.md` の文献 ID に
+実装時の数式根拠は `docs/specs/` と `datasets/knowledge/README.md` の文献 ID に
 対応づける(AGENTS.md)。仕様変更は OpenSpec 経由。
 
 ## 全体構成
 
 ```
-mesh (datasets/benchmarks/* → py/processing で内部形式化)
+mesh (datasets/benchmarks/* → tools/processing で内部形式化)
   → C++ ソルバ本体 (src/、圧縮性 RANS・セル中心 FVM)
   → results/ (解・残差履歴 CSV・整合性の取れた実行メタデータ)
-  → py/verification (比較テスト) × validation/criteria (閾値)
+  → tests/verification (比較テスト) × tests/criteria (閾値)
   → results/validation/<run_id>/ (合否証跡)
 ```
 
 ## C++ コア (src/ — CMake targets、現状は harness_smoke のみ)
 
-| モジュール | 責務 | 主な文献根拠(knowledge/ ID) |
+| モジュール | 責務 | 主な文献根拠(datasets/knowledge/ ID) |
 |---|---|---|
 | mesh | 内部接続形式・体積/面積・壁距離・品質検査 | cfd-mesh-io スキル |
 | states/eos | 保存量↔原始量、気体定数・Sutherland 粘度 | 015 |
@@ -29,20 +29,20 @@ mesh (datasets/benchmarks/* → py/processing で内部形式化)
 | io | 内部バイナリ入出力・結果 CSV/PNG 用ダンプ | — |
 
 設計上の固定方針(Phase 2 決定):
-- テキストメッシュ形式のパーサは Python 側(`py/processing/`)。C++ は
+- テキストメッシュ形式のパーサは Python 側(`tools/processing/`)。C++ は
   内部バイナリのみ読む(変換ミスの追跡を 1 箇所に)
 - BC は switch でなくオブジェクト。MRFSlip など回転系対策で内部点
   再構成の分岐が散在すると壊れる(cfd-boundary-conditions)
 - 負の渦粘性は仕様で 1 方式のみ実装(両方置いて切り替えない)
 
-## Python 層 (py/)
+## Python 層 (tools/)
 
-- `py/processing/` — メッシュ変換・結果処理の純関数群(読取専用で
+- `tools/processing/` — メッシュ変換・結果処理の純関数群(読取専用で
   datasets/ を触らない)。import 規約: `from processing.x import y`
-  (rootdir=py/、`py/conftest.py` 参照)
-- `py/verification/` — pytest。閾値は必ず `validation/criteria/*.toml`
+  (pytest設定=tools/pyproject.toml、`tests/conftest.py` 参照)
+- `tests/verification/` — pytest。閾値は必ず `tests/criteria/*.toml`
   から読む(テスト直書き禁止)。決定的・tmp_path・ネットワーク依存なし
-- 実行は `scripts/test_python.sh`(.venv 優先、無ければ uvx フォールバック)
+- 実行は `tools/scripts/test_python.sh`(.venv 優先、無ければ uvx フォールバック)
 
 ## 検証の 2 系統
 
@@ -55,9 +55,9 @@ mesh (datasets/benchmarks/* → py/processing で内部形式化)
 
 | 領域 | git | 変更規則 |
 |---|---|---|
-| src/ py/ scripts/ | 入る | 通常レビュー |
+| src/ tools/ tools/scripts/ | 入る | 通常レビュー |
 | datasets/ | README・変換スクリプトのみ。生データは CHECKSUMS で管理 | 生データ無改変 |
-| validation/criteria/ | 入る | **開発コードと同コミットで変更しない**(check_criteria_change.sh) |
+| tests/criteria/ | 入る | **開発コードと同コミットで変更しない**(check_criteria_change.sh) |
 | build/ results/ | 除外 | 再生成可能であること |
 
 ## 性能・並列(ソルバーフェーズで方針決定する事項、OpenSpec タスクへ)

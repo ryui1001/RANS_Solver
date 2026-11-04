@@ -2,7 +2,7 @@
 
 更新: 2026-11-02 (Phase 2)。すべて**一般ユーザー権限で検証済み**。
 検証方法の詳細は `docs/environment-setup.md`、手順書は同ファイルと
-`scripts/` を参照。
+`tools/scripts/` を参照。
 
 ## ツールチェーン実測一覧 (2026-11-02)
 
@@ -42,8 +42,8 @@
 ## スモーク検証の再実行手順
 
 ```bash
-scripts/run_validation.sh          # build+ctest+pytest+基準lint を一括、results/ に証跡
-scripts/test_python.sh -q          # pytest のみ
+tools/scripts/run_validation.sh          # build+ctest+pytest+基準lint を一括、results/ に証跡
+tools/scripts/test_python.sh -q          # pytest のみ
 uvx clang-format --version         # 整形ツール生存確認
 ~/.local/bin/ralph-tui doctor --agent opencode   # Ralph 疎通(実行はしない)
 ```

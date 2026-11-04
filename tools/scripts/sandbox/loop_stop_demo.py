@@ -10,7 +10,7 @@ Strata や ralph-tui は呼び出さない(実コード・外周接続は含ま�
   0.1 未満の改善しかない状態を「進展なし」とする。
 
 使い方:
-  python3 scripts/sandbox/loop_stop_demo.py [--budget-walls 5] [--per-timeout 2]
+  python3 tools/scripts/sandbox/loop_stop_demo.py [--budget-walls 5] [--per-timeout 2]
 出力: results/sandbox/ に向けた stdout(JSON)。ログ化は呼び出し側で行う。
 """
 

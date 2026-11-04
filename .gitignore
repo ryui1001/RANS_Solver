@@ -14,7 +14,7 @@ compile_commands.json
 
 # Bulk/raw research data: keep on disk, never in git (see datasets/benchmarks/*/README.md)
 # 復元手順は各 README の出典 URL と CHECKSUMS.sha256 を使う
-knowledge/papers/*.pdf
+datasets/knowledge/papers/*.pdf
 datasets/**/*.zip
 datasets/**/*.tar.gz
 datasets/benchmarks/spleen_c1/file_list.txt
