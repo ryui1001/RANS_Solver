@@ -31,4 +31,10 @@ metadata:
 
 ## 既存実資産
 - `datasets/benchmarks/ls89/repo/p3d2gmsh.py`(p3d→msh 変換の参照実装)
-- `datasets/benchmarks/nasa_tmr/` .nmf(座標は PENDING 継続 — STATUS.md 参照)
+- `datasets/benchmarks/nasa_tmr/bump3d/` の体積格子 CGNS(ADF バイナリ)受け入れ済み(2026-11-04)。
+  hex 4 レベル + tet(hex 1 胞体→6 tet、nc 厳密 6 倍)。顶点配置は `idx = iy·(nx·nz) + ix·nz + iz`
+  (1 始まり・最速軸=鉛直 z)。BC family: 6662/6663=Symmetry、7011=Inflow、5051=Outflow、4000=Wall
+  (対応表は `*_all_vol.mapbc`)。finest 65x705x321 は公式入手不能のため 4 レベルで運用。
+- ADF 形式の仕様は CGNS-4.5.0 `src/adf/ADF_internals.c`(ノードヘッダ 246B、ポインタ 12 文字
+  =ブロック 8 桁+オフセット 4 桁の 16 進、DISK_BLOCK_SIZE=4096、bump3d ファイルはリトルエンディアン)。
+  ソルバー用正式パーサは未実装(openspec 仕様先行が必要)
