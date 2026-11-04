@@ -22,6 +22,10 @@ datasets/benchmarks/ls89/repo/LS89.p3d
 *.dat.gz
 *.p2dfmt
 
+# GPPS/ETH データ実体は不変条項付きの生データ。Git 追跡絶対禁止(人間指示 2026-11-04)。
+# 台帳は datasets/benchmarks/gpps_dturbine/README.md のみ。中身は未読のまま維持する。
+datasets/benchmarks/ETH Data Set 2_1.5-Stage Turbine/
+
 # Regenerable build and test caches
 /build-*/
 .pytest_cache/
