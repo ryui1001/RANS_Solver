@@ -64,6 +64,7 @@ ETH Zurich Laboratory for Energy Conversion (LEC) の 1.5 段、アンシュラ�
 
 ## 11. 引用情報
 - Behr, Kalfas, Abhari (2007), ASME J. Turbomachinery 129(2)(契約上の必須引用)
+  → PDF 保管済み(datasets/knowledge/papers/022、doi:10.1115/1.2447707。2026-11-04)
 - GPPS Data Sets page (accessed 2026-11-02)
 
 ## 12. 更新日・検証コマンド

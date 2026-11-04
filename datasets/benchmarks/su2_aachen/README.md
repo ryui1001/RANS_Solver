@@ -3,8 +3,10 @@
 ## 1. 正式名称・ID
 SU2 turbomachinery チュー토리アルケース "Aachen Turbine"。
 1.5 段(ノズルリング 41 翼 + 回転子 41 翼 + 出口翼 41 翼)軸流タービン。
-実験出典: Kacker & Okapen (1981), ASME J. Eng. Power 103(1)
-(doi:10.1115/1.2836568、チュートリアルページ記載)。
+実験出典: Gallus, Zeschky & Hah, "Endwall and unsteady flow phenomena in an axial
+turbine stage", 94-GT-143(雑誌版 *J. Turbomachinery* 117(4), 1995,
+doi:10.1115/1.2836568)。※2026-11-02 記録では本 DOI を Kacker & Okapen として
+いたが誤り(2026-11-04 に OSTI・PDF 本文で実測訂正。PDF は knowledge 023 保管)。
 
 ## 2. 出典 URL
 - チュートリアル: https://su2code.github.io/tutorials/Aachen_Turbine/
@@ -29,12 +31,13 @@ ROTATING_FRAME・-366.52 rad/s( tip M≈0.35)。壁は断熱+standard wall funct
 - 公式配布経路(Tutorials repo / appmedia-su2 S3 バケット)は 2026 時点で消滅。
   原典グリッド提供元 Netlab(Ruhr-Uni Bochum)もオフライン。
   人間アクション候補: SU2 Slack/フォーラムで coarse mesh を入手、または
-  Kacker-Okapen 翼形状から独自メッシュ生成。
+  Gallus et al.(knowledge 023)の翼形状から独自メッシュ生成。
 - 1 ゾーンあたり 41 翼→1 翼周期メッシュ。SU2 ネイティブ .su2(HEX/TET)。
 
 ## 6. 参照データ
-- 同梱の実験数値は cfg 内なし。Kacker-Okapen 性能曲線(等エントロピー Mach、
-  効率 vs 圧力比)が本来の比較対象だが、ペイウォール(人間入手候補)。
+- 同梱の実験数値は cfg 内なし。Gallus et al.(94-GT-143/1995)の性能曲線
+  (等エントロピー Mach、効率 vs 圧力比)が本来の比較対象。会議版スキャンは
+  knowledge 023 として入手済み(2026-11-04)。
 - SU2 チュートリアルに期待収束挙動(質量流・効率の運転点スキャン)の記述あり。
 - **reference solution: PENDING(公式 CFD 再現実行が現実的な一次基準)**
 
@@ -49,7 +52,7 @@ ROTATING_FRAME・-366.52 rad/s( tip M≈0.35)。壁は断熱+standard wall funct
 ## 8. 比較方法
 まず SU2 自体を同一 cfg で再現実行し golden run 化(メッシュ入手後)。
 ソルバー比較は zone 界面の混合後量(全圧・全温・気流角 1D 分布)、段効率、
-質量流。最終的に Kacker-Okapen 実験の 3 設計点对比。
+質量流。最終的に Aachen 実験(Gallus et al.、knowledge 023)の 3 設計点对比。
 
 ## 9. 受入基準(暫定 — 人間承認で確定)
 暫定案: SU2 golden run に対し質量流 ≤1%、段効率 ≤0.5pt、界面 1D 分布
@@ -61,8 +64,10 @@ reference solution: PENDING(SU2 再現実行に依存)**
 
 ## 11. 引用情報
 - Ecoffe, F. et al.(2023) 混相 turbomachinery SU2 論文 doi:10.2514/1.B37685(チュートリアル引用)
-- Kacker, S.C. & Okapen, U., ASME J. Eng. Power 103, 1981.
-- Economon et al., SU2 (AIAA J. 2016)。
+- Gallus, H.E., Zeschky, J., Hah, C., 94-GT-143 (1994)。雑誌版 *J. Turbomachinery*
+  117(4) (1995) doi:10.1115/1.2836568 — 実験原典。PDF 保管: knowledge 023
+- Kacker, S.C. & Okapen, U., ASME J. Eng. Power 103, 1981(性能特性化の別文献)。
+- Economon et al., SU2 (AIAA J. 2016)。arXiv 版無料(unfetched・AI 取得は人間保留中)。
 
 ## 12. 更新日・検証コマンド
 2026-11-02 cfg 4 点取得(SU2 master)。検証:
