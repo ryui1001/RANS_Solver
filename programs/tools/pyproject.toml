@@ -1,5 +1,5 @@
-# 検証・データ処理用 Python 環境(tools/ と tests/verification/ 用)。実行はプロジェクト直下 .venv。
-# 作成: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e tools
+# 検証・データ処理用 Python 環境(programs/tools/ と programs/tests/verification/ 用)。実行はプロジェクト直下 .venv。
+# 作成: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e programs/tools
 [project]
 name = "rans-verification"
 version = "0.1.0"

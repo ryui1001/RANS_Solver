@@ -1,6 +1,6 @@
 # 検証結果レコード スキーマ v2
 
-`tools/scripts/validation_runner.py` が `results/validation/<run_id>/` に生成する。
+`programs/tools/scripts/validation_runner.py` が `results/validation/<run_id>/` に生成する。
 `run_id` は UTC 開始時刻 `YYYYMMDDTHHMMSSZ`。
 
 ## run.json
@@ -20,7 +20,7 @@
      "log": "", "detail": "依存ステップが pass でないため未実行: build"}
   ],
   "checks": [
-    {"id": "criteria:nasa_tmr_bump3d", "file": "tests/criteria/nasa_tmr_bump3d.toml",
+    {"id": "criteria:nasa_tmr_bump3d", "file": "programs/tests/criteria/nasa_tmr_bump3d.toml",
      "status": "skip", "detail": "status=draft(人間承認前)。合格判定には使わない"}
   ],
   "overall": "pass | pass_with_skips | fail"
@@ -58,6 +58,6 @@ run.json の steps / checks を 1 行 1 項目に平坦化したもの(時系列
 
 ## 数値比較 check の追加ルール
 
-- 値の読み出しは `tools/processing/reader.py` 経由(パーサ一元化・python-style.md)
-- 閾値は必ず `tests/criteria/*.toml` から読む
+- 値の読み出しは `programs/tools/processing/reader.py` 経由(パーサ一元化・python-style.md)
+- 閾値は必ず `programs/tests/criteria/*.toml` から読む
 - 図・中間 CSV は results/ 配下に書き、リポジトリに置かない

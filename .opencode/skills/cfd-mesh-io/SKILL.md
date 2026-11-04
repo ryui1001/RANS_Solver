@@ -8,7 +8,7 @@ metadata:
 # メッシュ I/O と品質検査
 
 ## 読み込みの実装原則
-- パーサは 1 ファイル形式 1 クラス、`tools/processing/reader.py` に一元化
+- パーサは 1 ファイル形式 1 クラス、`programs/tools/processing/reader.py` に一元化
   (python-style.md)。C++ ソルバー側は内部バイナリ形式のみ読み、
   テキスト形式変換は Python 側で行う
 - 生データ(datasets/)は入力専用に読み、出力は results/ か build/ に
@@ -31,4 +31,4 @@ metadata:
 
 ## 既存実資産
 - `datasets/benchmarks/ls89/repo/p3d2gmsh.py`(p3d→msh 変換の参照実装)
-- `datasets/benchmarks/nasa_tmr/` .nmf(座標は PENDING 継続 — human_actions 参照)
+- `datasets/benchmarks/nasa_tmr/` .nmf(座標は PENDING 継続 — STATUS.md 参照)

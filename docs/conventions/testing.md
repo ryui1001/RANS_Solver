@@ -4,9 +4,9 @@
 
 | 層 | 場所 | 内容 | 実行タイミング |
 |---|---|---|---|
-| 単位テスト | `tests/unit/`(C++)、`tests/verification/test_*.py` | 関数・スキーム単体の数値的正しさ | 変更ごとに |
-| 回帰テスト | `tests/regression/` | 既知解との比較、golden データ照合 | マージ前に毎回 |
-| 検証研究 | `tests/verification/` | 収束位数検査、manufactured solution、ベンチとの比較レポート | 機能追加時 |
+| 単位テスト | `programs/tests/unit/`(C++)、`programs/tests/verification/test_*.py` | 関数・スキーム単体の数値的正しさ | 変更ごとに |
+| 回帰テスト | `programs/tests/regression/` | 既知解との比較、golden データ照合 | マージ前に毎回 |
+| 検証研究 | `programs/tests/verification/` | 収束位数検査、manufactured solution、ベンチとの比較レポート | 機能追加時 |
 
 ## 原則
 
@@ -24,8 +24,8 @@
 
 ```bash
 cmake --build build && ctest --test-dir build --output-on-failure   # C++
-uv run pytest tests/verification tests -q                              # Python
-uvx ruff check tools/ && uvx clang-format --dry-run -Werror $(git ls-files '*.cpp' '*.hpp' | head)
+uv run pytest programs/tests/verification -q                           # Python
+uvx ruff check programs/tools/ && uvx clang-format --dry-run -Werror $(git ls-files '*.cpp' '*.hpp' | head)
 ```
 
 ## CI(将来)

@@ -24,8 +24,8 @@ metadata:
    (時間離散の次数が空間より低いと見えないことに注意)。
 4. 次数: `p = log2(E(h)/E(h/2))`。設計次数 −0.1 以内で pass。
    境界近傍は次数が落ちるため、内部領域限定と全体を分けて報告する。
-5. 記録: `tests/verification/test_mms_<case>.py` に実装し、閾値は
-   `tests/criteria/mms.toml`(次数下限のみ。実験誤差と違い導出可能なので
+5. 記録: `programs/tests/verification/test_mms_<case>.py` に実装し、閾値は
+   `programs/tests/criteria/mms.toml`(次数下限のみ。実験誤差と違い導出可能なので
    根拠つきで最初から approved 可)。
 
 ## 落とし穴

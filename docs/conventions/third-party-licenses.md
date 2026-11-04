@@ -12,13 +12,13 @@
 
 ## 追加手順(必ず順守)
 
-1. `third_party/notices/` に `<ライブラリ名>.md` を作成し、以下を記録する:
+1. `programs/third_party/notices/` に `<ライブラリ名>.md` を作成し、以下を記録する:
    - 正式名称 / バージョン / 配布元 URL(またはコミットハッシュ)
    - ライセンス種別と LICENSE ファイル本文のパス
    - 用途とリンク方法(静的/動的/submodule)
    - 確認した人(エージェント名可)と日付
-2. LICENSE / NOTICE ファイルを `third_party/<lib>/licenses/` にそのまま保存する。
-3. `third_party/notices/README.md` の一覧表に行を追加する。
+2. LICENSE / NOTICE ファイルを `programs/third_party/<lib>/licenses/` にそのまま保存する。
+3. `programs/third_party/notices/README.md` の一覧表に行を追加する。
 4. コミットメッセージは `Add <lib> v<ver> (MIT) for <purpose>` 形式。
 
 ## 記録用テンプレート
@@ -36,4 +36,4 @@
 ## Python 依存について
 
 `pyproject.toml` の依存は PyPI が正とし、ライセンス確認は追加時に行う。
-上記と同じ禁止ライセンスの適用対象とする(記録は `third_party/notices/python.md` に集約)。
+上記と同じ禁止ライセンスの適用対象とする(記録は `programs/third_party/notices/python.md` に集約)。

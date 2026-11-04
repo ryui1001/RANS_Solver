@@ -7,7 +7,7 @@
 import re
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]  # リポジトリルート(programs/ の一つ上)
 CHECKSUMS = REPO / "datasets" / "CHECKSUMS.sha256"
 LINE = re.compile(r"^[0-9a-f]{64}  \S.+$")  # sha256sum 標準書式: hash + 2空間 + パス
 

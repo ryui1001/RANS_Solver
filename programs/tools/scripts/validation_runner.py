@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """検証パイプラインオーケストレータ(標準ライブラリのみ)。
 
-tools/scripts/build.sh 等のランナーを実行し、結果を results/validation/<run_id>/ に
+programs/tools/scripts/build.sh 等のランナーを実行し、結果を results/validation/<run_id>/ に
 JSON(run.json)/ CSV(checks.csv, steps.csv)/ Markdown(summary.md) で書き出す。
 スキーマ定義: docs/validation-schema.md
 
@@ -10,7 +10,7 @@ JSON(run.json)/ CSV(checks.csv, steps.csv)/ Markdown(summary.md) で書き出す
   fail  非ゼロ終了 / 実行不能 / タイムアウト / マーカー無し exit 2 / 基準検査の不合格
   skip  「対象なし」を明示した場合のみ(exit 2 かつ出力に `SKIP:` マーカー、
         または requires 依存が pass ででないため未実行)。skip は pass と区別し、
-        readiness では「検証済み」とは数えない。
+        STATUS.md では「検証済み」とは数えない。
 
 全体判定(overall)は steps と checks の両方の status から計算する。
 fail が 1 つでもあれば overall=fail で終了コード 1。それ以外は 0。
@@ -30,7 +30,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]  # リポジトリルート(programs/ の一つ上)
 
 # デフォルトの step タイムアウト(秒)。CFD 本番ビルドではない準備用ハーネス向け。
 DEFAULT_TIMEOUT_S = 900
@@ -54,12 +54,12 @@ class Step:
 
 # (step 名, 実行コマンド) — exit 2 は SKIP マーカー付きの時だけ skip(上記 docstring)
 STEPS: list[Step] = [
-    Step("build", ["tools/scripts/build.sh"]),
+    Step("build", ["programs/tools/scripts/build.sh"]),
     Step("test_cpp", ["uvx", "--from", "cmake", "ctest", "--test-dir", "build",
                       "--output-on-failure"], requires=("build",)),
-    Step("format", ["tools/scripts/format.sh", "check"]),
-    Step("static_analysis", ["tools/scripts/static_analysis.sh"]),
-    Step("test_python", ["tools/scripts/test_python.sh", "-q"]),
+    Step("format", ["programs/tools/scripts/format.sh", "check"]),
+    Step("static_analysis", ["programs/tools/scripts/static_analysis.sh"]),
+    Step("test_python", ["programs/tools/scripts/test_python.sh", "-q"]),
 ]
 
 
@@ -135,7 +135,7 @@ def criteria_content_hash(path: Path) -> str:
 
 
 def criteria_lint(criteria_dir: Path) -> list[dict]:
-    """tests/criteria/*.toml を構文・必須キー・承認情報つきで検査する。
+    """programs/tests/criteria/*.toml を構文・必須キー・承認情報つきで検査する。
 
     契約:
     - status=draft → skip(理由つき)。合格判定には使わない。
@@ -186,7 +186,7 @@ def criteria_lint(criteria_dir: Path) -> list[dict]:
             item.update(status="fail", detail=f"未知の status: {data['status']!r}")
         checks.append(item)
     if not checks:
-        checks.append({"id": "criteria:any", "file": "tests/criteria/",
+        checks.append({"id": "criteria:any", "file": "programs/tests/criteria/",
                        "status": "skip", "detail": "基準ファイル 0 件(検証未整備)"})
     return checks
 
@@ -204,7 +204,7 @@ def pipeline_steps(criteria_range: str) -> list[Step]:
     """実行する step の並び。パイプライン工程 + 基準変更検査(未コミット変更 +
     指定範囲のコミット差分)を通常の検証手順へ接続する。"""
     return list(STEPS) + [Step("criteria_change",
-                               ["tools/scripts/check_criteria_change.sh", criteria_range])]
+                               ["programs/tools/scripts/check_criteria_change.sh", criteria_range])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         rec = run_step(step, done, out / "logs")
         done[rec["name"]] = rec
     steps = list(done.values())
-    checks = criteria_lint(ROOT / "tests" / "criteria")
+    checks = criteria_lint(ROOT / "programs" / "tests" / "criteria")
     finished = dt.datetime.now(dt.timezone.utc)
     overall = compute_overall([s["status"] for s in steps] + [c["status"] for c in checks])
     record = {
