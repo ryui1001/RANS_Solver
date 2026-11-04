@@ -4,42 +4,35 @@
 
 ## ディレクトリ構成
 
-| パス | 内容 |
-|---|---|
-| datasets/benchmarks/ | 外部から取得したベンチマーク・形状・メッシュ・実験値・設定と出典台帳 |
-| datasets/knowledge/ | 論文PDF、要約、数値手法と文献の対応表 |
-| docs/ | 実装計画・レポート・開発記録・規約 |
-| docs/setup/ | 既存setup/から移動した環境構築計画・報告 |
-| src/ | ソルバー本体のC++実装 |
-| main/ | ケース別の入力読取り・境界条件設定・解析・出力の実行プログラム |
-| src/include/rans/ | ソルバーの公開C++ヘッダ |
-| tests/ | C++単体・回帰テスト、環境確認用smoke |
-| tests/verification/ | Pythonによる数値検証・ハーネステスト |
-| tools/processing/ | Pythonのデータ処理 |
-| tools/scripts/ | ビルド・品質検査・隔離・検証の実行スクリプト |
-| tests/criteria/ | 合否基準・承認情報（結果スキーマはdocs/validation-schema.md） |
-| openspec/ | 仕様・タスクの正本 |
-| .opencode/ | OpenCodeスキルとコマンド |
-| third_party/ | 外部依存のライセンス記録 |
-| results/ | 計算・検証ログと生成結果（Git対象外） |
-| build/ | 再生成できるビルド成果物（Git対象外） |
+| パス | 内容 | Git |
+|---|---|---|
+| programs/ | ソルバー源码一式(src/ main/ tests/ tools/ third_party/ CMakeLists.txt) | 追跡 |
+| AGENTS.md | エージェントルール(原則) | 追跡 |
+| .opencode/ | OpenCodeスキルとコマンド | 追跡 |
+| openspec/ | 仕様・タスクの正本 | 追跡 |
+| STATUS.md | 状態台帳(受領/未読/人間待ちの単一の情報源) | 不入り |
+| datasets/ | ベンチマーク原本・論文PDF・台帳(生データ改変禁止) | 不入り |
+| docs/ | 実装計画・レポート・規約・数式資料 | 不入り |
+| results/ | 計算・検証ログと生成結果 | 不入り |
+| build/ | 再生成できるビルド成果物 | 不入り |
+| .superpowers/ | superpowers 側作業台帳 | 不入り |
 
-benchmarksはユーザー指定の綴り。原本は改変せず、大容量データ・制限付きデータをGitへ登録しない。
+benchmarks はユーザー指定の綴り。原本は改変せず。GPPS/ETH の実データは特に Git 追跡絶対不可(人間指示)。
 
 ## 開発前に読むもの
 
-1. AGENTS.mdとdocs/conventions/
-2. docs/setup/readiness_report.mdとdocs/setup/human_actions_required.md
-3. docs/setup/phase2_completion_procedure.md
+1. AGENTS.md(原則)と STATUS.md(今の状態)
+2. docs/conventions/(規約)と docs/autonomy_workflow.md(運用手順)
+3. 対象ベンチマークの datasets/benchmarks/<id>/README.md(不変の事実)
 
-古い報告の判定は作成時点のもの。フォルダ整理は環境構築の完了や実装開始の承認を意味しない。Strataの変更、ソルバー実装、ralph-tui runは行わない。
+古い報告(docs/setup/配下)の判定は作成時点のもの。フォルダ整理は環境構築の完了や実装開始の承認を意味しない。Strataの変更、ソルバー実装、ralph-tui runは行わない。
 
-## 統合後の実行方法
+## 実行方法
 
 ```bash
-tools/scripts/build.sh
-tools/scripts/test_python.sh -q
-tools/scripts/run_validation.sh
+programs/tools/scripts/build.sh
+programs/tools/scripts/test_python.sh -q
+programs/tools/scripts/run_validation.sh
 ```
 
-Python処理はtools/processing/、Python検証はtests/verification/、C++公開ヘッダはsrc/include/に置く。
+Python処理はprograms/tools/processing/、Python検証はprograms/tests/verification/、C++公開ヘッダはprograms/src/include/に置く。

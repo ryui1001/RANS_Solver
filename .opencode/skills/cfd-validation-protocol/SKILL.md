@@ -1,6 +1,6 @@
 ---
 name: cfd-validation-protocol
-description: ベンチマーク 1 本を検証合格まで走らせる手順(メッシュ取得→計算→比較→基準記録→devlog)。検証を「実行した」ことと「合格した」ことを区別し、skip を pass と報告しないための手続き。
+description: ベンチマーク 1 本を検証合格まで走らせる手順(メッシュ取得→計算→比較→基準記録→コミット記録)。検証を「実行した」ことと「合格した」ことを区別し、skip を pass と報告しないための手続き。
 metadata:
   author: RANS_Solver project
 ---
@@ -8,9 +8,9 @@ metadata:
 # 検証プロトコル(ベンチマーク 1 本の完走)
 
 ## 順番(飛ばさない)
-1. **台帳確認**: `datasets/benchmarks/<id>/README.md` の 13 項目を読む。mesh/reference
-   の取得状況が PENDING なら、ここで検証は始められない → readiness 表は
-   PENDING のまま。データなしで「検証済み」と書かない
+1. **台帳確認**: `datasets/benchmarks/<id>/README.md` の不変事実(出典・内容)を読み、
+   mesh/reference の現在の取得状況を **STATUS.md** で確認。PENDING なら、ここで
+   検証は始められない(STATUS のまま)。「検証済み」と勝手に書かない
 2. **前処理**: 生データは改変しない(AGENTS.md)。変換は
    `programs/tools/processing/` のスクリプトで生データ→内部形式を毎回再生成できる形に
 3. **計算実行**: sol 結果は `results/`(git 除外)。実行コマンド・メッシュ・
@@ -20,7 +20,8 @@ metadata:
    criteria が draft なら check は skip になり、**pass と報告しない**
 5. **基準の確定**: draft→approved の変更は人間承認。手順は
    `programs/tests/criteria/README.md`。開発コミットと分離する
-6. **記録**: devlog へ実施・コマンドと結果・次点。readiness 表を更新
+6. **記録**: 実施・検証コマンドと結果・次点をコミットメッセージ本文に記録し
+   (devlog は廃止済み)、STATUS.md の該当行を更新する
 
 ## 比較の型(datasets/benchmarks/*/README.md §8 に応じて)
 - 分布量(Cp, Mach, y+): 同一測線へ再サンプリング → 平均絶対誤差と
