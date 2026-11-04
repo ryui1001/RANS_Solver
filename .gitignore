@@ -1,6 +1,15 @@
-build/
-results/
-.venv/
+# Git 追跡は programs/・AGENTS.md・.opencode/・openspec/・ルートの README/.gitignore のみ。
+# datasets/ と docs/ は内容全体を Git から完全に除外(人間裁定 2026-11-04)。
+# 生データ・論文 PDF・台帳・手順書は disk 上にだけ存在する。状態は STATUS.md。
+/datasets/
+/docs/
+/results/
+/build/
+/build-*/
+/.venv/
+/.superpowers/
+
+# 一般ゴミファイル
 __pycache__/
 *.py[cod]
 .compile-check/
@@ -10,23 +19,5 @@ __pycache__/
 compile_commands.json
 .cache/
 *.log
-.superpowers/
-
-# Bulk/raw research data: keep on disk, never in git (see datasets/benchmarks/*/README.md)
-# 復元手順は各 README の出典 URL と CHECKSUMS.sha256 を使う
-datasets/knowledge/papers/*.pdf
-datasets/**/*.zip
-datasets/**/*.tar.gz
-datasets/benchmarks/spleen_c1/file_list.txt
-datasets/benchmarks/ls89/repo/LS89.p3d
-*.dat.gz
-*.p2dfmt
-
-# GPPS/ETH データ実体は不変条項付きの生データ。Git 追跡絶対禁止(人間指示 2026-11-04)。
-# 台帳は datasets/benchmarks/gpps_dturbine/README.md のみ。中身は未読のまま維持する。
-datasets/benchmarks/ETH Data Set 2_1.5-Stage Turbine/
-
-# Regenerable build and test caches
-/build-*/
 .pytest_cache/
 .ruff_cache/
