@@ -42,3 +42,15 @@
 - [x] stages.toml の settings は試験値。本番候補(格子/ソルバー依存)は空+tbd 明記
 - [x] ライブラリの最終状態をフルパイプラインで確認(run_validation pass_with_skips 確認)
 - [x] 最終報告(基盤/模擬ループ/ralph 未確認点/第一段階の資料/例外時の呼び出し範囲)
+
+## 5. 開始前レビュー指摘の修正(ユーザー指摘 4 点+権限分離)
+
+- [x] 依存段階の実行拒否: 依存が 1 つでも未 pass なら run 拒否(試行カウントも増えない)
+- [x] 開始許可と人間判断解除の保護: allow_real_run + start_granted の二重ゲート。
+      secret は人間鍵ファイル(リポジトリ外)+環境変数経由。平文鍵を state/ログに残さない
+- [x] S1 固有条件: criteria/mesh_io.toml(閾値なし・厳密条件 P1〜P5)を S1 が参照
+- [x] 実装を含む復旧点: ゲート合格コミットは git add -A(実装込み)。verified_diff 記録。
+      restore 後 byte 一致を実測。dirty ツリーでは実行自体を拒否
+- [x] worker/制御・検証の権限分離: worker は bwrap 強制(use_bwrap 廃止)。ゲートは
+      ホスト実行。bwrap 内の opencode 動作に必要な RW 目录を worker_rw_dirs に列挙(実測)
+- [x] 回帰テスト追加(各修正に対応する試験)+全試験 green+クリーンコミット状態で再検証

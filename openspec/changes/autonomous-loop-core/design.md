@@ -5,11 +5,13 @@
 ```
 programs/tools/autonomy/
   __init__.py
-  loopctl.py      # argparse サブコマンド: init / status / next / run / restore / human / sync-prd
-  registry.py     # stages.toml 読込み(段階定義・settings)
+  loopctl.py      # argparse サブコマンド: init / status / next / run / restore / human /
+                  # grant-start / export-prd
+  registry.py     # stages.toml 読込み(段階定義・settings。worker_rw_dirs 含む)
   state.py        # results/loop/state.json の原子な load/save(dataclass・schema_version)
   gate.py         # ゲート実行(run_validation.sh 相当コマンド)と run.json の overall 解釈
-  execute.py      # bwrap ラッパ起動+rlimit+タイムアウト+プロセスグループ kill
+  execute.py      # run_worker(bwrap 強制:root RO/repo RW/列挙 RW/criteria RO/pidns+rlimit+
+                  # タイムアウト+killpg)/ run_gate(信頼側のホスト実行)。無効化フラグなし
   decision.py     # 結果分類(pass/fail/skip/blocked/awaiting_human)・連続/同一失敗・進展なし
   sync.py         # openspec tasks.md ⇄ ralph prd.json(US-xxx/passes/dependsOn)
   stages.toml     # 段階レジストリ S1〜S10(settings=試験値上限。本番値は人間承認待ち)
@@ -30,15 +32,18 @@ programs/tools/scripts/loop_ctl.sh   # run_validation.sh と同じ薄さのラ�
 ```json
 {
   "schema_version": 1,
+  "start_granted": false,
   "stages": {
     "S1": {"title": "...", "depends_on": [], "criteria_files": [],
             "change": "", "status": "planned|in_progress|pass|blocked|awaiting_human",
-            "reason": "", "last_verified_commit": "",
+            "reason": "", "last_verified_commit": "", "verified_tree": "",
+            "verified_diff": "", "gate_expected": "",
             "tasks": [{"id": "S1-T1", "title": "...", "status": "unchecked|pass|fail",
                        "attempts": 0, "last_exit": null, "last_signature": "",
                        "best_metric": null, "no_progress_streak": 0}]}
   },
-  "stopped": {"reason": "", "note": "", "human_decision": ""},
+  "stopped": {"reason": "", "note": ""},
+  "decisions": [{"text": "...", "by": "...", "key_sha256": "...", "utc": "..."}],
   "counters": {"iterations": 0}
 }
 ```
@@ -54,29 +59,45 @@ programs/tools/scripts/loop_ctl.sh   # run_validation.sh と同じ薄さのラ�
 
 ## 3. run(1 タスクの実行)
 
-1. `stopped.reason ∈ {awaiting_human}` または task.status=pass なら拒否(重複実行防止)。
-2. 実行前コミット `git rev-parse HEAD` を stage.last_verified_commit に記録(pass まで仮)。
-3. worker を execute.py で起動:
-   - bwrap: `--ro-bind / /` + `--bind <repo>` + `--bind /tmp/opencode` + criteria を
-     `--ro-bind` で上書き + `--dev /dev --proc /proc`(net は**共有**=Strata 維持。外部
-     通信遮断は強制できないことを docs に明記済みのまま)
-   - `preexec`: RLIMIT_CPU/RLIMIT_AS(試験値は stages.toml settings。本番値は TBD)
-   - `start_new_session=True`。経過時間超過で `killpg`(孫まで。孤児を残さない実測)
+1. 実行前ガード(いずれも拒否・試行カウントなし): 停止中 / task・stage が pass 済み /
+   **depends_on の段階が 1 つでも未 pass** / `git status --porcelain` が非空(クリーン
+   状態でないと復旧点の再現性が保証できないため)。
+2. 実 worker(ralph-tui/opencode 起動)は allow_real_run=true **かつ** start_granted
+   (人間が鍵で grant-start)まで拒否。secret 照合なしに AI では解除不能。
+3. worker を execute.run_worker で起動(**常に**サンドボックス化):
+   - bwrap: `--die-with-parent --unshare-pid --ro-bind / /` + `--bind <repo>` +
+     settings.worker_rw_dirs を `--bind` + criteria を `--ro-bind` で上書き +
+     `--dev /dev --proc /proc`(net は**共有**=Strata 維持。外部通信遮断は強制できない
+     ことを docs に明記済みのまま)
+   - `preexec`: RLIMIT_CPU/AS/FSIZE(試験値は stages.toml settings。本番値は TBD)
+   - `start_new_session=True`。経過時間超過で `killpg`(bwrap 経由なら pidns ごと消え、
+     setsid で逃げた孫も終端することを試験で実測)
 4. worker exit≠0 → fail。判定を decision.py で分類し state 更新(試行+1、シグネチャ
-   =正規化ログ末尾の sha256。同一シグネチャの連続=max_attempts 扱いで停止、連続失敗
+   =正規化ログ末尾の sha256。同一シグネチャの連続=identical_failure、連続失敗
    上限、メトリクス改善>eps なし継続=no_progress、全体反復上限=budget_exhausted)。
-5. worker exit 0 → gate(run_validation 相当)実行。overall=fail → タスク fail(同上)。
-   gate pass → tasks.md のチェックを loopctl が反映→全タスク pass+criteria 承認済なら
-   stage pass(last_verified_commit 確定)。ゲート比較結果(pass_with_skips 等)も記録。
+5. worker exit 0 → gate(run_validation 相当)を**ホストで**実行(execute.run_gate。
+   検証系は信頼側なので包まない=権限分離)。overall=fail → タスク fail(同上)。
+   gate pass → tasks.md のチェックを loopctl が反映し、**実装込みで `git add -A` +
+   commit**(verified_diff/verified_tree 記録)。全タスク pass+criteria 承認済なら
+   stage pass。ゲート比較結果(pass_with_skips 等)も記録。
 6. 全実行を `results/loop/<UTC>/`(コマンド・終了コード・stdout/stderr・判定 JSON・
    状態スナップショット)へ保存。summary.md を更新。
 
 ## 4. restore(Git 復旧)
 
-`loopctl restore --stage S1`: `git -c advice.detachedHead reset --hard <last_verified_commit>`
-→ `git diff --quiet` と tree hash 一致を確認 → ゲート再実行 → 保存済み期待 overall と
-一致しなければ fail 報告(黙って続行しない)。試験は一時独立リポジトリで実施し、本体
-履歴は使わない。
+`loopctl restore <stage>`: `git reset --hard <last_verified_commit>` → porcelain 空と
+tree hash 一致(verified_tree)を確認 → ゲート再実行 → 保存済み期待 overall(gate_expected)
+と一致しなければ fail 報告(黙って続行しない)。復旧点は git add -A コミットなので
+**実装ファイルを必ず含み**、byte 一致で戻ることを試験で実測。試験は一時独立
+リポジトリで実施し、本体履歴は使わない。
+
+## 4b. 開始許可と人間鍵(AI が代行できない部分)
+
+- 鍵ファイルはリポジトリ外(`~/.config/rans/human.key`。`secret=`/`by=` 行)。
+  secret は CLI 引数にせず環境変数(RANS_HUMAN_KEY)経由で読む。
+- `grant-start --confirm`: 照合成功時のみ state.start_granted=true(1 回のみ・取消不可)。
+- `human --decision ...`: 同じ鍵照合で awaiting_human を解除。decisions には
+  by と鍵内容の sha256(key_sha256)だけを記録し、平文鍵は state/ログに出ない。
 
 ## 5. OpenSpec ⇄ Ralph 同期
 
@@ -90,9 +111,10 @@ programs/tools/scripts/loop_ctl.sh   # run_validation.sh と同じ薄さのラ�
 
 ## 6. 停止理由の語彙(区別必須)
 
-`completed` / `max_attempts(同一失敗連続)` / `consecutive_failures` / `no_progress` /
-`timeout_task` / `budget_exhausted(全体反復・時間)` / `awaiting_human(人間判断待ち)`。
-awaiting_human からは `loopctl human --decision ...` で人間が解除するまで run 不可。
+`completed` / `identical_failure(同一失敗連続)` / `consecutive_failures` / `no_progress` /
+`timeout(経過時間連続)` / `budget_exhausted(全体反復)` / `awaiting_human(人間判断待ち)`。
+awaiting_human からは `loopctl human --decision ...`(鍵の secret 照合付き)で人間が
+解除するまで run 不可。
 
 ## 7. 既知の限界(隠さない)
 
