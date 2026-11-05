@@ -4,9 +4,15 @@
 #   change が空の段階は「まだ仕様が起こされていない」= タスクなしで待機する。
 # - ここでの設定値は全て試験値(小さい値)。CFD 本番の格子規模・並列数・時間上限は
 #   ソルバー実装時に人間承認へ差し出すまで空(tbd)のままとする。
-# - allow_real_run = false: ralph-tui / opencode 実行 worker の起動は人間の開始許可まで拒否。
+# - allow_real_run = false + state.start_granted=false: ralph-tui / opencode 実行 worker の
+#   起動は人間の開始許可(grant-start・鍵ファイルの secret 照合)まで二重に拒否。
+# - worker は bwrap 隔離が強制(無効化手段なし)。ゲート検証のみ信頼側のホスト実行。
+#   worker が書き込み必要な目录は下の worker_rw_dirs に列挙したものだけ(実測根拠:
+#   opencode は ~/.local/{share,cache,state}/opencode への書き込みが必須)。
 # - criteria_files は承認メタ([approval] 承認者・日付・根拠・content_sha256)が人間の承認で
 #   埋まるまで draft → 段階は blocked のまま。推測で閾値は埋めない。
+# - 人間鍵ファイルの既定は ~/.config/rans/human.key(リポジトリ外)。secret は環境変数
+#   RANS_HUMAN_KEY 経由で渡し、平文鍵を state/ログへ残さない。
 
 [settings]
 # —— 試験値(上の説明を参照。本番候補はソルバー実装時に人間承認で確定)——
@@ -20,7 +26,10 @@ gate_timeout_s = 1800.0
 rlimit_cpu_s = 7200
 rlimit_as_mb = 8192
 rlimit_fsize_mb = 1024
-use_bwrap = true                # worker は bwrap(pidns/root RO/criteria RO)で実行
+worker_rw_dirs = ["/tmp/opencode",
+                  "/home/inui/.local/share/opencode",
+                  "/home/inui/.local/state/opencode",
+                  "/home/inui/.cache/opencode"]
 allow_real_run = false          # 人間の開始許可(AGENTS.md)まで ralph/opencode を拒否
 
 # —— 段階定義(順序・依存は根拠を docs/roadmap.md に。独立段階は並行して進められる)——
@@ -29,7 +38,7 @@ allow_real_run = false          # 人間の開始許可(AGENTS.md)まで ralph/o
 id = "S1"
 title = "メッシュ読取り・幾何・接続・境界タグ"
 depends_on = []
-criteria_files = []
+criteria_files = ["programs/tests/criteria/mesh_io.toml"]
 data_ready = true
 change = ""            # 着手時に openspec で段階変更を起こし、ここに ID を記入
 gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
