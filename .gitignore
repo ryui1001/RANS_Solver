@@ -1,9 +1,10 @@
 # Git 追跡は programs/・AGENTS.md・.opencode/・openspec/・ルートの README/.gitignore のみ。
 # datasets/ と docs/ は内容全体を Git から完全に除外(人間裁定 2026-11-04)。
-# 生データ・論文 PDF・台帳・手順書は disk 上にだけ存在する。状態は STATUS.md。
+# 生データ・論文 PDF・台帳・手順書は disk 上にだけ存在する。状態は STATUS.md(これも Git 不入り)。
 /datasets/
 /docs/
 /results/
+/STATUS.md
 /build/
 /build-*/
 /.venv/
