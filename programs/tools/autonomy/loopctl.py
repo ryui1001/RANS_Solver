@@ -250,9 +250,8 @@ class Loop:
                 stage["reason"] = ""
 
     def _run_gate(self, stage: dict) -> str:
-        # 慣例: gate_cmd の .sh で終わる引数はリポジトリ相対として解決する
-        gate_cmd = [str(self.repo / c) if c.endswith(".sh") else c
-                    for c in stage["gate_cmd"]]
+        # ゲートコマンドはリポジトリ相対(cwd=repo で実行)。慣例による追加解決はしない
+        gate_cmd = list(stage["gate_cmd"])
         # ゲート(検証経路)は信頼側のホスト実行。worker と違い bwrap で包まない
         settings = replace(self.registry.settings, use_bwrap=False)
         res = execute.run(gate_cmd, cwd=str(self.repo), settings=settings,
