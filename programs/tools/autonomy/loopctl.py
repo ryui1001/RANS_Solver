@@ -5,16 +5,25 @@
 設計詳細: openspec/changes/autonomous-loop-core/design.md
 
 - タスクの正本は openspec/changes/<change>/tasks.md(チェックはゲート合格後のみ)
-- ralph/opencode など実 worker の起動は allow_real_run=true(人間許可)まで拒否
-- awaiting_human のループは人間判断が記録されるまで run/next を拒否する
+- 権限の構造的分離: worker は bwrap で**常に**包む(run_worker)。ゲート検証は
+  信頼側のホスト実行(run_gate)。設定でサンドボックスを無効化できない
+- 依存段階が pass で無い段階の実行を拒否する(planned/blocked を飛ばせない)
+- 実行前に作業ツリーがクリーンであること(git status --porcelain 空)を要求。
+  ゲート合格時は tasks.md のチェックと**実装変更を同一コミット**化し、復旧点が
+  実装を必ず含むことを保証する(verified_diff / verified_tree に記録)
+- ralph/opencode など実 worker の起動は allow_real_run=true(レジストリ)かつ
+  start_granted(人間が human_key の secret で grant-start)まで拒否
+- awaiting_human の解除も secret 照合必須。平文 secret は状態・ログへ書かない
+  (記録は by と鍵ファイル内容の sha256 指紋のみ。AI は埋められない)
 """
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import importlib.util
 import json
+import os
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 from . import decision, execute, state as state_mod, sync
@@ -36,7 +45,7 @@ def _load_validation_runner():
 
 
 class Refused(Exception):
-    """ループ状態(停止・pass 済み・blocked)による実行拒否。"""
+    """ループ状態(停止・pass 済み・blocked・依存未達・許可前)による実行拒否。"""
 
 
 def _utcnow() -> str:
@@ -44,11 +53,12 @@ def _utcnow() -> str:
 
 
 class Loop:
-    def __init__(self, registry, repo: Path, state_path: Path,
+    def __init__(self, registry, repo: Path, state_path: Path, human_key: Path,
                  gate_env: dict[str, str] | None = None) -> None:
         self.registry = registry
         self.repo = Path(repo)
         self.state_path = Path(state_path)
+        self.human_key = Path(human_key)
         self.gate_env = dict(gate_env or {})
         self._vr = _load_validation_runner()
         self._state: dict | None = None
@@ -77,6 +87,9 @@ class Loop:
                           ("in_progress" if not sd.depends_on else "planned"),
                 "reason": blocked_reason,
                 "last_verified_commit": "",
+                "verified_tree": "",
+                "verified_diff": "",
+                "gate_expected": "",
                 "tasks": [{**t, "status": "pass" if t["checked"] else "unchecked",
                            "attempts": 0, "last_exit": None, "last_signature": "",
                            "identical_streak": 0, "timeout_streak": 0,
@@ -85,6 +98,7 @@ class Loop:
             }
         self._state = {
             "schema_version": state_mod.SCHEMA_VERSION,
+            "start_granted": False,
             "stages": stages,
             "stopped": {"reason": "", "note": ""},
             "decisions": [],
@@ -109,11 +123,51 @@ class Loop:
                     return {"stage": sid, "id": t["id"], "title": t["title"]}
         return None
 
-    def human_decision(self, text: str, *, by: str) -> None:
-        """人間判断の記録。awaiting_human を解除し、承認済み criteria への変化を反映する。"""
+    # ---------- 人間-only 操作(secret 照合) ----------
+
+    def _verify_human(self, secret: str) -> dict:
+        """human_key ファイルの secret= 行と照合し、記録用フィールドを返す。
+
+        鍵ファイルはリポジトリ外(既定 ~/.config/rans/human.key)。書式は行単位で
+        `secret=<値>` と `by=<承認者名>`。平文 secret は状態へ一切書かない
+        (指紋は鍵ファイル内容全体の sha256)。
+        """
+        if not self.human_key.is_file():
+            raise Refused(f"human key が無い: {self.human_key}"
+                          "(人間の合鍵が必要。AI では作成できない)")
+        raw = self.human_key.read_bytes()
+        fields: dict[str, str] = {}
+        for line in raw.decode("utf-8").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                fields[k.strip()] = v.strip()
+        want = fields.get("secret", "")
+        if not secret or not want or secret != want:
+            raise Refused("human key の secret 不一致(人間操作として拒否)")
+        return {"by": fields.get("by", "human"),
+                "key_sha256": hashlib.sha256(raw).hexdigest()}
+
+    def grant_start(self, secret: str) -> dict:
+        """人間のみ:secret 照合後にループ開始許可を 1 度だけ立てる(取り消し不可)。"""
         st = self.status()
+        if st.get("start_granted"):
+            raise Refused("開始許可は既に与えられている(再実行不要)")
+        rec = self._verify_human(secret)
+        st["start_granted"] = True
+        st["decisions"].append({"text": "ループ開始を許可(grant-start)",
+                                "by": rec["by"], "key_sha256": rec["key_sha256"],
+                                "utc": _utcnow()})
+        self._save()
+        return {"ok": True, "by": rec["by"], "start_granted": True}
+
+    def human_decision(self, text: str, *, secret: str) -> None:
+        """人間判断の記録(secret 照合必須)。awaiting_human を解除し、
+        承認済み criteria への変化を反映する。"""
+        st = self.status()
+        rec = self._verify_human(secret)
         st["stopped"] = {"reason": "", "note": text}
-        st["decisions"].append({"text": text, "by": by, "utc": _utcnow()})
+        st["decisions"].append({"text": text, "by": rec["by"],
+                                "key_sha256": rec["key_sha256"], "utc": _utcnow()})
         self._recheck_gates()
         self._save()
 
@@ -124,8 +178,13 @@ class Loop:
         settings = self.registry.settings
         if st["stopped"]["reason"]:
             raise Refused(f"ループは停止中({st['stopped']['reason']}):実行不可・自動再開しない")
-        if cmd and cmd[0] in ("ralph-tui", "opencode") and not settings.allow_real_run:
-            raise Refused("実 worker(ralph/opencode)の起動は人間の開始許可(allow_real_run)前")
+        if cmd and cmd[0] in ("ralph-tui", "opencode"):
+            if not settings.allow_real_run:
+                raise Refused("実 worker(ralph/opencode)を拒否:レジストリ設定 "
+                              "allow_real_run=false(人間が有効化するまで不可)")
+            if not st.get("start_granted"):
+                raise Refused("実 worker(ralph/opencode)を拒否:人間の開始許可"
+                              "(grant-start)前。AI 単独では起動できない")
         stage = st["stages"].get(stage_id)
         if stage is None:
             raise Refused(f"段階 {stage_id} はレジストリに無い")
@@ -133,6 +192,15 @@ class Loop:
             raise Refused(f"段階 {stage_id} は blocked:{stage['reason']}")
         if stage["status"] == "pass":
             raise Refused(f"段階 {stage_id} は pass 済み(重複実行防止)")
+        unmet = [d for d in stage["depends_on"]
+                 if st["stages"].get(d, {}).get("status") != "pass"]
+        if unmet:
+            raise Refused(f"段階 {stage_id} の依存が未 pass:{', '.join(unmet)}"
+                          "(依存段階を飛ばして実行できない)")
+        dirty = self._git("status", "--porcelain")
+        if dirty:
+            raise Refused("作業ツリーがクリーンでない(先にコミット/掃除して再実行):"
+                          f"{dirty.splitlines()[:5]}")
         task = next((t for t in stage["tasks"] if t["id"] == task_id), None)
         if task is None:
             raise Refused(f"タスク {task_id} は {stage_id} に無い")
@@ -142,8 +210,10 @@ class Loop:
         ro_dirs = [str(self.repo / Path(p).parent)
                    for p in stage["criteria_files"]]
         pre_commit = self._git("rev-parse", "HEAD")
-        res = execute.run(cmd, cwd=str(self.repo), settings=settings,
-                          ro_dirs=sorted(set(ro_dirs)))
+        # worker は bwrap 隔離(強制)。検証ゲート実行の読み取り以上の権限を与えない
+        res = execute.run_worker(cmd, repo=str(self.repo), settings=settings,
+                                 ro_dirs=sorted(set(ro_dirs)),
+                                 rw_dirs=list(settings.worker_rw_dirs))
         st["counters"]["iterations"] += 1
         metric = decision.parse_metric(res.stdout)
         gate_overall = ""
@@ -183,7 +253,11 @@ class Loop:
         return record
 
     def restore(self, stage_id: str) -> dict:
-        """last_verified_commit へ戻し、内容ハッシュとゲート結果の一致を確認する。"""
+        """last_verified_commit へ戻し、内容ハッシュとゲート結果の一致を確認する。
+
+        復旧点はゲート合格時のコミット(`git add -A`)で作られるため、その段階の
+        実装変更を必ず含む(verified_diff に変更ファイル一覧を記録済み)。
+        """
         st = self.status()
         stage = st["stages"].get(stage_id)
         if stage is None or not stage["last_verified_commit"]:
@@ -253,16 +327,14 @@ class Loop:
         # ゲートコマンドはリポジトリ相対(cwd=repo で実行)。慣例による追加解決はしない
         gate_cmd = list(stage["gate_cmd"])
         # ゲート(検証経路)は信頼側のホスト実行。worker と違い bwrap で包まない
-        settings = replace(self.registry.settings, use_bwrap=False)
-        res = execute.run(gate_cmd, cwd=str(self.repo), settings=settings,
-                          ro_dirs=[], extra_env=dict(self.gate_env),
-                          timeout_s=self.registry.settings.gate_timeout_s)
+        res = execute.run_gate(gate_cmd, cwd=str(self.repo),
+                               settings=self.registry.settings,
+                               extra_env=dict(self.gate_env))
         if res.exit_code != 0 or res.timed_out:
             return "fail"
         run_dir = (res.stdout or "").strip().splitlines()[-1] if res.stdout.strip() else ""
         run_json = Path(run_dir) / "run.json"
         try:
-            import json
             return str(json.loads(run_json.read_text(encoding="utf-8"))["overall"])
         except Exception:
             return "fail"
@@ -292,7 +364,7 @@ class Loop:
         if task["identical_streak"] >= s.identical_sig_limit:
             st["stopped"] = {"reason": "identical_failure",
                              "note": f"同一失敗シグネチャ {sig} が連続 "
-                                     f"{task['identical_streak']} 回"}
+                                    f"{task['identical_streak']} 回"}
             return "identical_failure"
         if task["timeout_streak"] >= s.max_consecutive_failures:
             st["stopped"] = {"reason": "timeout",
@@ -320,11 +392,13 @@ class Loop:
             task["no_progress_streak"] = 0
         tasks_md = self.repo / "openspec" / "changes" / stage["change"] / "tasks.md"
         sync.check_task(tasks_md, task["id"])
-        self._git("add", str(tasks_md))
+        # 復旧点が実装を必ず含むよう、チェック反転と実装変更を同一コミットにする
+        self._git("add", "-A")
         self._git("commit", "-qm", f"loopctl: {stage['change']}/{task['id']} verified")
         commit = self._git("rev-parse", "HEAD")
         stage["last_verified_commit"] = commit
         stage["verified_tree"] = self._git("rev-parse", "HEAD^{tree}")
+        stage["verified_diff"] = self._git("show", "--stat", "HEAD")
         stage["gate_expected"] = gate_overall
         if all(t["status"] == "pass" for t in stage["tasks"]):
             if self._gate_reason(self.registry.stages[stage_id]):
@@ -345,6 +419,7 @@ class Loop:
         """実行1件ぶんを results/loop/<UTC>/ に保存し summary.md へ行を追加する。
 
         保存内容: 実行コマンド・終了コード・stdout/stderr・判定 JSON・状態スナップショット。
+        (human secret は状態に持たせないため、この保存物にも平文鍵は現れない)
         """
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ%f")
         d = self.repo / "results" / "loop" / stamp
@@ -371,7 +446,11 @@ class Loop:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI 入口。状態は --state の JSON、段階定義は --stages の TOML(正本は repo の tasks.md)。"""
+    """CLI 入口。状態は --state の JSON、段階定義は --stages の TOML(正本は repo の tasks.md)。
+
+    人間操作(human / grant-start)の secret はコマンド引数に残さない
+    (--secret-env で名前の指定された環境変数から読む。既定 RANS_HUMAN_KEY)。
+    """
     import argparse
     ap = argparse.ArgumentParser(prog="loopctl",
                                  description="自律ループオーケストレーター(設計: "
@@ -379,6 +458,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", required=True, help="対象リポジトリ(作業ツリー)")
     ap.add_argument("--stages", required=True, help="段階レジストリ stages.toml")
     ap.add_argument("--state", required=True, help="ループ状態 JSON")
+    ap.add_argument("--human-key",
+                    default=str(Path.home() / ".config" / "rans" / "human.key"),
+                    help="人間用鍵ファイル(secret= / by= 行。リポジトリ外)")
+    ap.add_argument("--secret-env", default="RANS_HUMAN_KEY",
+                    help="人間 secret を読む環境変数名(既定 RANS_HUMAN_KEY)")
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="状態をレジストリから初期化")
     sub.add_parser("status", help="現在の状態を JSON で表示")
@@ -390,15 +474,19 @@ def main(argv: list[str] | None = None) -> int:
                        help="-- のあとに worker コマンド")
     p_res = sub.add_parser("restore", help="last_verified_commit へ復旧")
     p_res.add_argument("stage")
-    p_h = sub.add_parser("human", help="人間判断を記録して awaiting_human を解除")
+    p_h = sub.add_parser("human", help="人間判断を記録して awaiting_human を解除"
+                                       "(secret 照合。AI は代行不可)")
     p_h.add_argument("--decision", required=True)
-    p_h.add_argument("--by", required=True)
+    p_g = sub.add_parser("grant-start", help="人間の開始許可(start_granted・1 回のみ)")
+    p_g.add_argument("--confirm", action="store_true", required=True,
+                     help="人間が自分の鍵で開始を許可したことの明示確認")
     p_x = sub.add_parser("export-prd", help="段階を ralph 用 prd.json へエクスポート")
     p_x.add_argument("stage")
     a = ap.parse_args(argv)
     reg = load_registry(Path(a.stages))
-    loop = Loop(reg, Path(a.repo), Path(a.state))
+    loop = Loop(reg, Path(a.repo), Path(a.state), Path(a.human_key).expanduser())
     try:
+        secret = os.environ.get(a.secret_env, "")
         if a.command == "init":
             loop.init()
             out: object = {"ok": True, "state": str(a.state)}
@@ -416,8 +504,10 @@ def main(argv: list[str] | None = None) -> int:
         elif a.command == "restore":
             out = loop.restore(a.stage)
         elif a.command == "human":
-            loop.human_decision(a.decision, by=a.by)
+            loop.human_decision(a.decision, secret=secret)
             out = {"ok": True, "decisions": loop.status()["decisions"]}
+        elif a.command == "grant-start":
+            out = loop.grant_start(secret)
         elif a.command == "export-prd":
             out = {"ok": True, "prd": str(loop.export_prd(a.stage))}
         else:  # pragma: no cover - argparse が弾く

@@ -36,8 +36,11 @@ class Settings:
     rlimit_cpu_s: int = 30
     rlimit_as_mb: int = 2048
     rlimit_fsize_mb: int = 64
-    use_bwrap: bool = True
-    # ralph/opencode など実 worker を外へ出す許可。人間が H5 で true にするまで false。
+    # worker(bwrap 強制)内で書き込みを許可するディレクトリ。既定は試験用。
+    # 実 worker(opencode)を動かす場合は ~/.local/{share,cache,state}/opencode を追加する
+    # (bwrap 内での log 書き込みが必要: /tmp/opencode/probe_rw で実測)。
+    worker_rw_dirs: tuple[str, ...] = ("/tmp/opencode",)
+    # ralph/opencode など実 worker を外へ出す許可。人間の開始許可(grant-start)まで false。
     allow_real_run: bool = False
 
 

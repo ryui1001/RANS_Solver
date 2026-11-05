@@ -1,6 +1,7 @@
 """停止条件(連続失敗・同一失敗・進展なし・時間超過・反復上限)と再開の検査。
 
 状態機械の模擬試験(実モデル・ralph 経路ではない)。全て tmp の一時リポジトリ。
+worker は bwrap 隔離(bwrap 内で bash を実行)。判定ロジックだけを観測する。
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ per_task_timeout_s = {to}
 rlimit_cpu_s = 30
 rlimit_as_mb = 2048
 rlimit_fsize_mb = 64
-use_bwrap = false
+worker_rw_dirs = ["/tmp/opencode"]
 
 [[stage]]
 id = "S1"
@@ -50,10 +51,14 @@ def make_decision_loop(tmp_path: Path, **over) -> loopctl.Loop:
     d = repo / "openspec" / "changes" / "chg-s1"
     d.mkdir(parents=True)
     (d / "tasks.md").write_text("# tasks\n- [ ] S1-T1: work\n", encoding="utf-8")
+    # 実行ログ(results/loop)は Git 不入り(クリーン判定の前提)
+    (repo / ".gitignore").write_text("results/\n", encoding="utf-8")
     gate = repo / "gate.sh"
     gate.write_text(GATE_SH, encoding="utf-8")
     gate.chmod(0o755)
     (tmp_path / "gate_mode").write_text("pass", encoding="utf-8")
+    (tmp_path / "human.key").write_text("secret=unused-in-this-file\nby=tester\n",
+                                        encoding="utf-8")
     settings = dict(mc=3, il=3, wp=3, mi=8, to=10.0)
     settings.update(over)
     (repo / "stages.toml").write_text(TOML.format(**settings), encoding="utf-8")
@@ -64,7 +69,7 @@ def make_decision_loop(tmp_path: Path, **over) -> loopctl.Loop:
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
     reg = load_registry(repo / "stages.toml")
-    return loopctl.Loop(reg, repo, tmp_path / "state.json",
+    return loopctl.Loop(reg, repo, tmp_path / "state.json", tmp_path / "human.key",
                         gate_env={"GATE_MODE_FILE": str(tmp_path / "gate_mode")})
 
 
@@ -136,6 +141,7 @@ def test_resume_from_state_file_refuses_passed_task(tmp_path: Path) -> None:
     loop.run_task("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
     reg2 = load_registry(tmp_path / "repo" / "stages.toml")
     loop2 = loopctl.Loop(reg2, tmp_path / "repo", tmp_path / "state.json",
+                         tmp_path / "human.key",
                          gate_env={"GATE_MODE_FILE": str(tmp_path / "gate_mode")})
     with pytest.raises(loopctl.Refused):
         loop2.run_task("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
