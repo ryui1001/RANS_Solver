@@ -1,0 +1,117 @@
+# stages.toml — 段階ロードマップの機械読取部(人間向け解説は docs/roadmap.md)
+#
+# - 段階のタスクの正本は各段階着手時に作る openspec/changes/<change>/tasks.md。
+#   change が空の段階は「まだ仕様が起こされていない」= タスクなしで待機する。
+# - ここでの設定値は全て試験値(小さい値)。CFD 本番の格子規模・並列数・時間上限は
+#   ソルバー実装時に人間承認へ差し出すまで空(tbd)のままとする。
+# - allow_real_run = false: ralph-tui / opencode 実行 worker の起動は人間の開始許可まで拒否。
+# - criteria_files は承認メタ([approval] 承認者・日付・根拠・content_sha256)が人間の承認で
+#   埋まるまで draft → 段階は blocked のまま。推測で閾値は埋めない。
+
+[settings]
+# —— 試験値(上の説明を参照。本番候補はソルバー実装時に人間承認で確定)——
+max_consecutive_failures = 3    # 連続失敗この回数で停止
+identical_sig_limit = 3         # 同一失敗シグネチャこの回数で停止
+no_progress_window = 4          # メトリクス改善 eps 未満がこの回数で「進展なし」停止
+eps = 0.05                      # 進展とみなす最小改善幅(相対ではない。単位はメトリクス側)
+max_iterations = 50             # 全体反復上限(budget_exhausted)
+per_task_timeout_s = 3600.0     # 1タスクの経過時間上限(tbd: 本番は格子計算で別値)
+gate_timeout_s = 1800.0
+rlimit_cpu_s = 7200
+rlimit_as_mb = 8192
+rlimit_fsize_mb = 1024
+use_bwrap = true                # worker は bwrap(pidns/root RO/criteria RO)で実行
+allow_real_run = false          # 人間の開始許可(AGENTS.md)まで ralph/opencode を拒否
+
+# —— 段階定義(順序・依存は根拠を docs/roadmap.md に。独立段階は並行して進められる)——
+
+[[stage]]
+id = "S1"
+title = "メッシュ読取り・幾何・接続・境界タグ"
+depends_on = []
+criteria_files = []
+data_ready = true
+change = ""            # 着手時に openspec で段階変更を起こし、ここに ID を記入
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S2"
+title = "保存量・状態方程式・数値流束(0次精度・対称/中心)"
+depends_on = ["S1"]
+criteria_files = ["programs/tests/criteria/numerical_verification.toml"]
+data_ready = true
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S3"
+title = "Euler 方程式の基本検証(解析解・保存則・entropy)"
+depends_on = ["S2"]
+criteria_files = ["programs/tests/criteria/numerical_verification.toml"]
+data_ready = true
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S4"
+title = "MUSCL 再構成・勾配・limiter・空間精度検証(設計次数)"
+depends_on = ["S3"]
+criteria_files = ["programs/tests/criteria/numerical_verification.toml"]
+data_ready = true
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S5"
+title = "粘性流束・壁面境界(断熱/isothermal)・層流検証"
+depends_on = ["S4"]
+criteria_files = ["programs/tests/criteria/numerical_verification.toml"]
+data_ready = true
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S6"
+title = "SA 乱流モデル・壁距離・TMR bump3d 検証"
+depends_on = ["S5"]
+criteria_files = ["programs/tests/criteria/nasa_tmr_bump3d.toml"]
+data_ready = true           # bump3d メッシュ+SA 参照 Cp/収束表は disk 上(STATUS §1)
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S7"
+title = "段間静翼・周期境界・LS89/SPLEEN 比較"
+depends_on = ["S6"]
+criteria_files = ["programs/tests/criteria/ls89.toml",
+                  "programs/tests/criteria/spleen_c1.toml"]
+data_ready = false          # LS89 不確かさ表未入手(閾値を埋めない)。SPLEEN はメッシュ未生成
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S8"
+title = "回転座標系(MRF)・保存則・遠心/コリオリ源項"
+depends_on = ["S5"]        # SA(S6)とは独立に進行可(mixing-plane 連成前の単独検証)
+criteria_files = ["programs/tests/criteria/numerical_verification.toml"]
+data_ready = true
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S9"
+title = "mixing-plane・多領域連成・Aachen 1.5 段比較"
+depends_on = ["S7", "S8"]
+criteria_files = ["programs/tests/criteria/su2_aachen.toml"]
+data_ready = true           # coarse .su2 検証済み。マーカー不一致は作業用設定で解決済方針
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
+
+[[stage]]
+id = "S10"
+title = "GPPS 時間平均最終検証(許可された環境のみ)"
+depends_on = ["S9"]
+criteria_files = ["programs/tests/criteria/gpps_dturbine.toml"]
+data_ready = true           # 実測読解済み・CHECKSUMS 照合済み。計算メッシュ生成は S10 内タスク
+change = ""
+gate_cmd = ["bash", "programs/tools/scripts/run_validation.sh"]
