@@ -61,4 +61,4 @@ tasks.md(正本)から ralph json tracker の prd.json を生成し、ralph 側�
 
 #### Scenario: ゲート不合格ならチェックを入れない
 - WHEN worker が完了を報告してもゲート overall=fail
-- THEN タスクは fail のままですらチェックボックスは更新されない
+- THEN タスクは fail のままであり、チェックボックスは更新されない
