@@ -38,3 +38,8 @@ metadata:
 - ADF 形式の仕様は CGNS-4.5.0 `src/adf/ADF_internals.c`(ノードヘッダ 246B、ポインタ 12 文字
   =ブロック 8 桁+オフセット 4 桁の 16 進、DISK_BLOCK_SIZE=4096、bump3d ファイルはリトルエンディアン)。
   ソルバー用正式パーサは未実装(openspec 仕様先行が必要)
+- `datasets/benchmarks/su2_aachen/Aachen_3D_41_blade_coarse.su2` 受け入れ済み(2026-11-05)。
+  SU2 ASCII 形式: `NZONE→IZONE→NDIME→NELEM(要素行=VTK型+ノード列+要素番号)→NPOIN(座標+节点番号)
+  →NMARK(MARKER_TAG/MARKER_ELEMS+quad 行)`。**全インデックス 0 始まり**。VTK 型 12=HEXAHEDRON、9=QUAD。
+  restart の `solution_flow_<zone>.dat` は Tecplot バイナリ FE(ノード順はメッシュと一致、
+  x y z + Density/Momentum/Energy/Nu_Tilde/Grid_Velocity の float64 インターリーブ)
