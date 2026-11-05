@@ -24,7 +24,8 @@ per_task_timeout_s = {to}
 rlimit_cpu_s = 30
 rlimit_as_mb = 2048
 rlimit_fsize_mb = 64
-worker_rw_dirs = ["/tmp/opencode"]
+worker_rw_dirs = []
+mock_only = true
 
 [[stage]]
 id = "S1"
@@ -57,8 +58,9 @@ def make_decision_loop(tmp_path: Path, **over) -> loopctl.Loop:
     gate.write_text(GATE_SH, encoding="utf-8")
     gate.chmod(0o755)
     (tmp_path / "gate_mode").write_text("pass", encoding="utf-8")
-    (tmp_path / "human.key").write_text("secret=unused-in-this-file\nby=tester\n",
-                                        encoding="utf-8")
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "human.key").write_text(
+        "secret=unused-in-this-file\nby=tester\n", encoding="utf-8")
     settings = dict(mc=3, il=3, wp=3, mi=8, to=10.0)
     settings.update(over)
     (repo / "stages.toml").write_text(TOML.format(**settings), encoding="utf-8")
@@ -69,52 +71,52 @@ def make_decision_loop(tmp_path: Path, **over) -> loopctl.Loop:
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
     reg = load_registry(repo / "stages.toml")
-    return loopctl.Loop(reg, repo, tmp_path / "state.json", tmp_path / "human.key",
+    return loopctl.Loop(reg, repo, tmp_path / "state.json", tmp_path / "keys" / "human.key",
                         gate_env={"GATE_MODE_FILE": str(tmp_path / "gate_mode")})
 
 
 def test_consecutive_failures_stop(tmp_path: Path) -> None:
     loop = make_decision_loop(tmp_path, mc=2, il=4)
     loop.init()
-    loop.run_task("S1", "S1-T1", ["bash", "-c", "echo err-A; exit 1"])
-    rec = loop.run_task("S1", "S1-T1", ["bash", "-c", "echo err-B; exit 1"])
+    loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo err-A; exit 1"])
+    rec = loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo err-B; exit 1"])
     assert rec["stop_reason"] == "consecutive_failures"
     # 停止後は次タスク選択も実行も不可(自動再開なし)
     assert loop.next_task() is None
     with pytest.raises(loopctl.Refused):
-        loop.run_task("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
+        loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
 
 
 def test_identical_failure_signature_stop(tmp_path: Path) -> None:
     loop = make_decision_loop(tmp_path, mc=3, il=2)
     loop.init()
-    loop.run_task("S1", "S1-T1", ["bash", "-c", "echo same-error; exit 1"])
-    rec = loop.run_task("S1", "S1-T1", ["bash", "-c", "echo same-error; exit 1"])
+    loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo same-error; exit 1"])
+    rec = loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo same-error; exit 1"])
     assert rec["stop_reason"] == "identical_failure"
 
 
 def test_timeout_stop(tmp_path: Path) -> None:
     loop = make_decision_loop(tmp_path, mc=2, il=5, to=1.0)
     loop.init()
-    rec1 = loop.run_task("S1", "S1-T1", ["bash", "-c", "sleep 30"])
+    rec1 = loop.run_mock("S1", "S1-T1", ["bash", "-c", "sleep 30"])
     assert rec1["timed_out"] is True and rec1["status"] == "fail"
-    rec2 = loop.run_task("S1", "S1-T1", ["bash", "-c", "sleep 30"])
+    rec2 = loop.run_mock("S1", "S1-T1", ["bash", "-c", "sleep 30"])
     assert rec2["stop_reason"] == "timeout"
 
 
 def test_no_progress_stop_on_repeated_attempts(tmp_path: Path) -> None:
     loop = make_decision_loop(tmp_path, mc=5, il=5, wp=2)
     loop.init()
-    loop.run_task("S1", "S1-T1", ["bash", "-c", "echo e1; exit 1"])
-    rec = loop.run_task("S1", "S1-T1", ["bash", "-c", "echo e2; exit 1"])
+    loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo e1; exit 1"])
+    rec = loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo e2; exit 1"])
     assert rec["stop_reason"] == "no_progress"
 
 
 def test_budget_exhausted_stop(tmp_path: Path) -> None:
     loop = make_decision_loop(tmp_path, mc=5, il=5, wp=5, mi=2)
     loop.init()
-    loop.run_task("S1", "S1-T1", ["bash", "-c", "echo e1; exit 1"])
-    rec = loop.run_task("S1", "S1-T1", ["bash", "-c", "echo e2; exit 1"])
+    loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo e1; exit 1"])
+    rec = loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo e2; exit 1"])
     assert rec["stop_reason"] == "budget_exhausted"
 
 
@@ -123,10 +125,10 @@ def test_fail_then_fix_then_pass_records_attempts(tmp_path: Path) -> None:
     loop = make_decision_loop(tmp_path, mc=3, il=3)
     loop.init()
     (tmp_path / "gate_mode").write_text("fail", encoding="utf-8")
-    rec = loop.run_task("S1", "S1-T1", ["bash", "-c", "echo 3.0"])
+    rec = loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo 3.0"])
     assert rec["status"] == "fail" and rec["gate_overall"] == "fail"
     (tmp_path / "gate_mode").write_text("pass", encoding="utf-8")
-    rec = loop.run_task("S1", "S1-T1", ["bash", "-c", "echo 2.0"])
+    rec = loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo 2.0"])
     assert rec["status"] == "pass"
     t = loop.status()["stages"]["S1"]["tasks"][0]
     assert t["attempts"] == 2 and t["best_metric"] == 2.0
@@ -138,11 +140,11 @@ def test_resume_from_state_file_refuses_passed_task(tmp_path: Path) -> None:
     """中断→再開: state.json を再読込みした新しい Loop でも重複実行しない。"""
     loop = make_decision_loop(tmp_path, mc=3, il=3)
     loop.init()
-    loop.run_task("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
+    loop.run_mock("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
     reg2 = load_registry(tmp_path / "repo" / "stages.toml")
     loop2 = loopctl.Loop(reg2, tmp_path / "repo", tmp_path / "state.json",
-                         tmp_path / "human.key",
+                         tmp_path / "keys" / "human.key",
                          gate_env={"GATE_MODE_FILE": str(tmp_path / "gate_mode")})
     with pytest.raises(loopctl.Refused):
-        loop2.run_task("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
+        loop2.run_mock("S1", "S1-T1", ["bash", "-c", "echo 1.0"])
     assert loop2.next_task() is None  # 全段階 pass で completed(再開しても進行しない)

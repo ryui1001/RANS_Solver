@@ -5,12 +5,13 @@
 ```
 programs/tools/autonomy/
   __init__.py
-  loopctl.py      # argparse サブコマンド: init / status / next / run / restore / human /
-                  # grant-start / export-prd
-  registry.py     # stages.toml 読込み(段階定義・settings。worker_rw_dirs 含む)
+  loopctl.py      # argparse サブコマンド: init / status / next / run(本番) / mock(試験) /
+                  # restore / human / grant-start / export-prd
+  registry.py     # stages.toml 読込み(段階定義・settings。worker_rw_dirs/mock_only 含む)
   state.py        # results/loop/state.json の原子な load/save(dataclass・schema_version)
   gate.py         # ゲート実行(run_validation.sh 相当コマンド)と run.json の overall 解釈
-  execute.py      # run_worker(bwrap 強制:root RO/repo RW/列挙 RW/criteria RO/pidns+rlimit+
+  execute.py      # run_worker(bwrap 強制:root RO/書込み可は列挙 RW のみ/信頼ファイル個別
+                  # RO ピン/鍵ディレクトリ tmpfs マスク/env 許可リスト/pidns+rlimit+
                   # タイムアウト+killpg)/ run_gate(信頼側のホスト実行)。無効化フラグなし
   decision.py     # 結果分類(pass/fail/skip/blocked/awaiting_human)・連続/同一失敗・進展なし
   sync.py         # openspec tasks.md ⇄ ralph prd.json(US-xxx/passes/dependsOn)
@@ -59,28 +60,36 @@ programs/tools/scripts/loop_ctl.sh   # run_validation.sh と同じ薄さのラ�
 
 ## 3. run(1 タスクの実行)
 
-1. 実行前ガード(いずれも拒否・試行カウントなし): 停止中 / task・stage が pass 済み /
+1. 実行入口を分離する(レビュー指摘 1):`run`(本番 worker の唯一の入口)と
+   `mock`(状態機械の試験専用)。`mock` は mock_only=true の試験レジストリでのみ動き、
+   本番レジストリ(mock_only=false)では mock も拒否=mock を許可回避に使わない。
+   逆に mock_only=true では本番 run が使えない(双方向)。記録に mode を残す。
+2. 実行前ガード(いずれも拒否・試行カウントなし): 停止中 / task・stage が pass 済み /
    **depends_on の段階が 1 つでも未 pass** / `git status --porcelain` が非空(クリーン
    状態でないと復旧点の再現性が保証できないため)。
-2. 実 worker(ralph-tui/opencode 起動)は allow_real_run=true **かつ** start_granted
-   (人間が鍵で grant-start)まで拒否。secret 照合なしに AI では解除不能。
-3. worker を execute.run_worker で起動(**常に**サンドボックス化):
-   - bwrap: `--die-with-parent --unshare-pid --ro-bind / /` + `--bind <repo>` +
-     settings.worker_rw_dirs を `--bind` + criteria を `--ro-bind` で上書き +
-     `--dev /dev --proc /proc`(net は**共有**=Strata 維持。外部通信遮断は強制できない
-     ことを docs に明記済みのまま)
+3. 本番 run は allow_real_run=true **かつ** start_granted(人間が鍵で grant-start)まで、
+   **コマンド名・経路に関係なく**いかなるコマンドも起動しない(名称判定は廃止。
+   bash/env/絶対パス/ラッパーも通らない。secret 照合なしに AI では解除不能)。
+4. worker を execute.run_worker で起動(**常に**サンドボックス化):
+   - bwrap: `--die-with-parent --unshare-pid --ro-bind / /` + settings.worker_rw_dirs を
+     `--bind` + 信頼テスト・ハーネスの既存ファイルは個別 `--ro-bind` ピン(マウント点なので
+     unlink も不可)+ criteria ディレクトリを `--ro-bind` で上書き + 人間鍵の親ディレクトリは
+     `--tmpfs` マスク(worker から見えない)+ `--dev /dev --proc /proc`(net は**共有**=
+     Strata 維持。外部通信遮断は強制できないことを docs に明記済みのまま)
+   - 環境変数はホワイトリスト(PATH/HOME/USER/XDG_* 等)のみ継承。RANS_HUMAN_KEY 等の
+     秘密を worker は受け取らない(試験実測)。gate(ホスト実行)は全 env を維持
    - `preexec`: RLIMIT_CPU/AS/FSIZE(試験値は stages.toml settings。本番値は TBD)
    - `start_new_session=True`。経過時間超過で `killpg`(bwrap 経由なら pidns ごと消え、
      setsid で逃げた孫も終端することを試験で実測)
-4. worker exit≠0 → fail。判定を decision.py で分類し state 更新(試行+1、シグネチャ
+5. worker exit≠0 → fail。判定を decision.py で分類し state 更新(試行+1、シグネチャ
    =正規化ログ末尾の sha256。同一シグネチャの連続=identical_failure、連続失敗
    上限、メトリクス改善>eps なし継続=no_progress、全体反復上限=budget_exhausted)。
-5. worker exit 0 → gate(run_validation 相当)を**ホストで**実行(execute.run_gate。
+6. worker exit 0 → gate(run_validation 相当)を**ホストで**実行(execute.run_gate。
    検証系は信頼側なので包まない=権限分離)。overall=fail → タスク fail(同上)。
    gate pass → tasks.md のチェックを loopctl が反映し、**実装込みで `git add -A` +
    commit**(verified_diff/verified_tree 記録)。全タスク pass+criteria 承認済なら
    stage pass。ゲート比較結果(pass_with_skips 等)も記録。
-6. 全実行を `results/loop/<UTC>/`(コマンド・終了コード・stdout/stderr・判定 JSON・
+7. 全実行を `results/loop/<UTC>/`(コマンド・終了コード・stdout/stderr・判定 JSON・
    状態スナップショット)へ保存。summary.md を更新。
 
 ## 4. restore(Git 復旧)
@@ -98,6 +107,9 @@ tree hash 一致(verified_tree)を確認 → ゲート再実行 → 保存済み
 - `grant-start --confirm`: 照合成功時のみ state.start_granted=true(1 回のみ・取消不可)。
 - `human --decision ...`: 同じ鍵照合で awaiting_human を解除。decisions には
   by と鍵内容の sha256(key_sha256)だけを記録し、平文鍵は state/ログに出ない。
+- 鍵の隔離(レビュー指摘 2): 鍵ファイルの親ディレクトリは worker の沙箱内で `--tmpfs`
+  マスクされ中身が見えない(実在鍵にバインドはしない)。worker の環境変数は許可リスト
+  のみで RANS_HUMAN_KEY を継承しない(両方試験実測)。
 
 ## 5. OpenSpec ⇄ Ralph 同期
 
@@ -121,6 +133,9 @@ awaiting_human からは `loopctl human --decision ...`(鍵の secret 照合付�
 - 実行 UID と AI が同一であるため、基準・承認・状態ファイルの改変は**技術的には可能**。
   保護は「検出+ゲート+コミット分離+人間承認」の多重であり、強制ではない(criteria
   README「保護の限界」同旨。外部配置は人間判断待ちのまま)。
+- worker の沙箱内は RW 列挙外へ書けない(强制)が、**AI がホストで直接ファイルを編集する
+  経路**は従来のまま「検出+コミット分離」レベル。新規 conftest.py / 新規テスト自体は
+  止められない(検出=コミットログの人間レビュー)。
 - ネットワーク: Strata(127.0.0.1:8080)維持のため net は共有。外部遮断は強制不可。
   localhost 疎通成功を外部通信制限の証拠と混同しない(isolation_bwrap.sh §5/6 の記録)。
 - ralph 実経路(`ralph-tui run`)は未実行。確認済みは doctor/health・CLI 実在・prd.json

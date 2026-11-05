@@ -4,15 +4,20 @@
 #   change が空の段階は「まだ仕様が起こされていない」= タスクなしで待機する。
 # - ここでの設定値は全て試験値(小さい値)。CFD 本番の格子規模・並列数・時間上限は
 #   ソルバー実装時に人間承認へ差し出すまで空(tbd)のままとする。
-# - allow_real_run = false + state.start_granted=false: ralph-tui / opencode 実行 worker の
-#   起動は人間の開始許可(grant-start・鍵ファイルの secret 照合)まで二重に拒否。
+# - allow_real_run = false + state.start_granted=false: 本番 worker の実行入口(run)は
+#   **コマンド名に関係なく**人間の開始許可(grant-start・鍵ファイルの secret 照合)まで
+#   起動しない。試験(mock)入口は mock_only=true のレジストリだけで動き、この本番
+#   レジストリ(false)では mock も拒否=mock を許可回避に使えない。
 # - worker は bwrap 隔離が強制(無効化手段なし)。ゲート検証のみ信頼側のホスト実行。
-#   worker が書き込み必要な目录は下の worker_rw_dirs に列挙したものだけ(実測根拠:
-#   opencode は ~/.local/{share,cache,state}/opencode への書き込みが必須)。
+#   worker が書き込めるのは worker_rw_dirs に列挙したディレクトリだけ(列挙外は読取専用。
+#   信頼テストの既存ファイルは個別 RO ピンで削除も置換も不可。実測根拠: opencode は
+#   ~/.local/{share,cache,state}/opencode への書き込みが必須)。
+# - worker の環境変数は許可リストのみ(RANS_HUMAN_KEY 等の秘密は継承しない。試験実測)。
+#   人間鍵ファイル(~/.config/rans/human.key。リポジトリ外)の親ディレクトリは沙箱内で
+#   tmpfs マスクされ、worker から見えない。secret は環境変数 RANS_HUMAN_KEY 経由で
+#   人間が(loopctl プロセスにのみ)渡し、平文鍵を state/ログへ残さない。
 # - criteria_files は承認メタ([approval] 承認者・日付・根拠・content_sha256)が人間の承認で
 #   埋まるまで draft → 段階は blocked のまま。推測で閾値は埋めない。
-# - 人間鍵ファイルの既定は ~/.config/rans/human.key(リポジトリ外)。secret は環境変数
-#   RANS_HUMAN_KEY 経由で渡し、平文鍵を state/ログへ残さない。
 
 [settings]
 # —— 試験値(上の説明を参照。本番候補はソルバー実装時に人間承認で確定)——
@@ -26,11 +31,16 @@ gate_timeout_s = 1800.0
 rlimit_cpu_s = 7200
 rlimit_as_mb = 8192
 rlimit_fsize_mb = 1024
-worker_rw_dirs = ["/tmp/opencode",
+# RW は列挙先のみ: 実装領域(programs/src)と新規テスト作成領域(programs/tests/verification。
+# 既存ファイルは個別 RO ピンで保護)。/tmp/opencode と opencode の状態ディレクトリは実 worker 実行に必須
+worker_rw_dirs = ["programs/src",
+                  "programs/tests",
+                  "/tmp/opencode",
                   "/home/inui/.local/share/opencode",
                   "/home/inui/.local/state/opencode",
                   "/home/inui/.cache/opencode"]
-allow_real_run = false          # 人間の開始許可(AGENTS.md)まで ralph/opencode を拒否
+allow_real_run = false          # 人間の開始許可(AGENTS.md)まで本番 run の全コマンドを拒否
+mock_only = false               # 本番レジストリ: mock 実行は永遠に拒否(回避経路にしない)
 
 # —— 段階定義(順序・依存は根拠を docs/roadmap.md に。独立段階は並行して進められる)——
 

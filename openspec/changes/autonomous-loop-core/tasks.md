@@ -52,5 +52,21 @@
 - [x] 実装を含む復旧点: ゲート合格コミットは git add -A(実装込み)。verified_diff 記録。
       restore 後 byte 一致を実測。dirty ツリーでは実行自体を拒否
 - [x] worker/制御・検証の権限分離: worker は bwrap 強制(use_bwrap 廃止)。ゲートは
-      ホスト実行。bwrap 内の opencode 動作に必要な RW 目录を worker_rw_dirs に列挙(実測)
+      ホスト実行。bwrap 内の opencode 動作に必要な RW ディレクトリを worker_rw_dirs に列挙(実測)
 - [x] 回帰テスト追加(各修正に対応する試験)+全試験 green+クリーンコミット状態で再検証
+
+## 6. レビュー指摘 3 点の追加修正(2026-11-06)
+
+- [x] 1. 開始許可チェックの迂回防止: コマンド名判定を廃止し、本番実行入口(run)自体を
+      allow_real_run+start_granted の許可ゲート化(名称非依存)。run(本番)/mock(試験)を
+      明確に分離し、mock は mock_only=true のレジストリでのみ動作=本番の回避経路にしない。
+      record/summary に mode を記録(試験実測)
+- [x] 2. 人間鍵の隔離: 鍵ファイルの親ディレクトリを沙箱内 tmpfs マスク(中身が見えない)。
+      worker の環境変数は WORKER_ENV_KEYS 許可リストのみ(RANS_HUMAN_KEY を継承しない)。
+      ダミー鍵で読取り拒否・変数不在を実測。秘密値は表示・ログ保存しない
+- [x] 3. worker の書換え防止: RW は settings.worker_rw_dirs 列挙先のみ。信頼テスト・
+      ハーネスの既存ファイルは個別 RO ピン(マウント点で unlink も不可)。criteria は
+      ディレクトリごと RO 上書き。新規テスト作成は可能。制御(gate.sh/stages.toml/
+      state.json)は RW 列挙外=読取専用であることを試験実測
+- [x] 用語統一(「目录」→「ディレクトリ」)と docs/autonomy_workflow.md・openspec 成果物更新
+- [x] 回帰試験全面刷新(57 passed)+クリーン tip でフルパイプライン再検証(dirty=false 証拠)

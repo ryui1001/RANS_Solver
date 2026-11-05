@@ -36,12 +36,16 @@ class Settings:
     rlimit_cpu_s: int = 30
     rlimit_as_mb: int = 2048
     rlimit_fsize_mb: int = 64
-    # worker(bwrap 強制)内で書き込みを許可するディレクトリ。既定は試験用。
-    # 実 worker(opencode)を動かす場合は ~/.local/{share,cache,state}/opencode を追加する
-    # (bwrap 内での log 書き込みが必要: /tmp/opencode/probe_rw で実測)。
+    # worker(bwrap 強制)内で書き込みを許可するディレクトリ(リポジトリ相対は repo 配下、
+    # 絶対パスはそのまま)。列挙しない場所は読み取り専用。実 worker(opencode)には
+    # ~/.local/{share,cache,state}/opencode の書き込みが必須(実測)。
     worker_rw_dirs: tuple[str, ...] = ("/tmp/opencode",)
-    # ralph/opencode など実 worker を外へ出す許可。人間の開始許可(grant-start)まで false。
+    # ralph/opencode など本番 worker の実行入口自体の開始許可。人間の開始許可
+    # (grant-start)まで false。コマンド名に関係なく本番 run 全体に適用される。
     allow_real_run: bool = False
+    # true のレジストリ(試験用)では mock 実行のみ可・本番 run は拒否。
+    # false(本番既定)では mock 実行も拒否=mock を本番許可の回避経路にしない。
+    mock_only: bool = False
 
 
 @dataclass
