@@ -1,0 +1,30 @@
+# gpps_dturbine(D タービン時間平均)合否基準 — 承認前 draft(比較量のみ)
+schema_version = 1
+status = "draft"
+dataset = "gpps_dturbine"
+criteria_file_reviewed_utc = "2026-11-05"
+kind = "validation"
+
+[approval]
+approved_by = ""
+approved_utc = ""
+basis = """
+GPPS データ(README §6: FRAP 時間平均/PLA/TR・AAV/MAV・リグ平均・入口 Tu)は
+読解済みだが、測定不確かさ(探針較正・三次元効果)の検討がまだで、ソルバーの
+mixing-plane/multi-zone 経路も未実装。根拠のない閾値は書かない(§9 の手続き)。
+制限付きデータの利用範囲は現状のまま(許可された環境のみ・外部送信禁止)。
+"""
+
+[thresholds]
+# 意図的に空
+
+[comparison_protocol]
+# README §8(設計)準拠:
+# - プロード断面(回転子上流/下流)の時間平均 全圧・全温・流れ角。回転子量は
+#   相対量へ変換。等時間面サンプリング(SFR 参照)
+# - 1 段目/回転子の 0D/1D 性能(圧力比・等エントロピー効率)は §4 実測表が基準
+# - 入口条件: 乱流強さプロファイル(§6)を入口へ与える
+# - 位相ロック/時間平均の対応(定常 mixing-plane 近似から着手)は段階 S10 のタスク
+
+[draft_notes]
+# 承認時に人間が決める: 不確かさの扱い、probe 補正、混合平面近似の妥当範囲

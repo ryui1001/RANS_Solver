@@ -1,0 +1,33 @@
+# spleen_c1 ベンチマーク合否基準 — 承認前 draft(比較量のみ。閾値は起案不能)
+schema_version = 1
+status = "draft"
+dataset = "spleen_c1"
+criteria_file_reviewed_utc = "2026-11-05"
+kind = "validation"
+
+[approval]
+approved_by = ""
+approved_utc = ""
+basis = """
+SPLEEN C1 は測定値の不確かさ表が zip 内の報告書に依存する。比較プロトコル
+(PL06 出口 traverse の周方向平均・AVDR・翼面 tap Cp)は確定済み
+(datasets/benchmarks/spleen_c1/README.md §8)だが、CFD 格子が同梱されず
+(README §5)メッシュ生成パイプライン検証そのものが S7 内タスク。
+ソルバー/メッシュが未実装のため、数値閾値は起案しない(根拠のない値を書かない)。
+"""
+
+[thresholds]
+# 意図的に空。メッシュ生成→golden 計算→実測ばらき測定後に人間が確定。
+
+[comparison_protocol]
+# 正本手順(README §8 由来):
+# - 出口 PL06(w) の traverse 周方向平均: 損失係数・気流角
+# - AVDR(上流一様断面から積分)
+# - 翼面静圧 tap 分布(位相ロック。NC_WGOFF 構成から着手)
+# - 運転点: 翼列 M0.70/0.90/2Re 系列など file_list.txt 実在ファイルから選定
+# - 測定不確かさ: zip 内 Disclaimer/Acknowledgements・測定報告書の該当節を
+#   人間が承認時に引用(文献 024 の不確かさ手法を手順として参照可)
+
+[draft_notes]
+# 段階 S7 が LS89 不確かさ表で blocked の間も、SPLEEN 側は独立に準備できる
+# (CAD→メッシュ生成パイプライン検証は S7 の別タスク)。

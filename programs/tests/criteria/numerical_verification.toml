@@ -1,0 +1,31 @@
+# 数値検証(MMS・精度・保存則)基準 — 承認前 draft(値は案。承認は人間のみ)
+schema_version = 1
+status = "draft"
+dataset = "numerical_verification"
+criteria_file_reviewed_utc = "2026-11-05"
+kind = "verification"  # 実験データではない。 manufactured solution/解析解に対する verification
+
+[approval]
+approved_by = ""
+approved_utc = ""
+basis = """
+設計根拠: 対流項の空間精度は MUSCL 2 次設計(datasets/knowledge/README.md 017)。
+MMS(滑らかな製造解)では limiter 非依存で設計次数 2 が期待値。
+衝撃波を含む対象は次数判定から除外し、保存則側だけを対象とする。
+数値の閾値は実測ソルバーが存在しないため起案不能 — 手法と測定式だけを记载し、
+実装後の初測で人間が確定する(推測の余裕値は書かない)。
+"""
+
+[thresholds]
+# 空: ソルバー未実装。初測後に下記式で人間が確定するまで値を書かない。
+
+[method]
+# 1) 空間精度(MMS): 衝撃波なし・滑らかな製造解で残差収束後、
+#    p_obs = ln(E(h1)/E(h2)) / ln(h1/h2) を 3 系列で測定。
+#    期待値=設計次数 2。判定式(案): |p_obs - 2| <= tol_p(tol_p は人間が確定)
+# 2) 保存則: 支配方程式の積分形で制御体総量の変化 = 面flux + 源項 の釣合いを
+#    機械精度+残余として記録。判定式(案): 残余/初期量 <= tol_c(人間確定)
+# 3) リマインダ: limiter 発振検出はスカラー場の有界性(最大原則)で判定(根拠 017 §2)
+
+[draft_notes]
+# このファイルは S2〜S5・S8 の criteria_files が参照する。段階ごとの比較量は docs/roadmap.md

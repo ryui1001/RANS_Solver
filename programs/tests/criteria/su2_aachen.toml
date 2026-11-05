@@ -1,0 +1,33 @@
+# su2_aachen(Aachen 1.5 段タービン)合否基準 — 承認前 draft(golden run 方式)
+schema_version = 1
+status = "draft"
+dataset = "su2_aachen"
+criteria_file_reviewed_utc = "2026-11-05"
+kind = "verification+validation"  # 一次基準=同データ golden run(verif)。実験比較は追後
+
+[approval]
+approved_by = ""
+approved_utc = ""
+basis = """
+このベンチマークの一次基準は「同一 coarse .su2・restart 3 本に対する、公式 SU2
+バージョンの golden run」である(数値手法の外部検証。実験は 1994 論文 023)。
+golden run はまだ実行していない(SU2 実行環境の確立自体が S9 内タスク)。
+ソルバーもソルバー出力も存在しない時点で閾値を書かない。
+"""
+
+[thresholds]
+# 意図的に空。golden run 実行後、面一量(質量流・圧力比・効率)と翼面 Cp の
+# 実測ばらきから人間が確定する。
+
+[comparison_protocol]
+# - 作業用設定方針(原本不変): マーカーは zone1=BLADE1,HUB1,INFLOW/OUTFLOW_STATOR1,
+#   PER*_STATOR1,SHROUD1 / zone2=BLADE3,HUB3,SHROUD3,INFLOW/OUTFLOW_ROTOR,PER*_ROTOR /
+#   zone3=BLADE3,HUB3,SHROUD3,INFLOW/OUTFLOW_STATOR2,PER*_STATOR2 の実在分のみ列挙。
+#   BLADE3 が zone2(回転子)と zone3(ステータ2)に重複 — 物理的にどちらかは不明なまま記録
+#   (推測で埋めない。 datasets/benchmarks/su2_aachen/README.md §13)
+# - 比較量: 質量流量、出口/入口圧力比、等エントロピー効率、回転子/ステータ翼面 Cp、
+#   子午面プローブ(位置は restart データから確定)
+# - golden run: SU2 実行環境+バージョン・コマンド・収束ログを results/ に保存
+
+[draft_notes]
+# 段階 S9 はこの criteria が approved になるまで blocked のまま(S7/S8 独立進行可)

@@ -1,26 +1,43 @@
-# nasa_tmr_bump3d ベンチマーク合否基準 — 承認前 draft
+# nasa_tmr_bump3d ベンチマーク合否基準 — 承認前 draft(値は案。承認は人間のみ)
 schema_version = 1
 status = "draft"
 dataset = "nasa_tmr_bump3d"
-criteria_file_reviewed_utc = "2026-11-02"
+criteria_file_reviewed_utc = "2026-11-05"
+kind = "validation"   # 実験測定(公式ページ経由の風洞測定)に対する validation
 
 [approval]
 approved_by = ""     # 人間承認後に記入
 approved_utc = ""
 basis = """
-未記入。承認手順(criteria/README.md):
-1. 参照データ不確かさ: TMR bump3d 公式ページ・Dambach et al. 実験論文の
-   測定不確かさ(人間入手待ち文献)から抽出
-2. 計算側感受性: 网格収束・格式オーダーの見積り(datasets/knowledge/ 文献 ID 付き)
-の 2 点をbasisに閾値を確定する。
+数値の出所は全て datasets/benchmarks/nasa_tmr/bump3d/ の disk 実測:
+- force_convergence_sa.dat(CFL3D/FUN3D, N=3520〜14,417,920 の CL,Cd,Cd,p,Cd,v)
+- CFL3D の Cd 単独収束: p=2.76, e_a21=1.083%, GCI=0.234%(README §6 に記録済み実測)
+本 case は同一メッシュ系列への両ソルバー解。我々のソルバーは hex 33x353x161
+(nc=1,802,240)で実行し、同一点の CFL3D 値と比較する。許容値は
+(同一レベルでの CFL3D↔FUN3D ばらき)と(CFL3D 自身の次レベル差分=レベル不確かさ)の
+2 つの実測ばらきから RSS で合成し、上切りした案(下表)。
 """
 
 [thresholds]
-# 意図的に空: 根拠なしの閾値を書かない(AGENTS.md)。導出手順は README を見ること。
+# —— 値はすべて「案」。人間が承認/変更するまで合否判定に使わない(status=draft)—
+# 同一レベル(1.8M) CFL3D↔FUN3D 相対差 / CFL3D レベル差分(e_a) / RSS → 案
+cl_rel_tol = 0.008   # CL: 0.36% + 0.45% → RSS 0.58% → 0.8% に上切り
+cd_rel_tol = 0.015   # Cd: 0.754% + 1.083% → RSS 1.32% → 1.5%
+cdv_rel_tol = 0.012  # Cd,v: 0.95% + 0.048% → RSS 0.95% → 1.2%
+# Cd,p は粗い2レベルで未収束(1.8M→finest で -9.5% 変化)。数値閾値は起案しない:
+#   代替案=「Cd,p の収束傾向(4 レベルで単調・外挿可能)」のみ合否対象。人間が選択すること。
+# 渦度粘性プローブ(eddy_convergence_sa.dat)は局所差分が大きく(点2で 1.8M レベル差 1.8%)
+#   合否判定に使わず診断情報として記録する(根拠: 実測ばらきの大きさ)。
+
+[comparison_protocol]
+# 正本手順(実装時に守らせる。数式・文献: datasets/knowledge/README.md 005/009/011)
+grid = "hex grid33x353x161(nc=1,802,240)。finest 14.4M は公式入手経路なし(既知)。"
+sampling = "Cp は bump 表面・y=0 断面。参照 cp-surface-sa-*.dat と同一測点对比はgolden run 前にプロトコル確定(未確定事項)"
+force = "CL/Cd/Cd,p/Cd,v を同一 Sref=Cref=1.5、入口総圧1.0283/総温1.0080 で計算"
+run = "SA 乱流モデル(SA-neg 含む)。入口 nu_tilde/nu=3.0。定常。"
 
 [draft_notes]
-# 検討中の比較量(値は未設定):
-# - 対称面静圧分布 Cp の最大値・形状(位置/ピーク比較)
-# - 対称面入口・出口全圧損失係数
-# - 対称面上の境界層剥離有無(定性)
-# 参照: datasets/benchmarks/nasa_tmr/README.md §8, datasets/knowledge/README.md 011
+# 未確定点(人間が承認時に決める):
+# 1) Cd,p の扱い(上の代替案を採用するか閾値起案し直すか)
+# 2) Cp 点対比の再サンプリングプロトコル(順序付き zone をどう 1 次元 Cp(x) に落とすか)
+# 3) 許容値を RSS でなく線型和(より安全側)にするか
