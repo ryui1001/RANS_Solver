@@ -1,36 +1,52 @@
-# メッシュ読取り(S1)基準 — 承認前 draft(閾値なし・厳密成立の性質のみ。承認は人間のみ)
-# S1 は「実装前の入力データ検証」なので、ソルバー実装が存在しなくても成立する
-# 厳密な不変条件だけを規定する(推測の余裕値は書かない)。
+# S1 mesh IO acceptance criteria; approved by human chat on 2026-11-06 (record below).
+# Implementation/fixture tests are still pending; approval here adopts the criteria text only.
 schema_version = 1
-status = "draft"
+status = "approved"
 dataset = "mesh_io"
-criteria_file_reviewed_utc = "2026-11-05"
-kind = "verification"  # 実験データ比較ではない。メッシュファイルに対する自己整合性検証
+criteria_file_reviewed_utc = "2026-11-06"
+kind = "verification"
 
 [approval]
-approved_by = ""
-approved_utc = ""
+approved_by = "inui (human chat 2026-11-06)"
+approved_utc = "2026-11-06T06:18:20Z"
 basis = """
-設計根拠: 読取り層の正しさは比較実験ではなく不変条件で判定できる(AGENTS.md 物理とデータ:
-生データ不変・検証は機械可能であること)。したがって S1 では閾値を一切使わず、
-以下が厳密に成立することを合格条件とする。閾値が必要な比較は S2 以降の criteria が持つ。
+Review: CGNS SIDS Grid Coordinates/Elements/Zone/BC and signed-volume / closed-surface identities.
+The tests below distinguish exact topology from floating-point geometry. A decimal tolerance is
+an engineering acceptance proposal, not a theorem derived from machine epsilon. Human chat
+approval must identify this file version; the agent then records identity/date/basis/content hash.
+Source: https://cgns.org/standard/SIDS/grid.html
+Source: https://cgns.org/standard/SIDS/boundary.html
+Source: https://tmbwg.github.io/turbmodels/bump3d_grids.html
+Approval record: human chat instruction on 2026-11-06 (inui: "S1基準問題ない") adopted this file
+version: requirements R1-R10 and thresholds closure_rel = face_rel = analytical_rel = 1.0e-12,
+nesting_rel = 64 * IEEE binary64 epsilon. Review rationale: docs/s1_criteria_review.md. The agent
+recorded these fields under the AGENTS.md approval route (chat-approval bookkeeping, not
+cryptographic identity proof). Any body change after this record requires renewed chat approval.
 """
+content_sha256 = "f31877ef63ba2518d9b654710e3a6d49a465297b6ada8731587496e2955ad6bf"
 
 [method]
-# P1 入れ子一致: 同一メッシュの raw→内部形式→raw 再シリアライズで、全座標点が
-#    ビット一致(maxdiff == 0.0 厳密)。浮動小数の文本数を解釈し直す経路を持たないこと。
-# P2 正体積: 全制御体(volume/cell)の体積 > 0(負・零なし)。
-#    判定式: min(volume) > 0(本番格子で機械精度以下の微小体積が出たら不合格)
-# P3 マーカー→zone 一意: 境界マーカー(BLADE1/BLADE3/HUB1/HUB3/SHROUD1/SHROUD3)の
-#    各点がちょうど 1 つの zone に属する(重複・孤立ゼロなし)。
-#    注: Aachen 原本の BLADE3 は zone2/zone3 どちらにも属し得る形で配布されている。
-#    原本は改変せず、作業用設定は実在マーカーのみ列挙する方針で解決済み(STATUS §1)。
-# P4 対応付け不変: 境界タグ→内部 BC 種別の写像表が設定ファイルと 1:1(欠け・重複なし)。
-# P5 ガイド一致: ノード/要素/境界面の総数がヘッダ宣言と厳密一致(切り捨て・超過読みなし)。
+R1 = "Internal binary roundtrip preserves float64 bit patterns, connectivity, element types and zone-scoped tags exactly. Separately test the reader against independently specified fixtures; roundtrip alone is insufficient."
+R2 = "All coordinates and geometry quantities are finite. Signed cell volume must be positive using documented CGNS node ordering; never repair with abs(volume). Positive volume alone does not prove a valid non-folded hex: require consistent face orientation and positive reference-map Jacobian at the selected verification samples, report sampling coverage. No unsupported claim of global Jacobian positivity."
+R3 = "Build faces from cell connectivity: one owner for boundary, two for interior; reject duplicate cells, repeated vertices, non-manifold faces and boundary declarations that match no face. Count each exterior face once; preserve explicit multizone/interface identities."
+R4 = "Preserve CGNS BC_t/Family_t/point sets and GridLocation. Map (base, zone, boundary-or-family) to explicit user BC configuration, allow many distinct tags to share a physical BC type. Never infer physical BC from bare numeric IDs or require an AFLR3 mapbc file for CGNS. Unknown or missing required assignments fail with diagnostics."
+R5 = "Counts match Zone_t, element sections/ranges and actual arrays. Structured zones use their declared dimensions; unstructured zones use declared vertex/cell counts. NMF is optional corroboration, not a universal CGNS header."
+R6 = "For each closed cell compute eta_c = norm(sum(outward S_f))/sum(norm(S_f)); denominator must be finite and positive. Require eta_c <= closure_rel. Compute areas from local coordinates and a consistent documented triangulation of shared warped faces."
+R7 = "For an internal shared face, independently derive each owner's outward vector and check eta_f = norm(S_owner+S_neighbour)/max(norm(S_owner),norm(S_neighbour)) <= face_rel. Positive finite denominator required. Also compare independent analytical fixtures; storing one face and negating it is not independent geometric validation."
+R8 = "For TMR, verify each hex and tet resolution against its own metadata/reference. Refinement nesting and six-tets-per-hex are case-specific checks only if source ordering and decomposition establish correspondence. Never assume array stride, tetra count ratio or bitwise nesting from a filename. If nesting is established, report maximum matched-node distance/L_ref <= nesting_rel, with L_ref the common positive diagonal length of the compared grids bounding box. Unknown correspondence is not evidence of nesting success."
+R9 = "Unsupported types/orders, invalid indices, non-finite values, repeated vertices, degenerate elements and truncated input produce structured errors and nonzero exit, demonstrated with negative fixtures. Very small positive volume is reported as quality information, not rejected by comparing a dimensional volume to machine epsilon."
+R10 = "Independent right tetrahedron and unit/translated/scaled/skewed cube fixtures verify volume, area and outward vectors; include a consistently triangulated warped-face fixture. Use documented analytical references with scaled errors <= analytical_rel. Choose L_ref as maximum pairwise vertex distance per cell (positive); normalize volume error by L_ref^3 and area-vector error by L_ref^2. Record exact formula/reference for each fixture."
 
 [thresholds]
-# 意図的に空: S1 は閾値なし(上の厳密条件のみ)。追加が必要になったら人間が承認する。
+# Conservative float64 engineering proposals, not experimentally certified universal bounds.
+# Translation/scale/anisotropy tests must demonstrate suitability before S1 acceptance.
+# Any adjustment requires a new explicit human approval; failed checks cannot self-relax.
+closure_rel = 1.0e-12
+face_rel = 1.0e-12
+analytical_rel = 1.0e-12
+nesting_rel = 1.4210854715202004e-14 # 64 * IEEE binary64 epsilon; only for matched-node check
 
 [draft_notes]
-# このファイルは S1 の criteria_files が参照する。bump3d/Aachen/GPPS の各メッシュで
-# P1〜P5 を自動実行するテストは S1 の tasks.md(openspec 変更)で定義する。
+scope = "Public TMR original 3D Bump-in-channel CGNS hex/tet, four supplied levels; no datasets read during this review."
+review_verdict = "Criteria text adopted by human chat on 2026-11-06 (record in [approval]); implementation/fixture tests are still pending. No evidence of performance on actual meshes is asserted yet."
+completion = "All R1-R10 applicable tests collected and passed; no relevant skip; immutable source hashes and reader backend recorded. Common pipeline success or Ralph passes alone cannot establish S1 completion."
