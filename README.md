@@ -1,3 +1,15 @@
+## 現行の自律実装環境（2026-11-07）
+
+単一のOpenCode＋既存Strataを、実ツールも含めて隔離して使います。
+Ralph・loopctl・人間鍵は使用しません。原本ではなく専用コピーで作業します。
+
+```bash
+programs/tools/scripts/local_session.sh verify
+```
+
+詳細と証拠: [環境手順](../local_llm/rans_autonomy/README.md)。
+実装運転は新しい対象・開始指示を受けてから。以下は復旧時点の構成説明です。
+
 # RANS_Solver
 
 3次元圧縮性RANSソルバーの自律開発プロジェクト。現在は環境準備段階で、ソルバー本体は未実装。

@@ -1,30 +1,23 @@
-# RANS_Solver エージェントルール（原則のみ）
+# RANS_Solver 開発規則
 
-グローバルルール(~/.config/opencode/AGENTS.md)に加えて適用。
-作業開始時に必ずリポジトリ直下 **STATUS.md**（状態台帳・単一の情報源）を読むこと。
-Git 追跡は programs/・AGENTS.md・.opencode/・openspec/・ルートの README/.gitignore のみ。
-datasets/ docs/ results/ は Git 不入りで disk 上にだけ存在する。詳細手順は skills と docs/ を按需読む。
+STATUS.mdで現状を確認する。現行の自律実装環境は隣接する
+`../local_llm/rans_autonomy/`。通常のOpenCode共有サービスから実装を運転しない。
 
-## 権限
-- 自律作業: リポジトリ内の編集、ビルド・テスト実行、ローカル Git コミット、venv への導入、uvx 利用
-- 人間承認必須: sudo/特権昇格、git push・公開、リポジトリ外変更、大量削除・履歴書換え(rebase/force push)、
-  検証合格基準(criteria)の確定・緩和、ralph-tui の有効化
-- 承認が必要なコマンドは実行せず、docs/environment-setup.md の「承認待ちコマンド」に対象・理由・影響を記録する
+- OpenCode単一セッション＋既存StrataのQwenを使う。Ralph、loopctl、人間鍵、サブエージェントは使用しない。
+- 入口は `programs/tools/scripts/local_session.sh`。実ツールも専用サーバーもOS隔離内で動かす。
+  編集対象は専用作業コピー。原本リポジトリ・生データ・救出証拠を作業領域として使わない。
+- 人間がチャットで対象基準と実装開始を承認すれば、AIがその指示を記録できる。
+  鍵作成・grant-start・人間の手作業による設定変更は要求しない。基準の自己承認・恣意的な緩和は禁止。
+- 対象タスクの仕様、計画、実装、テスト、レビュー、次の判断を順に進める。
+  OpenSpecは仕様の正本として維持するが、新たな外側のタスク制御システムは作らない。
+- 可読性と責務分離を優先し、重複や巨大ファイルを避ける。数値手法の出典と実装を対応付ける。
+  数値誤差・非収束を隠さず、出力に合わせた補正をしない。失敗原因を記録する。
+- 検証コマンドと結果を保存する。skip/pendingはpassにしない。変更をdiffでレビューしてからローカルコミット。
+  新規テストもレビューし、基準・既存テスト・制御側の書換えで合格させない。
+- 原本PDF・実験データ・GPPSデータはGitに入れない。共有は許可された入力だけの読取専用。
+- Strataの停止・再起動・多重起動、GPUモデル追加、sudo、push・公開、広範囲の削除は禁止。
+  必要になれば理由を説明して人間に判断を求める。既存の原本や救出証拠を掃除しない。
+- 現在は環境整備だけ。以前の運転許可を復旧後の実装開始許可として自動継承しない。
 
-## 作業フロー
-- 新しい機能は仕様先行(openspec/)。brainstorming→writing-plans→TDD→検証の superpowers フロー
-- programs/ の変更: フルパイプライン(programs/tools/scripts/run_validation.sh)を完走させてからコミット。
-  1コミット1論理変更、タイトルは英語命令形、本文に日本語詳細と検証コマンド・結果を書く
-  （コミットログが経過記録の唯一の媒体。devlog は廃止済み）
-- Git 不入りの変更(datasets/ docs/ STATUS.md): ビルドもテストもパイプラインも回さない。
-  コミットも生成しない。状態が変わったら STATUS.md の該当行だけを更新する
-- skip を pass と報告しない。検証なしに「正しい」と主張しない(証跡は results/ に自動保存)
-
-## 物理とデータ
-- 物理の数値実装は docs/specs/ の数式・文献と対応づける(コードコメントに文献 ID。索引: datasets/knowledge/README.md)
-- 生データは改変しない。生データ・論文 PDF は Git 追跡絶対不可(特に GPPS/ETH)。照合: sha256sum -c datasets/CHECKSUMS.sha256
-- criteria(programs/tests/criteria/)は開発コードと同じコミットで変更しない。緩和は人間承認+根拠明記
-
-## 環境
-- g++ 15.2.0/gfortran/OpenMPI 常設。cmake・ninja・clang-format・clang-tidy・ctest は uvx 経由
-- ローカルLLM(Strata, http://127.0.0.1:8080)の再起動・多重起動禁止。詳細: docs/environment-setup.md
+復旧コード内の `programs/tools/autonomy/` と旧試験は過去の資料であり、現行運転経路ではない。
+ホスト上の通常セッションに、このlauncherのOS制限が自動適用されるとは主張しない。

@@ -102,6 +102,10 @@ def test_run_json_shape(tmp_path: Path, monkeypatch) -> None:
     assert {s["name"] for s in run_json["steps"]} == {"passing", "drafty"}
     step_by = {s["name"]: s for s in run_json["steps"]}
     assert "対象なし" in step_by["drafty"]["detail"]
-    # 実リポジトリの criteria は draft → checks も skip。steps-only でなく checks が overall を作る
-    assert all(c["status"] == "skip" for c in run_json["checks"])
+    # 基準の承認状態に依存せず、実際のlint結果が欠落なく反映されることを確認する。
+    expected = vr.criteria_lint(vr.ROOT / "programs" / "tests" / "criteria")
+    assert {c["id"]: c["status"] for c in run_json["checks"]} == {
+        c["id"]: c["status"] for c in expected
+    }
+    assert all(c["status"] in ("pass", "skip") for c in run_json["checks"])
     assert (run_dir / "steps.csv").exists() and (run_dir / "checks.csv").exists()
