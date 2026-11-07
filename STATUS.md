@@ -52,3 +52,12 @@ STATUS.md・docs/をGit追跡対象へ変更。datasets/・results/は引き続�
 datasetsは一般ユーザーのrans-datasets-backup.serviceで15秒間隔監視し、保存後の安定確認で自動反映。取得処理から同期実行も可能。過去版の自動削除なし。
 resultsはS1/S2等の段階完了時に保存する専用フックを用意。Ralphの新しい段階制御は未整備なので接続は今後。worker/会話終了での自動保存ではない。
 旧版復元・破損検出・監視反映・pending段階拒否を含む5試験pass。詳細 docs/backup.md。GitHubへのpushは未実施。
+
+## Ralph移行・push方針（2026-11-07）
+
+- 合意: Ralph最大3並列。既存Qwen＋指定DeepSeek/GLMのfree low、無料制限時Qwen直列。S10前停止。
+- 実測: Ralph mock 3並列/マージ成功。実Qwenの専用sandbox内C++20生成/ビルド/実行成功、DBモデル監査一致。
+- 無料側: 独立した空設定では両方HTTP429。既存Desktopのアカウント残量は未調査。
+- 未完了: 3モデル振分け、fallback、数値ゲートとマージ、段階終了フックの本番統合。
+- 合意: 各S段階の検証・resultsバックアップ・文書/コードcommit後に自動push。途中はローカルのみ。
+- 今回は環境試験だけ。本番allow_real_run=false、ソルバー未着手、GitHub未push。
