@@ -11,3 +11,8 @@ STATUS/docsを含むコミット→push→次段階。raw datasets/resultsはGit
 途中コミットはローカルのみ。今回GitHub pushは行っていない。
 `stage_finish.py`は段階passとcommit一致・cleanを確認し、バックアップ成功後に非force pushする。
 一時ローカルbare remoteで試験済み。本番Ralphへの接続は後続作業。
+
+## 最新の運用指定
+
+当面はRalph＋既存Qwenのみで直列1 worker。無料モデル関連の統合は後回し。
+無料2モデルは無効化して保存し、利用回復後も自動で並列運転へ戻さない。

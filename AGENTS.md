@@ -7,6 +7,8 @@ STATUS.mdで現状を確認する。現行の自律実装環境は隣接する
   `../local_llm/rans_autonomy/RALPH_SETUP.md` に記録する。loopctl・人間鍵は復活させない。
   計画は既存Strata/Qwen＋指定のDeepSeek/GLM無料モデルで最大3並列、無料制限時はQwen直列。
   モデル割当・fallbackの本番統合はまだ未完了であり、実装運転可能と誤認しない。
+  最新指示では当面Ralph＋既存Qwenだけの直列1 worker。無料2モデルは無効化し、
+  自動呼出し・再試行・並列復帰を行わない。3並列構成は将来用の設定として保持する。
 - 既存単独入口は `programs/tools/scripts/local_session.sh`。Ralphは現時点では専用の環境試験のみ。
   実ツールも専用サーバーもOS隔離内で動かす。
   編集対象は専用作業コピー。原本リポジトリ・生データ・救出証拠を作業領域として使わない。
