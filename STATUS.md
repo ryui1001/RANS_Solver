@@ -73,3 +73,10 @@ Ralph＋既存Strata/Qwenのみ、1 workerで進める。無料DeepSeek/GLMは�
 実Ralph＋既存Qwenで2つの模擬段階を実行し、独立検証→バックアップ→ローカルbare remoteへのpush→次タスクを確認。検証FAIL/PENDING・backup失敗・push失敗・worker timeoutでは次段階を起動しない。13単体試験pass。
 証拠と適用範囲はdocs/serial_check_report.md。これは環境試験で、S1メッシュ実装・数値合格ではない。
 本番S1開始時は実タスク・承認済み基準に対応するゲート・入力を設定して同じフックを適用する。今回はrun.toml=false維持、S1本体未着手、GitHub未push、実データ未参照。
+
+## S1開始許可（2026-11-07 最新チャット）
+
+人間がR1-R10を採用し、S1を既存ローカルQwenに実施させることを明示承認。
+Ralph直列・最大20反復/5時間、PLAN→IMPLEMENT→REVIEW。公開TMRと文献/CGNSソースのみRO共有。
+S1完了後停止。実装・数値テスト・レビューはQwenが担当し、Codexは起動と少量の状態確認のみ。
+本番状態は隣接 local_llm/rans_autonomy/state/s1-production/status.json に記録する。
