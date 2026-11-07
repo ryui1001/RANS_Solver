@@ -1,0 +1,54 @@
+# STATUS — GitHub復元後（2026-11-06）
+
+GitHub https://github.com/ryui1001/RANS_Solver.git からcb01781を復元。
+これは事故前の最新状態ではなく、鍵・loopctl廃止前の古い時点。
+運転停止中。承認/起動状態を事故前から継承したとは扱わない。
+復元コード・モデル・Ralph・テストは今回実行していない。
+
+救出済みデータはdatasets/に保全。内容と不足一覧はRECOVERY_STATUS.mdを参照。
+コードとGit履歴はリモート分を復元。docs/等Git不入りの文書はリモートから戻らない。
+救出DB・ログ・復元候補はrecovery_20261106/。原本や救出証拠を削除・上書きしない。
+クラウド送信調査は停止したまま。Strataの操作なし。
+
+## 環境再整備（2026-11-07）
+
+新経路: ../local_llm/rans_autonomy/。単一ローカルQwen、standalone実ツール隔離、外部通信遮断。
+作業コピーのみRW、原本と救出証拠は非共有。旧loopctl入口は無効化。Ralph/鍵は運転に使わない。
+モデル応答・C++生成/実行/ローカルコミット・停止を実測。整備結果は同環境のREADINESS.md参照。
+datasetsには今回アクセスせず、文献や原本の取得も未実施。ソルバー実装は未開始。
+mesh_ioは事故前のreadログから承認済みR1〜R10版を復元。本文ハッシュf31877ef63ba…と完全一致。新規承認・基準変更なし。
+
+## 文献ライブラリ再取得（2026-11-07）
+
+datasets/knowledge/papers/ に公開PDF16件を再取得。PDF読取・表紙書誌・SHA-256およびコピー一致を確認。
+旧001〜024のうち15件と、新規025(tapered bump実験報告)1件。未取得の原著7件・limiter原典候補1件・書籍1件はknowledge/MISSING.mdにリンク。
+旧索引の著者・タイトル誤記を訂正。AGARD-AR-288/Eckoldは書誌未確認、AIAA-93-0858はlimiter文献ではない。
+全数式・全ページの精読や数値検証は未実施。PDFはGit登録せず、GPPS等のベンチマーク原本は変更していない。
+
+### 手動取得PDFの反映
+
+追加7件を照合し、knowledgeの登録は計23件。PDFの改名・上書きなし。残件は主にAIAAのMenter 1994とVenkatakrishnan 1993。
+Gallusは1994年会議版を所蔵。Blazekは2001年版で、2015年第3版とは区別。索引・チェックサム・未取得一覧を更新。
+
+## 公開ベンチマーク再取得（2026-11-07）
+
+LS89: 固定コミット48ae7e7fb13fd143a65d2557fa0d7ba47fdf2308の原本ZIPと展開コピーを保存。P3D/NMF、mur43〜49の条件/圧力分布を確認。
+SPLEEN C1: Zenodo13712768 v5、796668032 bytesの原本ZIPを保存。配布元MD5一致・全ZIP CRC合格。全体展開は未実施。
+TMR: 3D bump-in-channel SAの参照ZIP8件、収束DAT2件、入力/補足4件をreference_saへ保存。CRC・コピー後SHA-256合格。
+各README/acquisition.json/CHECKSUMS.sha256とbenchmarks/recovery_acquisition_20261107.md参照。
+取得・破損確認のみで、数値比較・メッシュ品質・不確かさ精査の合格ではない。既存格子とGPPS原本は変更なし。Aachen再取得とGPPSの検査/解凍は別件。
+
+## Aachen公式TestCasesからの再取得（2026-11-07）
+
+su2code/TestCases/turbomachinery/Aachen_turbineからcoarseメッシュ（26,378,999B）とsolution_flow_0〜2.dat等を再取得。対応SU2設定4件も取得。
+固定コミット・サイズ・Git blob SHA・保存先SHA-256一致。NZONE=3/NDIME=3を確認。
+「公式配布消滅」は不正確だった。配布solutionの収束・参照解としての適格性は未検証。GPPSの検査/解凍は引き続き未実施。
+保存先 datasets/benchmarks/su2_aachen/README.md。計算未実行・原本変更なし・データGit登録なし。
+
+## バックアップ方針の適用（2026-11-07）
+
+STATUS.md・docs/をGit追跡対象へ変更。datasets/・results/は引き続きGit除外。
+保存先 /home/inui/ドキュメント/RANS_Solver_Backup/。初回datasetsバックアップ199ファイル、論理サイズ22690040114 bytes、コピーSHA-256照合済み。
+datasetsは一般ユーザーのrans-datasets-backup.serviceで15秒間隔監視し、保存後の安定確認で自動反映。取得処理から同期実行も可能。過去版の自動削除なし。
+resultsはS1/S2等の段階完了時に保存する専用フックを用意。Ralphの新しい段階制御は未整備なので接続は今後。worker/会話終了での自動保存ではない。
+旧版復元・破損検出・監視反映・pending段階拒否を含む5試験pass。詳細 docs/backup.md。GitHubへのpushは未実施。
