@@ -1,0 +1,19 @@
+# tmr_bc_config.toml から **壁面 BC への写像だけを削除**した負の fixture(R4)。
+# 期待: BCWallViscous の BC が未対応となり BcUnmapped が構造化エラーとして出る。
+# 診断には「ファイル中に存在するが未定義の BC 名・型・face 数」が列挙されること。
+
+require = ["farfield_inflow", "farfield_outflow", "symmetry", "no_slip_wall"]
+
+[[bc]]
+bc_type = "BCSymmetryPlane"
+physical = "symmetry"
+[[bc]]
+bc_type = "BCTunnelInflow"
+physical = "farfield_inflow"
+[[bc]]
+bc_type = "BCTunnelOutflow"
+physical = "farfield_outflow"
+
+# 意図的に無い: bc_type = "BCWallViscous" -> physical = "no_slip_wall"
+#                  bc_name = "4000_QUAD_4_Bdy   6" -> physical = "no_slip_wall"
+# 結果: 要求型 no_slip_wall に対応する BC が 0 件 + 未対応 BC が残る -> BcUnmapped

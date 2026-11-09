@@ -1,0 +1,16 @@
+# S1 analytical fixture translated_cube (single_cell_hex)
+# coordinates are the exact decimal strings from analytical.json
+note docs/s1_design.md 5.2 (CGNS SIDS node ordering)
+zone translated_cube
+family translated_cube_family
+nodes 8
+vertex 1 1048576 -524288 131072
+vertex 2 1048578 -524288 131072
+vertex 3 1048578 -524286 131072
+vertex 4 1048576 -524286 131072
+vertex 5 1048576 -524288 131074
+vertex 6 1048578 -524288 131074
+vertex 7 1048578 -524286 131074
+vertex 8 1048576 -524286 131074
+cells HEXA_8 1
+cell 1 1 2 3 4 5 6 7 8

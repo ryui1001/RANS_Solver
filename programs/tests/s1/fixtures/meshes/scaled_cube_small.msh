@@ -1,0 +1,16 @@
+# S1 analytical fixture scaled_cube_small (single_cell_hex)
+# coordinates are the exact decimal strings from analytical.json
+note docs/s1_design.md 5.2 (CGNS SIDS node ordering)
+zone scaled_cube_small
+family scaled_cube_small_family
+nodes 8
+vertex 1 0 0 0
+vertex 2 9.5367431640625E-7 0 0
+vertex 3 9.5367431640625E-7 9.5367431640625E-7 0
+vertex 4 0 9.5367431640625E-7 0
+vertex 5 0 0 9.5367431640625E-7
+vertex 6 9.5367431640625E-7 0 9.5367431640625E-7
+vertex 7 9.5367431640625E-7 9.5367431640625E-7 9.5367431640625E-7
+vertex 8 0 9.5367431640625E-7 9.5367431640625E-7
+cells HEXA_8 1
+cell 1 1 2 3 4 5 6 7 8

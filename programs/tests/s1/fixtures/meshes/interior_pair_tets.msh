@@ -1,0 +1,14 @@
+# S1 analytical fixture interior_pair_tets (shared_face_pair)
+# coordinates are the exact decimal strings from analytical.json
+note docs/s1_design.md 5.5, 7.1
+zone interior_pair_tets
+family interior_pair_tets_family
+nodes 5
+vertex 1 0 0 0
+vertex 2 1 0 0
+vertex 3 0 1 0
+vertex 4 0 0 1
+vertex 5 1 1 1
+cells TETRA_4 2
+cell 1 1 2 3 4
+cell 2 2 3 4 5

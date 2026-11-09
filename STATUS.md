@@ -80,3 +80,6 @@ Ralph＋既存Strata/Qwenのみ、1 workerで進める。無料DeepSeek/GLMは�
 Ralph直列・最大20反復/5時間、PLAN→IMPLEMENT→REVIEW。公開TMRと文献/CGNSソースのみRO共有。
 S1完了後停止。実装・数値テスト・レビューはQwenが担当し、Codexは起動と少量の状態確認のみ。
 本番状態は隣接 local_llm/rans_autonomy/state/s1-production/status.json に記録する。
+
+## S1 local-model result
+R1-R10 automated acceptance passed; see results/S1 and docs/s1_review.md.

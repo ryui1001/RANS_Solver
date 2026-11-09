@@ -1,0 +1,2431 @@
+{
+ "schema_version": 1,
+ "dataset": "NASA TMR public 3D bump-in-channel grids (/reference/tmr), 4 supplied levels, hex and tet",
+ "provenance": {
+  "measured_utc": "2026-11-07",
+  "measured_by": "design-time CGNS 4.5.0 (ADF backend) probes recorded in docs/s1_design.md 2.x and PROGRESS.md",
+  "backend": "CGNS 4.5.0 ADF (all 8 files start with the ADF magic c0a8a3a9; no HDF5 signature)",
+  "public_metadata_crosscheck": {
+   "file": "reference_sa/force_convergence_sa.dat",
+   "hex_node_counts": [
+    4725,
+    32841,
+    243729,
+    1875489
+   ],
+   "matches_measured_hex_node_counts": true
+  },
+  "upstream_checksums": {
+   "file": "CHECKSUMS.sha256",
+   "entries": 22,
+   "verified_ok": 22,
+   "verified_mismatch": 0,
+   "covers": "reference_sa/* only (verified)",
+   "note": "the public CHECKSUMS.sha256 does NOT cover the *.cgns originals, so the sha256 values below are design-time measurements re-verified at run time; they are not upstream distribution hashes"
+  },
+  "absent_input": "grid65x705x321.nmf exists but grid65x705x321_vol.cgns does not; the fifth public level is out of scope for the eight supplied files"
+ },
+ "l_ref_union_bbox_diagonal": "51.751811562495085",
+ "files": {
+  "grid17x177x81_vol.cgns": {
+   "family": "hex",
+   "level": "17x177x81",
+   "bytes": 27320320,
+   "sha256": "30887e3901444b46456cea5800edaf98c927e104540dae0bb99a202e33652ae9",
+   "nodes": 243729,
+   "cells": 225280,
+   "element": "HEXA_8",
+   "nodes_per_element": 8,
+   "faces_per_cell": 6,
+   "bc_element_type": "QUAD_4",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": [
+    17,
+    177,
+    81
+   ],
+   "face_census_design_reference": {
+    "face_instances": 1351680,
+    "unique_faces": 694016,
+    "owned_once": 36352,
+    "owned_twice": 657664,
+    "owned_more": 0,
+    "bc_declared_faces": 36352,
+    "bc_declared_sets": 36352,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.48313159842257",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "1.65148e-09",
+    "eta_c_max": "8.40017e-17",
+    "eta_f_max": "0",
+    "total_face_area": "18636.180042951488",
+    "jacobian_samples": 6082560,
+    "min_detJ": "2.01566e-10",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "1.629",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_QUAD_4_Bdy   1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      225281,
+      239360
+     ],
+     "faces": 14080,
+     "bc_nodes": 14337,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_QUAD_4_Bdy   2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      239361,
+      253440
+     ],
+     "faces": 14080,
+     "bc_nodes": 14337,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_QUAD_4_Bdy   3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      253441,
+      254720
+     ],
+     "faces": 1280,
+     "bc_nodes": 1377,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_QUAD_4_Bdy   4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      254721,
+      256000
+     ],
+     "faces": 1280,
+     "bc_nodes": 1377,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_QUAD_4_Bdy   5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      256001,
+      256768
+     ],
+     "faces": 768,
+     "bc_nodes": 833,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_QUAD_4_Bdy   6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      256769,
+      258048
+     ],
+     "faces": 1280,
+     "bc_nodes": 1377,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_QUAD_4_Bdy   7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      258049,
+      258816
+     ],
+     "faces": 768,
+     "bc_nodes": 833,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_QUAD_4_Bdy   8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      258817,
+      261632
+     ],
+     "faces": 2816,
+     "bc_nodes": 3009,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 36352
+  },
+  "grid33x353x161_vol.cgns": {
+   "family": "hex",
+   "level": "33x353x161",
+   "bytes": 210067456,
+   "sha256": "628ba984be25c89a3a95cfebf28811976e333d009e8a9145adb228eb2a904e63",
+   "nodes": 1875489,
+   "cells": 1802240,
+   "element": "HEXA_8",
+   "nodes_per_element": 8,
+   "faces_per_cell": 6,
+   "bc_element_type": "QUAD_4",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": [
+    33,
+    353,
+    161
+   ],
+   "face_census_design_reference": {
+    "face_instances": 10813440,
+    "unique_faces": 5479424,
+    "owned_once": 145408,
+    "owned_twice": 5334016,
+    "owned_more": 0,
+    "bc_declared_faces": 145408,
+    "bc_declared_sets": 145408,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.48312665302234",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "2.02566e-10",
+    "eta_c_max": "9.08015e-17",
+    "eta_f_max": "0",
+    "total_face_area": "37284.682105284592",
+    "jacobian_samples": 48660480,
+    "min_detJ": "2.50465e-11",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "13.343",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_QUAD_4_Bdy   1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1802241,
+      1858560
+     ],
+     "faces": 56320,
+     "bc_nodes": 56833,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_QUAD_4_Bdy   2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1858561,
+      1914880
+     ],
+     "faces": 56320,
+     "bc_nodes": 56833,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_QUAD_4_Bdy   3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      1914881,
+      1920000
+     ],
+     "faces": 5120,
+     "bc_nodes": 5313,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_QUAD_4_Bdy   4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      1920001,
+      1925120
+     ],
+     "faces": 5120,
+     "bc_nodes": 5313,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_QUAD_4_Bdy   5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1925121,
+      1928192
+     ],
+     "faces": 3072,
+     "bc_nodes": 3201,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_QUAD_4_Bdy   6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      1928193,
+      1933312
+     ],
+     "faces": 5120,
+     "bc_nodes": 5313,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_QUAD_4_Bdy   7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1933313,
+      1936384
+     ],
+     "faces": 3072,
+     "bc_nodes": 3201,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_QUAD_4_Bdy   8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1936385,
+      1947648
+     ],
+     "faces": 11264,
+     "bc_nodes": 11649,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 145408
+  },
+  "grid5x45x21_vol.cgns": {
+   "family": "hex",
+   "level": "5x45x21",
+   "bytes": 557056,
+   "sha256": "8469780445d83a1aed798c498ba80569ff064695d888eeff60be66af8569349b",
+   "nodes": 4725,
+   "cells": 3520,
+   "element": "HEXA_8",
+   "nodes_per_element": 8,
+   "faces_per_cell": 6,
+   "bc_element_type": "QUAD_4",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": [
+    5,
+    45,
+    21
+   ],
+   "face_census_design_reference": {
+    "face_instances": 21120,
+    "unique_faces": 11696,
+    "owned_once": 2272,
+    "owned_twice": 9424,
+    "owned_more": 0,
+    "bc_declared_faces": 2272,
+    "bc_declared_sets": 2272,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.48322844920295",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "1.23884e-07",
+    "eta_c_max": "9.42966e-17",
+    "eta_f_max": "0",
+    "total_face_area": "4644.4049809991793",
+    "jacobian_samples": 95040,
+    "min_detJ": "1.45065e-08",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "0.027",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_QUAD_4_Bdy   1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      3521,
+      4400
+     ],
+     "faces": 880,
+     "bc_nodes": 945,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_QUAD_4_Bdy   2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      4401,
+      5280
+     ],
+     "faces": 880,
+     "bc_nodes": 945,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_QUAD_4_Bdy   3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      5281,
+      5360
+     ],
+     "faces": 80,
+     "bc_nodes": 105,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_QUAD_4_Bdy   4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      5361,
+      5440
+     ],
+     "faces": 80,
+     "bc_nodes": 105,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_QUAD_4_Bdy   5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      5441,
+      5488
+     ],
+     "faces": 48,
+     "bc_nodes": 65,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_QUAD_4_Bdy   6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      5489,
+      5568
+     ],
+     "faces": 80,
+     "bc_nodes": 105,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_QUAD_4_Bdy   7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      5569,
+      5616
+     ],
+     "faces": 48,
+     "bc_nodes": 65,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_QUAD_4_Bdy   8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      5617,
+      5792
+     ],
+     "faces": 176,
+     "bc_nodes": 225,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 2272
+  },
+  "grid9x89x41_vol.cgns": {
+   "family": "hex",
+   "level": "9x89x41",
+   "bytes": 3702784,
+   "sha256": "b38fba1565d6a56d564c8e5216cdff756a7aa9bef786874399c9276c3b34c090",
+   "nodes": 32841,
+   "cells": 28160,
+   "element": "HEXA_8",
+   "nodes_per_element": 8,
+   "faces_per_cell": 6,
+   "bc_element_type": "QUAD_4",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": [
+    9,
+    89,
+    41
+   ],
+   "face_census_design_reference": {
+    "face_instances": 168960,
+    "unique_faces": 89024,
+    "owned_once": 9088,
+    "owned_twice": 79936,
+    "owned_more": 0,
+    "bc_declared_faces": 9088,
+    "bc_declared_sets": 9088,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.4831513072819",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "1.38117e-08",
+    "eta_c_max": "9.96735e-17",
+    "eta_f_max": "0",
+    "total_face_area": "9308.2502239797432",
+    "jacobian_samples": 760320,
+    "min_detJ": "1.65119e-09",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "0.203",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_QUAD_4_Bdy   1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      28161,
+      31680
+     ],
+     "faces": 3520,
+     "bc_nodes": 3649,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_QUAD_4_Bdy   2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      31681,
+      35200
+     ],
+     "faces": 3520,
+     "bc_nodes": 3649,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_QUAD_4_Bdy   3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      35201,
+      35520
+     ],
+     "faces": 320,
+     "bc_nodes": 369,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_QUAD_4_Bdy   4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      35521,
+      35840
+     ],
+     "faces": 320,
+     "bc_nodes": 369,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_QUAD_4_Bdy   5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      35841,
+      36032
+     ],
+     "faces": 192,
+     "bc_nodes": 225,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_QUAD_4_Bdy   6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      36033,
+      36352
+     ],
+     "faces": 320,
+     "bc_nodes": 369,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_QUAD_4_Bdy   7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      36353,
+      36544
+     ],
+     "faces": 192,
+     "bc_nodes": 225,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_QUAD_4_Bdy   8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      36545,
+      37248
+     ],
+     "faces": 704,
+     "bc_nodes": 801,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 9088
+  },
+  "tetgrid17x177x81_vol.cgns": {
+   "family": "tet",
+   "level": "17x177x81",
+   "bytes": 42029056,
+   "sha256": "3bb5e5fdeb18068658be125c24293e7251e547c9759aa27af7a718e3ba238aa8",
+   "nodes": 243729,
+   "cells": 1351680,
+   "element": "TETRA_4",
+   "nodes_per_element": 4,
+   "faces_per_cell": 4,
+   "bc_element_type": "TRI_3",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": null,
+   "face_census_design_reference": {
+    "face_instances": 5406720,
+    "unique_faces": 2739712,
+    "owned_once": 72704,
+    "owned_twice": 2667008,
+    "owned_more": 0,
+    "bc_declared_faces": 72704,
+    "bc_declared_sets": 72704,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.48313159839108",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "2.68754e-10",
+    "eta_c_max": "9.03921e-17",
+    "eta_f_max": "0",
+    "total_face_area": "52002.246909534893",
+    "jacobian_samples": 1351680,
+    "min_detJ": "1.61253e-09",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "2.654",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_TRI_3_Bdy    1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1351681,
+      1379840
+     ],
+     "faces": 28160,
+     "bc_nodes": 14337,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_TRI_3_Bdy    2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1379841,
+      1408000
+     ],
+     "faces": 28160,
+     "bc_nodes": 14337,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_TRI_3_Bdy    3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      1408001,
+      1410560
+     ],
+     "faces": 2560,
+     "bc_nodes": 1377,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_TRI_3_Bdy    4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      1410561,
+      1413120
+     ],
+     "faces": 2560,
+     "bc_nodes": 1377,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_TRI_3_Bdy    5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1413121,
+      1414656
+     ],
+     "faces": 1536,
+     "bc_nodes": 833,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_TRI_3_Bdy    6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      1414657,
+      1417216
+     ],
+     "faces": 2560,
+     "bc_nodes": 1377,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_TRI_3_Bdy    7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1417217,
+      1418752
+     ],
+     "faces": 1536,
+     "bc_nodes": 833,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_TRI_3_Bdy    8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      1418753,
+      1424384
+     ],
+     "faces": 5632,
+     "bc_nodes": 3009,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 72704
+  },
+  "tetgrid33x353x161_vol.cgns": {
+   "family": "tet",
+   "level": "33x353x161",
+   "bytes": 326574080,
+   "sha256": "cc07fd0cab6e2c4a78f95f016ed9456c4ccefb0c6292f7b1cf820c0b3399ec32",
+   "nodes": 1875489,
+   "cells": 10813440,
+   "element": "TETRA_4",
+   "nodes_per_element": 4,
+   "faces_per_cell": 4,
+   "bc_element_type": "TRI_3",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": null,
+   "face_census_design_reference": {
+    "face_instances": 43253760,
+    "unique_faces": 21772288,
+    "owned_once": 290816,
+    "owned_twice": 21481472,
+    "owned_more": 0,
+    "bc_declared_faces": 290816,
+    "bc_declared_sets": 290816,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.48312665303933",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "3.33953e-11",
+    "eta_c_max": "9.66702e-17",
+    "eta_f_max": "0",
+    "total_face_area": "104033.33939249029",
+    "jacobian_samples": 10813440,
+    "min_detJ": "2.00372e-10",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "23.379",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_TRI_3_Bdy    1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      10813441,
+      10926080
+     ],
+     "faces": 112640,
+     "bc_nodes": 56833,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_TRI_3_Bdy    2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      10926081,
+      11038720
+     ],
+     "faces": 112640,
+     "bc_nodes": 56833,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_TRI_3_Bdy    3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      11038721,
+      11048960
+     ],
+     "faces": 10240,
+     "bc_nodes": 5313,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_TRI_3_Bdy    4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      11048961,
+      11059200
+     ],
+     "faces": 10240,
+     "bc_nodes": 5313,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_TRI_3_Bdy    5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      11059201,
+      11065344
+     ],
+     "faces": 6144,
+     "bc_nodes": 3201,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_TRI_3_Bdy    6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      11065345,
+      11075584
+     ],
+     "faces": 10240,
+     "bc_nodes": 5313,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_TRI_3_Bdy    7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      11075585,
+      11081728
+     ],
+     "faces": 6144,
+     "bc_nodes": 3201,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_TRI_3_Bdy    8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      11081729,
+      11104256
+     ],
+     "faces": 22528,
+     "bc_nodes": 11649,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 290816
+  },
+  "tetgrid5x45x21_vol.cgns": {
+   "family": "tet",
+   "level": "5x45x21",
+   "bytes": 802816,
+   "sha256": "953fd0c3fd8fbd75b8c178ba3e4286bd322056fdaa738e9ea6c958c3df61fa6c",
+   "nodes": 4725,
+   "cells": 21120,
+   "element": "TETRA_4",
+   "nodes_per_element": 4,
+   "faces_per_cell": 4,
+   "bc_element_type": "TRI_3",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": null,
+   "face_census_design_reference": {
+    "face_instances": 84480,
+    "unique_faces": 44512,
+    "owned_once": 4544,
+    "owned_twice": 39968,
+    "owned_more": 0,
+    "bc_declared_faces": 4544,
+    "bc_declared_sets": 4544,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.48322844920307",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "1.9342e-08",
+    "eta_c_max": "9.39387e-17",
+    "eta_f_max": "0",
+    "total_face_area": "12962.881044838101",
+    "jacobian_samples": 21120,
+    "min_detJ": "1.16052e-07",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "0.036",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_TRI_3_Bdy    1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      21121,
+      22880
+     ],
+     "faces": 1760,
+     "bc_nodes": 945,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_TRI_3_Bdy    2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      22881,
+      24640
+     ],
+     "faces": 1760,
+     "bc_nodes": 945,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_TRI_3_Bdy    3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      24641,
+      24800
+     ],
+     "faces": 160,
+     "bc_nodes": 105,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_TRI_3_Bdy    4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      24801,
+      24960
+     ],
+     "faces": 160,
+     "bc_nodes": 105,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_TRI_3_Bdy    5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      24961,
+      25056
+     ],
+     "faces": 96,
+     "bc_nodes": 65,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_TRI_3_Bdy    6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      25057,
+      25216
+     ],
+     "faces": 160,
+     "bc_nodes": 105,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_TRI_3_Bdy    7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      25217,
+      25312
+     ],
+     "faces": 96,
+     "bc_nodes": 65,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_TRI_3_Bdy    8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      25313,
+      25664
+     ],
+     "faces": 352,
+     "bc_nodes": 225,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 4544
+  },
+  "tetgrid9x89x41_vol.cgns": {
+   "family": "tet",
+   "level": "9x89x41",
+   "bytes": 5578752,
+   "sha256": "dfceb12d016e43a09b7ee918ef75144eeeaf2d06792d5524abe832ed49091f6c",
+   "nodes": 32841,
+   "cells": 168960,
+   "element": "TETRA_4",
+   "nodes_per_element": 4,
+   "faces_per_cell": 4,
+   "bc_element_type": "TRI_3",
+   "zone_type": "Unstructured",
+   "coordinate_datatype": "RealDouble",
+   "cgns_version": "2.53",
+   "nbocos": 8,
+   "adf_magic": "c0a8a3a9",
+   "nmf_block_dimensions": null,
+   "face_census_design_reference": {
+    "face_instances": 675840,
+    "unique_faces": 347008,
+    "owned_once": 18176,
+    "owned_twice": 328832,
+    "owned_more": 0,
+    "bc_declared_faces": 18176,
+    "bc_declared_sets": 18176,
+    "undeclared_boundary": 0,
+    "bc_declared_not_found": 0
+   },
+   "geometry_design_reference": {
+    "volume_sum": "257.48315130728787",
+    "negative_or_zero_cells": 0,
+    "min_abs_volume": "2.20158e-09",
+    "eta_c_max": "8.84106e-17",
+    "eta_f_max": "0",
+    "total_face_area": "25976.380831046386",
+    "jacobian_samples": 168960,
+    "min_detJ": "1.32095e-08",
+    "jacobian_nonpositive": 0,
+    "cells_with_repeated_vertices": 0,
+    "nonfinite_volumes": 0,
+    "elapsed_s": "0.283",
+    "probe_orientation_bad": 0,
+    "note": "design-time probe values under the documented convention (docs/s1_design.md 5.2/6.2); informational regression reference, NOT an approved threshold. Approved thresholds live only in programs/tests/criteria/mesh_io.toml"
+   },
+   "bocos": [
+    {
+     "index": 1,
+     "name": "6662_TRI_3_Bdy    1",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      168961,
+      176000
+     ],
+     "faces": 7040,
+     "bc_nodes": 3649,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       0.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "name": "6662_TRI_3_Bdy    2",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      176001,
+      183040
+     ],
+     "faces": 7040,
+     "bc_nodes": 3649,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       -1.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "name": "7011_TRI_3_Bdy    3",
+     "bc_type": "BCTunnelInflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      183041,
+      183680
+     ],
+     "faces": 640,
+     "bc_nodes": 369,
+     "bbox": {
+      "x": [
+       -25.0,
+       -25.0
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "name": "5051_TRI_3_Bdy    4",
+     "bc_type": "BCTunnelOutflow",
+     "pointset": "ElementRange",
+     "element_range": [
+      183681,
+      184320
+     ],
+     "faces": 640,
+     "bc_nodes": 369,
+     "bbox": {
+      "x": [
+       26.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       5.0
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "name": "6663_TRI_3_Bdy    5",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      184321,
+      184704
+     ],
+     "faces": 384,
+     "bc_nodes": 225,
+     "bbox": {
+      "x": [
+       -25.0,
+       0.300000012
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.0
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "name": "4000_TRI_3_Bdy    6",
+     "bc_type": "BCWallViscous",
+     "pointset": "ElementRange",
+     "element_range": [
+      184705,
+      185344
+     ],
+     "faces": 640,
+     "bc_nodes": 369,
+     "bbox": {
+      "x": [
+       2.78063976e-16,
+       1.80000001
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       0.05
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "name": "6663_TRI_3_Bdy    7",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      185345,
+      185728
+     ],
+     "faces": 384,
+     "bc_nodes": 225,
+     "bbox": {
+      "x": [
+       1.5,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       0.0,
+       1.02239973e-65
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "name": "6663_TRI_3_Bdy    8",
+     "bc_type": "BCSymmetryPlane",
+     "pointset": "ElementRange",
+     "element_range": [
+      185729,
+      187136
+     ],
+     "faces": 1408,
+     "bc_nodes": 801,
+     "bbox": {
+      "x": [
+       -25.0,
+       26.5
+      ],
+      "y": [
+       -1.0,
+       0.0
+      ],
+      "z": [
+       5.0,
+       5.0
+      ]
+     }
+    }
+   ],
+   "bc_faces_total": 18176
+  }
+ },
+ "nesting_design_evidence": [
+  {
+   "family": "hex",
+   "coarse": "5x45x21",
+   "fine": "9x89x41",
+   "nodes_coarse": 4725,
+   "matched_bitwise": 4725,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "hex",
+   "coarse": "5x45x21",
+   "fine": "17x177x81",
+   "nodes_coarse": 4725,
+   "matched_bitwise": 4725,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "hex",
+   "coarse": "9x89x41",
+   "fine": "17x177x81",
+   "nodes_coarse": 32841,
+   "matched_bitwise": 32841,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "hex",
+   "coarse": "17x177x81",
+   "fine": "33x353x161",
+   "nodes_coarse": 243729,
+   "matched_bitwise": 243729,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "hex",
+   "coarse": "5x45x21",
+   "fine": "33x353x161",
+   "nodes_coarse": 4725,
+   "matched_bitwise": 4725,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "tet",
+   "coarse": "5x45x21",
+   "fine": "9x89x41",
+   "nodes_coarse": 4725,
+   "matched_bitwise": 4725,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "tet",
+   "coarse": "9x89x41",
+   "fine": "17x177x81",
+   "nodes_coarse": 32841,
+   "matched_bitwise": 32841,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "tet",
+   "coarse": "17x177x81",
+   "fine": "33x353x161",
+   "nodes_coarse": 243729,
+   "matched_bitwise": 243729,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  },
+  {
+   "family": "tet",
+   "coarse": "5x45x21",
+   "fine": "33x353x161",
+   "nodes_coarse": 4725,
+   "matched_bitwise": 4725,
+   "matched_near": 0,
+   "unmatched": 0,
+   "max_matched_distance": "0",
+   "L_ref_union_bbox_diagonal": "51.751811562495085",
+   "distance_over_Lref": "0",
+   "correspondence": "established"
+  }
+ ],
+ "decomposition_design_evidence": [
+  {
+   "level": "5x45x21",
+   "hex_cells": 3520,
+   "tet_cells": 21120,
+   "ratio": 6,
+   "cells_all_subset": 3520,
+   "distinct_patterns": 6,
+   "patterns": [
+    [
+     0,
+     1,
+     3,
+     5
+    ],
+    [
+     0,
+     3,
+     4,
+     5
+    ],
+    [
+     1,
+     2,
+     3,
+     5
+    ],
+    [
+     2,
+     3,
+     5,
+     6
+    ],
+    [
+     3,
+     4,
+     5,
+     7
+    ],
+    [
+     3,
+     5,
+     6,
+     7
+    ]
+   ],
+   "pattern_occurrences_each": 3520,
+   "hex_and_tet_node_arrays_bitwise_identical": true,
+   "correspondence": "established",
+   "note": "six tets per hex share the hex diagonal local 3-5 (Freudenthal-type split); verified for every cell on all four levels"
+  },
+  {
+   "level": "9x89x41",
+   "hex_cells": 28160,
+   "tet_cells": 168960,
+   "ratio": 6,
+   "cells_all_subset": 28160,
+   "distinct_patterns": 6,
+   "patterns": [
+    [
+     0,
+     1,
+     3,
+     5
+    ],
+    [
+     0,
+     3,
+     4,
+     5
+    ],
+    [
+     1,
+     2,
+     3,
+     5
+    ],
+    [
+     2,
+     3,
+     5,
+     6
+    ],
+    [
+     3,
+     4,
+     5,
+     7
+    ],
+    [
+     3,
+     5,
+     6,
+     7
+    ]
+   ],
+   "pattern_occurrences_each": 28160,
+   "hex_and_tet_node_arrays_bitwise_identical": true,
+   "correspondence": "established",
+   "note": "six tets per hex share the hex diagonal local 3-5 (Freudenthal-type split); verified for every cell on all four levels"
+  },
+  {
+   "level": "17x177x81",
+   "hex_cells": 225280,
+   "tet_cells": 1351680,
+   "ratio": 6,
+   "cells_all_subset": 225280,
+   "distinct_patterns": 6,
+   "patterns": [
+    [
+     0,
+     1,
+     3,
+     5
+    ],
+    [
+     0,
+     3,
+     4,
+     5
+    ],
+    [
+     1,
+     2,
+     3,
+     5
+    ],
+    [
+     2,
+     3,
+     5,
+     6
+    ],
+    [
+     3,
+     4,
+     5,
+     7
+    ],
+    [
+     3,
+     5,
+     6,
+     7
+    ]
+   ],
+   "pattern_occurrences_each": 225280,
+   "hex_and_tet_node_arrays_bitwise_identical": true,
+   "correspondence": "established",
+   "note": "six tets per hex share the hex diagonal local 3-5 (Freudenthal-type split); verified for every cell on all four levels"
+  },
+  {
+   "level": "33x353x161",
+   "hex_cells": 1802240,
+   "tet_cells": 10813440,
+   "ratio": 6,
+   "cells_all_subset": 1802240,
+   "distinct_patterns": 6,
+   "patterns": [
+    [
+     0,
+     1,
+     3,
+     5
+    ],
+    [
+     0,
+     3,
+     4,
+     5
+    ],
+    [
+     1,
+     2,
+     3,
+     5
+    ],
+    [
+     2,
+     3,
+     5,
+     6
+    ],
+    [
+     3,
+     4,
+     5,
+     7
+    ],
+    [
+     3,
+     5,
+     6,
+     7
+    ]
+   ],
+   "pattern_occurrences_each": 1802240,
+   "hex_and_tet_node_arrays_bitwise_identical": true,
+   "correspondence": "established",
+   "note": "six tets per hex share the hex diagonal local 3-5 (Freudenthal-type split); verified for every cell on all four levels"
+  }
+ ],
+ "negative_control_face_keying": {
+  "mesh": "tetgrid9x89x41_vol.cgns",
+  "boundary_faces_with_loop_order_dependent_64bit_key": 18212,
+  "boundary_faces_with_exact_sorted_vertex_set_key": 18176,
+  "interior_faces_with_exact_key": 328832,
+  "note": "measured with a deliberately weak key during design: 18 shared faces are split, inflating the boundary count. The acceptance checks require the exact values, so the exact-key requirement (docs/s1_design.md 7.1) is load-bearing."
+ },
+ "naive_vs_compensated_kernel": {
+  "mesh": "tet grids (worst case measured on the sliver-rich levels)",
+  "naive_eta_f_max": "2.20e-12",
+  "compensated_eta_f_max": "0",
+  "compensated_eta_c_max_over_all_8_files": "9.96735e-17",
+  "face_rel_threshold_source": "programs/tests/criteria/mesh_io.toml [thresholds].face_rel",
+  "note": "recorded so that later workers cannot \"fix\" R7 by relaxing the threshold: the compensated kernel is the required implementation (docs/s1_design.md 6)"
+ }
+}

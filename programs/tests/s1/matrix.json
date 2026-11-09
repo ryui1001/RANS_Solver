@@ -1,0 +1,946 @@
+{
+ "schema_version": 1,
+ "stage": "S1-PLAN",
+ "title": "requirement -> verification matrix for the S1 CGNS mesh-IO acceptance driver",
+ "authoritative_design": "docs/s1_design.md (command names 10.2, JSON envelope 10.2, exit codes 10.3, measured fields 10.4)",
+ "criteria": {
+  "path": "programs/tests/criteria/mesh_io.toml",
+  "content_sha256": "f31877ef63ba2518d9b654710e3a6d49a465297b6ada8731587496e2955ad6bf",
+  "rule": "content_sha256 is SHA256 of the file with the single content_sha256 line removed - the same rule as programs/tools/scripts/validation_runner.py HASH_LINE; acceptance.py recomputes it and fails closed on mismatch",
+  "threshold_source": "acceptance.py reads thresholds only from this file; s1_mesh_cli never reads thresholds (docs/s1_design.md 10.3, 12.6)"
+ },
+ "binary": {
+  "name": "s1_mesh_cli",
+  "search_order": [
+   "$S1_BUILD_DIR/bin",
+   "$S1_BUILD_DIR",
+   "$PATH"
+  ],
+  "subcommands": [
+   "backend",
+   "info",
+   "counts",
+   "topology",
+   "geometry",
+   "bc",
+   "match",
+   "decompose",
+   "analyze",
+   "roundtrip",
+   "negative",
+   "kernel-selftest"
+  ],
+  "missing_binary": "every requirement is reported with status pending and a reason naming the search path; the run exits 5"
+ },
+ "inputs": {
+  "tmr_root_env": "TMR_ROOT",
+  "expected_fixture": "programs/tests/s1/fixtures/tmr_expected.json",
+  "analytical_fixture": "programs/tests/s1/fixtures/analytical.json",
+  "analytical_meshes": "programs/tests/s1/fixtures/meshes/",
+  "negative_fixture": "programs/tests/s1/fixtures/negative.json",
+  "bc_config": "programs/tests/s1/fixtures/tmr_bc_config.toml",
+  "bc_missing": "programs/tests/s1/fixtures/tmr_bc_missing.toml",
+  "bc_ambiguous": "programs/tests/s1/fixtures/tmr_bc_ambiguous.toml",
+  "bc_unused": "programs/tests/s1/fixtures/tmr_bc_unused.toml",
+  "mesh_builder": "s1_fixture_builder (built from programs/tests/s1/tools/build_fixture_cases.cpp)",
+  "files": [
+   "grid5x45x21_vol.cgns",
+   "grid9x89x41_vol.cgns",
+   "grid17x177x81_vol.cgns",
+   "grid33x353x161_vol.cgns",
+   "tetgrid5x45x21_vol.cgns",
+   "tetgrid9x89x41_vol.cgns",
+   "tetgrid17x177x81_vol.cgns",
+   "tetgrid33x353x161_vol.cgns"
+  ]
+ },
+ "requirements": {
+  "R1": {
+   "title": "exact bit-pattern, connectivity and tag preservation, checked against independent fixtures",
+   "commands": [
+    {
+     "cmd": "backend",
+     "evidence": [
+      "cgns_version",
+      "backend",
+      "hdf5",
+      "size_bit"
+     ]
+    },
+    {
+     "cmd": "info",
+     "input": "each of inputs.files",
+     "evidence": [
+      "zones[].n_nodes",
+      "zones[].n_cells",
+      "zones[].element_sections",
+      "zones[].coordinates_datatype",
+      "zones[].bbox"
+     ]
+    },
+    {
+     "cmd": "roundtrip",
+     "evidence": [
+      "bitwise_coord_equal",
+      "components_compared",
+      "mismatching_components",
+      "connectivity_equal",
+      "element_types_equal",
+      "bc_fields_equal",
+      "tags_equal",
+      "nan_preserved"
+     ]
+    },
+    {
+     "cmd": "counts",
+     "input": "each mesh of inputs.analytical_meshes built by s1_fixture_builder",
+     "evidence": [
+      "nodes",
+      "cells"
+     ]
+    },
+    {
+     "cmd": "roundtrip",
+     "input": "each mesh of inputs.analytical_meshes built by s1_fixture_builder",
+     "flags": [
+      "--workdir"
+     ],
+     "evidence": [
+      "bitwise_coord_equal",
+      "components_compared",
+      "mismatching_components",
+      "connectivity_equal",
+      "element_types_equal",
+      "bc_fields_equal",
+      "tags_equal",
+      "nan_preserved"
+     ]
+    }
+   ],
+   "checks": [
+    {
+     "id": "R1/counts_and_types",
+     "assert": "info reports zones[0].n_nodes / n_cells / element_sections[0].element_type identical to tmr_expected.json files[].{nodes,cells,element} for all eight files",
+     "evidence": [
+      "per_file_mismatches",
+      "files_checked"
+     ]
+    },
+    {
+     "id": "R1/bit_patterns",
+     "assert": "roundtrip reports bitwise_coord_equal=true including -0.0 vs +0.0 and the denormal of the extreme_doubles fixture; coordinate bit patterns are also compared against the exact decimal strings of the exported meshes",
+     "evidence": [
+      "bitwise_coord_equal",
+      "components_compared",
+      "mismatching_components",
+      "connectivity_equal",
+      "element_types_equal",
+      "bc_fields_equal",
+      "tags_equal",
+      "nan_preserved"
+     ]
+    },
+    {
+     "id": "R1/connectivity",
+     "assert": "topology census recomputed from the read connectivity equals tmr_expected.json files[].face_census.{single_owned,double_owned,undeclared,more_than_two}, which proves the connectivity itself, not only its length",
+     "evidence": [
+      "census_mismatches"
+     ]
+    },
+    {
+     "id": "R1/zone_scoped_tags",
+     "assert": "bc reports every BC name, CGNS type, point-set type and range exactly as frozen in tmr_expected.json files[].bocos, including the padding spaces inside names such as \"4000_QUAD_4_Bdy   6\"; zone name, coordinate names and data type, section name/type/range and CGNSLibraryVersion are compared too",
+     "evidence": [
+      "tags_compared",
+      "tags_mismatching"
+     ]
+    },
+    {
+     "id": "R1/not_roundtrip_only",
+     "assert": "roundtrip alone is insufficient: the reader is also run on CGNS that the library under test did not write. s1_fixture_builder converts every fixtures/meshes/*.msh (the S1 line mesh description the builder reads: nodes/vertex/cells/cell lines, independently specified from analytical.json inputs) with the CGNS library directly, and counts plus a bit-exact roundtrip on each resulting file must agree with the node and cell counts declared by that description",
+     "evidence": [
+      "independent_checks_passed",
+      "roundtrip_only_is_insufficient",
+      "reader_path_meshes",
+      "reader_path_expected"
+     ]
+    }
+   ]
+  },
+  "R2": {
+   "title": "finiteness, positive signed volume from the documented ordering, orientation and Jacobian coverage",
+   "commands": [
+    {
+     "cmd": "geometry",
+     "input": "each of inputs.files",
+     "flags": [
+      "--jacobian",
+      "full"
+     ],
+     "evidence": [
+      "cells",
+      "volume_sum",
+      "volume_sum_abs",
+      "negative_or_zero_volume_cells",
+      "min_abs_volume",
+      "nonfinite_values",
+      "denominator_bad",
+      "jacobian_evaluated_cells",
+      "jacobian_samples",
+      "jacobian_coverage",
+      "min_detJ",
+      "jacobian_nonpositive"
+     ]
+    },
+    {
+     "cmd": "analyze",
+     "input": "fixtures/analytical.json",
+     "flags": [
+      "--only",
+      "shear_hex"
+     ],
+     "evidence": [
+      "volume",
+      "cell_volumes[]"
+     ]
+    }
+   ],
+   "fixtures": [
+    "inputs.files",
+    "unit_cube",
+    "shear_hex",
+    "warped_hex",
+    "negative: neg_zero_volume_cell",
+    "negative: neg_nan_coordinates"
+   ],
+   "checks": [
+    {
+     "id": "R2/finiteness",
+     "assert": "geometry reports nonfinite_values == 0 for all eight files",
+     "evidence": [
+      "nonfinite_values_total",
+      "per_file"
+     ]
+    },
+    {
+     "id": "R2/positive_signed_volume",
+     "assert": "negative_or_zero_volume_cells == 0 and min_abs_volume > 0 for all eight files; analyze on shear_hex must report a strictly positive volume for every cell whose sum reproduces the reported fixture total within analytical_rel (documented corner map of docs/s1_design.md 5.1, never abs(volume)); the design-time TMR volume sums are recorded as informational evidence only, because accumulation order differs between implementations",
+     "evidence": [
+      "per_file_min_abs_volume",
+      "per_cell_volume_crosscheck",
+      "volume_sum_relative_deviation",
+      "design_reference_deviation_informational"
+     ]
+    },
+    {
+     "id": "R2/no_abs_repair",
+     "assert": "abs() repair cannot pass: geometry reports the signed volume sum and the sum of absolute values and they must agree exactly, which is impossible if any cell needed a sign fix",
+     "evidence": [
+      "signed_sum_equals_abs_sum",
+      "abs_repair_detected"
+     ]
+    },
+    {
+     "id": "R2/face_orientation",
+     "assert": "topology reports orientation_bad == 0, i.e. every face normal points outward from its owner under the documented face tables",
+     "evidence": [
+      "orientation_bad_total",
+      "per_file"
+     ]
+    },
+    {
+     "id": "R2/jacobian_coverage",
+     "assert": "geometry is run with --jacobian full and reports jacobian_evaluated_cells equal to the cell count with jacobian_coverage == 1.0 and min_detJ > 0; the acceptance report states explicitly that positivity is asserted only at the evaluated samples, never globally",
+     "evidence": [
+      "jacobian_evaluated_cells",
+      "jacobian_samples",
+      "jacobian_coverage",
+      "min_detJ",
+      "per_file_jacobian",
+      "claim_scope"
+     ]
+    }
+   ]
+  },
+  "R3": {
+   "title": "topology from connectivity: one owner at the boundary, two inside, no duplicates or non-manifold faces",
+   "commands": [
+    {
+     "cmd": "topology",
+     "input": "each of inputs.files",
+     "evidence": [
+      "face_instances",
+      "unique_faces",
+      "owned_once",
+      "owned_twice",
+      "owned_more",
+      "nonmanifold_groups",
+      "duplicate_cells",
+      "cells_repeated_vertices",
+      "undeclared_boundary",
+      "bc_declared_faces",
+      "bc_declared_not_found",
+      "interfaces"
+     ]
+    },
+    {
+     "cmd": "analyze",
+     "input": "fixtures/analytical.json",
+     "flags": [
+      "--only",
+      "interior_pair_hexes"
+     ],
+     "evidence": [
+      "unique_faces",
+      "owned_once",
+      "owned_twice"
+     ]
+    },
+    {
+     "cmd": "analyze",
+     "input": "fixtures/analytical.json",
+     "flags": [
+      "--only",
+      "interior_pair_tets"
+     ],
+     "evidence": [
+      "pairs[].area_vector_a",
+      "pairs[].area_vector_b",
+      "pairs[].eta_f"
+     ]
+    },
+    {
+     "cmd": "analyze",
+     "input": "fixtures/analytical.json",
+     "flags": [
+      "--only",
+      "two_zone_gc"
+     ],
+     "evidence": [
+      "zones",
+      "interfaces[].name",
+      "interfaces[].donor",
+      "interfaces[].type",
+      "interfaces[].npnts"
+     ]
+    }
+   ],
+   "fixtures": [
+    "inputs.files",
+    "interior_pair_hexes",
+    "interior_pair_tets",
+    "negative: neg_duplicate_cell",
+    "negative: neg_face_three_owners",
+    "negative: neg_undeclared_boundary"
+   ],
+   "checks": [
+    {
+     "id": "R3/census",
+     "assert": "owned_once + owned_twice == unique_faces, owned_more == 0, nonmanifold_groups empty, duplicate_cells == 0, cells_repeated_vertices == 0, undeclared_boundary == 0, bc_declared_not_found == 0 for all eight files",
+     "evidence": [
+      "per_file_census",
+      "census_violations"
+     ]
+    },
+    {
+     "id": "R3/exterior_counted_once",
+     "assert": "owned_once equals tmr_expected.json files[].face_census.single_owned (hex 2272/9088/36352/145408, tet 4544/18176/72704/290816): each exterior face counted exactly once",
+     "evidence": [
+      "exterior_count_mismatches"
+     ]
+    },
+    {
+     "id": "R3/sorted_vertex_keys",
+     "assert": "negative control recorded at design time: face keys built from vertex *loop order* reported 18212 instead of the correct 18176 boundary faces on tetgrid9x89x41; the driver therefore requires sorted world-vertex keys and fails a run reproducing 18212",
+     "evidence": [
+      "negative_control_loop_order_count",
+      "required_count"
+     ]
+    },
+    {
+     "id": "R3/shared_face_pair",
+     "assert": "analyze on interior_pair_hexes reports unique_faces 11 with owned_once 10 and owned_twice 1; analyze on interior_pair_tets reports exactly one shared face whose independently derived area vectors pairs[].area_vector_a and pairs[].area_vector_b cancel: max |S_A+S_B|/|S_A| <= analytical_rel, with eta_f recorded",
+     "evidence": [
+      "hex_pair_unique_faces",
+      "hex_pair_owned_once",
+      "hex_pair_owned_twice",
+      "tet_pair_shared_faces",
+      "tet_pair_rows",
+      "shared_area_sum_relative",
+      "eta_f_max"
+     ]
+    },
+    {
+     "id": "R3/multizone_identity",
+     "assert": "multi-zone and GridConnectivity inputs keep per-zone and per-interface identities: the two_zone_gc fixture reports zones == 2 and interfaces[] carrying the connector name, donor, type and a non-empty point list (interfaces[].npnts > 0); merging zones into one census is a failure",
+     "evidence": [
+      "zones",
+      "interfaces_named",
+      "interface_types",
+      "interface_point_counts",
+      "interface_donors"
+     ]
+    }
+   ]
+  },
+  "R4": {
+   "title": "BC_t / Family_t / point sets preserved and mapped to explicit user configuration",
+   "commands": [
+    {
+     "cmd": "bc",
+     "input": "each of inputs.files",
+     "flags": [
+      "--bc-config",
+      "inputs.bc_config"
+     ],
+     "evidence": [
+      "nbocos",
+      "bocos[].name",
+      "bocos[].bc_type",
+      "bocos[].pointset_type",
+      "bocos[].range",
+      "bocos[].face_count",
+      "bocos[].family",
+      "bocos[].grid_location",
+      "mapped",
+      "unmapped",
+      "ambiguous"
+     ]
+    },
+    {
+     "cmd": "bc",
+     "input": "grid5x45x21_vol.cgns",
+     "flags": [
+      "--bc-config",
+      "inputs.bc_missing"
+     ],
+     "expect_error": "BcUnmapped"
+    },
+    {
+     "cmd": "bc",
+     "input": "grid5x45x21_vol.cgns",
+     "flags": [
+      "--bc-config",
+      "inputs.bc_ambiguous"
+     ],
+     "expect_error": "BcAmbiguousMapping"
+    },
+    {
+     "cmd": "bc",
+     "input": "grid5x45x21_vol.cgns",
+     "flags": [
+      "--bc-config",
+      "inputs.bc_unused"
+     ],
+     "expect_error": "BcUnusedConfigEntry"
+    },
+    {
+     "cmd": "analyze",
+     "input": "fixtures/analytical.json",
+     "flags": [
+      "--only",
+      "bc_family"
+     ],
+     "evidence": [
+      "family_name"
+     ]
+    }
+   ],
+   "fixtures": [
+    "inputs.bc_config",
+    "bc_family",
+    "negative: neg_bc_missing_required",
+    "negative: neg_bc_ambiguous",
+    "negative: neg_bc_unused_entry"
+   ],
+   "checks": [
+    {
+     "id": "R4/preservation",
+     "assert": "all 8 (hex) and 7 (tet) BC_t nodes are reported with name, BC type, point-set type and range identical to tmr_expected.json files[].bocos; nothing dropped, renamed or reordered silently",
+     "evidence": [
+      "bocos_compared",
+      "bocos_mismatching",
+      "files_covered"
+     ]
+    },
+    {
+     "id": "R4/mapping_counts",
+     "assert": "mapped[physical] face counts equal the grouping of tmr_expected.json files[].bocos[].faces by the configured physical type, and the sum over physical types equals bc_declared_faces",
+     "evidence": [
+      "faces_by_physical_type",
+      "files_covered",
+      "mapping_total_mismatch"
+     ]
+    },
+    {
+     "id": "R4/many_tags_one_type",
+     "assert": "tmr_bc_config.toml maps several distinct CGNS BC types and BC names onto one physical type without producing an ambiguity - the criteria requirement that many different tags may share one physical BC type",
+     "evidence": [
+      "rules_used",
+      "distinct_tags_per_physical_type"
+     ]
+    },
+    {
+     "id": "R4/missing_required_fails",
+     "assert": "inputs.bc_missing exits 1 with error code BcUnmapped and names no_slip_wall plus the unmapped BC names in context",
+     "evidence": [
+      "error_code",
+      "error_context",
+      "error_cause"
+     ]
+    },
+    {
+     "id": "R4/ambiguous_and_unused_fail",
+     "assert": "inputs.bc_ambiguous exits 1 with BcAmbiguousMapping; inputs.bc_unused exits 1 with BcUnusedConfigEntry naming the unused rule",
+     "evidence": [
+      "error_code",
+      "error_context",
+      "error_cause"
+     ]
+    },
+    {
+     "id": "R4/no_numeric_inference",
+     "assert": "physical types are never inferred from bare numeric identifiers: a configuration whose rules match nothing must fail (never guess from names like \"4000_QUAD_4_Bdy   6\"), and no AFLR3 mapbc file is required anywhere; the family association is read from FamilyName_t (bc_family fixture and bocos[].family)",
+     "evidence": [
+      "inference_attempted",
+      "family_links_read",
+      "mapbc_required"
+     ]
+    }
+   ]
+  },
+  "R5": {
+   "title": "counts agree with Zone_t, element sections and actual arrays; NMF is corroboration only",
+   "commands": [
+    {
+     "cmd": "counts",
+     "input": "each of inputs.files",
+     "evidence": [
+      "zones[].declared_nodes",
+      "zones[].declared_cells",
+      "zones[].coordinate_array_lengths",
+      "zones[].connectivity_length",
+      "zones[].element_sections[].element_type",
+      "zones[].declared_vs_actual_ok"
+     ]
+    },
+    {
+     "cmd": "analyze",
+     "input": "structured_box",
+     "evidence": [
+      "declared_dimensions",
+      "cells"
+     ]
+    }
+   ],
+   "fixtures": [
+    "inputs.files",
+    "structured_box",
+    "negative: neg_no_zone",
+    "negative: neg_index_zero",
+    "negative: neg_structured_zone"
+   ],
+   "checks": [
+    {
+     "id": "R5/internal_consistency",
+     "assert": "for every file declared_nodes == coordinate_array_lengths == reported nodes, and sum over sections of (end-start+1)*nodes_per_element == declared_cells == connectivity_length / nodes_per_element; declared_vs_actual_ok true",
+     "evidence": [
+      "per_file_count_fields",
+      "consistency_violations"
+     ]
+    },
+    {
+     "id": "R5/against_expected",
+     "assert": "reported counts equal tmr_expected.json files[].{nodes,cells,nodes_per_element} for all eight files",
+     "evidence": [
+      "count_mismatches"
+     ]
+    },
+    {
+     "id": "R5/nmf_corroboration_only",
+     "assert": "the .nmf block digits are compared as corroboration and recorded, and grid65x705x321 (no .cgns supplied) is never required; a missing or divergent .nmf cannot make the run pass or fail on its own",
+     "evidence": [
+      "nmf_corroborated",
+      "nmf_divergent",
+      "nmf_missing"
+     ]
+    },
+    {
+     "id": "R5/structured_declaration",
+     "assert": "Structured zones are derived from declared dimensions (structured_box: 3x2x2 nodes -> 2 cells) while a Structured zone on the unstructured read path yields UnsupportedZoneType instead of a guessed element list",
+     "evidence": [
+      "structured_declared_dimensions",
+      "structured_error_code"
+     ]
+    }
+   ]
+  },
+  "R6": {
+   "title": "per-cell closure eta_c with finite positive denominator and documented triangulation",
+   "commands": [
+    {
+     "cmd": "geometry",
+     "input": "each of inputs.files",
+     "evidence": [
+      "eta_c_max",
+      "eta_c_argmax_cell",
+      "denominator_bad",
+      "total_face_area"
+     ]
+    },
+    {
+     "cmd": "analyze",
+     "input": "warped_hex",
+     "evidence": [
+      "faces[].area_vector",
+      "eta_c",
+      "triangulation_rule"
+     ]
+    }
+   ],
+   "fixtures": [
+    "inputs.files",
+    "warped_hex",
+    "unit_cube",
+    "shear_hex",
+    "scaled_cube_small",
+    "scaled_cube_large"
+   ],
+   "checks": [
+    {
+     "id": "R6/eta_c_threshold",
+     "assert": "eta_c_max <= thresholds.closure_rel for all eight files, where eta_c = norm(sum outward S_f) / sum norm(S_f) per docs/s1_design.md 6.3 and is computed for every cell (no sampling)",
+     "evidence": [
+      "per_file_eta_c_max",
+      "threshold_used",
+      "cells_evaluated"
+     ]
+    },
+    {
+     "id": "R6/denominator",
+     "assert": "denominator_bad == 0: every sum norm(S_f) is finite and strictly positive; a zero denominator is an error, never a skipped cell",
+     "evidence": [
+      "denominator_bad_total",
+      "per_file"
+     ]
+    },
+    {
+     "id": "R6/triangulation_documented",
+     "assert": "analyze reports triangulation_rule equal to the documented short-diagonal fan, and eta_c is bit-identical when the diagonal rule is swapped on one hex file (design-time measurement: sensitivity exactly 0 for the vector-area convention)",
+     "evidence": [
+      "triangulation_rule",
+      "eta_c_rule_sensitivity_bits"
+     ]
+    },
+    {
+     "id": "R6/warped_face",
+     "assert": "warped_hex has the non-planar face whose vector area equals the exact rational reference of analytical.json, proving one consistent triangulation is used on warped faces",
+     "evidence": [
+      "warped_face_area_relative_error"
+     ]
+    }
+   ]
+  },
+  "R7": {
+   "title": "shared-face mismatch eta_f from independently derived owner areas",
+   "commands": [
+    {
+     "cmd": "geometry",
+     "input": "each of inputs.files",
+     "evidence": [
+      "eta_f_max",
+      "eta_f_argmax_face",
+      "face_pairs",
+      "denominator_bad"
+     ]
+    },
+    {
+     "cmd": "analyze",
+     "input": "interior_pair_tets and interior_pair_hexes",
+     "flags": [
+      "--only",
+      "interior_pair_tets"
+     ],
+     "evidence": [
+      "pairs[].s_owner",
+      "pairs[].s_neighbour",
+      "pairs[].eta_f"
+     ]
+    }
+   ],
+   "fixtures": [
+    "inputs.files",
+    "interior_pair_tets",
+    "interior_pair_hexes",
+    "scaled_cube_small",
+    "scaled_cube_large",
+    "negative: neg_face_three_owners"
+   ],
+   "checks": [
+    {
+     "id": "R7/eta_f_threshold",
+     "assert": "eta_f_max <= thresholds.face_rel over all interior faces of all eight files, with face_pairs equal to the interior face count",
+     "evidence": [
+      "per_file_eta_f_max",
+      "face_pairs_checked",
+      "threshold_used"
+     ]
+    },
+    {
+     "id": "R7/independent_derivation",
+     "assert": "each owner's vector area is derived from its own vertex loop: for interior_pair_tets both individual area vectors must match their own exact references while their sum is zero; a reader that stores one face and negates it cannot match both references",
+     "evidence": [
+      "per_owner_area_relative_error",
+      "shared_area_sum_relative"
+     ]
+    },
+    {
+     "id": "R7/denominator",
+     "assert": "eta_f denominators max(norm(S_owner), norm(S_neighbour)) are finite and > 0 for every interior face (denominator_bad == 0)",
+     "evidence": [
+      "denominator_bad_total"
+     ]
+    },
+    {
+     "id": "R7/compensated_kernel",
+     "assert": "the sliver family and the 2^-60 / 2^60 scaled cubes stay inside the same thresholds: this fails for a naive kernel, which measured eta_f = 2.20e-12 and volume 0 on the sliver at design time (docs/s1_design.md 6.2)",
+     "evidence": [
+      "sliver_eta_f_max",
+      "scaled_eta_c_max",
+      "scaled_eta_f_max"
+     ]
+    }
+   ]
+  },
+  "R8": {
+   "title": "each TMR file verified against its own metadata; correspondence remains unknown until independently established",
+   "commands": [
+    {
+     "cmd": "info",
+     "input": "each of inputs.files",
+     "evidence": [
+      "zones[].n_nodes",
+      "zones[].n_cells",
+      "zones[].bbox",
+      "zones[].element_sections",
+      "zones[].coordinates_datatype",
+      "zones[].bocos"
+     ]
+    },
+    {
+     "cmd": "topology",
+     "input": "each of inputs.files",
+     "evidence": [
+      "owned_once",
+      "owned_twice",
+      "owned_more",
+      "undeclared_boundary"
+     ]
+    }
+   ],
+   "fixtures": [
+    "inputs.files",
+    "tmr_expected.json per-file metadata",
+    "tmr_expected.json nesting_design_evidence (reported as unknown; not asserted)"
+   ],
+   "checks": [
+    {
+     "id": "R8/source_identity",
+     "assert": "SHA256 of each of the eight inputs equals tmr_expected.json files[].sha256 before anything is read; a mismatch fails R1 and R8 and is also the mitigation for the ADF payload-corruption blind spot (fixtures/negative.json known_limits)",
+     "evidence": [
+      "source_hashes",
+      "hash_mismatches"
+     ]
+    },
+    {
+     "id": "R8/own_metadata",
+     "assert": "each file is checked against its own frozen record (counts, element type, coordinate datatype, BC list, bbox, face census) and against its own .nmf where present; nothing is inferred from a filename",
+     "evidence": [
+      "per_file_metadata_checks",
+      "metadata_violations"
+     ]
+    },
+    {
+     "id": "R8/correspondence_scope",
+     "assert": "no cross-file nesting claim is made unless node correspondence is independently re-established in this acceptance run; the current run records candidate pairs as unknown",
+     "evidence": [
+      "candidate_pair_count",
+      "pairs_checked",
+      "checked_pair_count",
+      "max_distance_over_Lref",
+      "correspondence_claim_made"
+     ]
+    },
+    {
+     "id": "R8/nesting_not_assumed",
+     "assert": "every candidate pair without current independent correspondence evidence is explicitly marked unknown, and volume equality is never used as nesting evidence",
+     "evidence": [
+      "pairs_with_unknown_correspondence",
+      "volume_change_recorded"
+     ]
+    }
+   ]
+  },
+  "R9": {
+   "title": "structured errors with nonzero exit for invalid input; tiny positive volume is quality information",
+   "commands": [
+    {
+     "cmd": "negative",
+     "input": "every case of fixtures/negative.json, orchestrated by acceptance.py",
+     "evidence": [
+      "case",
+      "expect_code",
+      "got_code",
+      "got_message",
+      "passed"
+     ]
+    }
+   ],
+   "fixtures": [
+    "fixtures/negative.json"
+   ],
+   "checks": [
+    {
+     "id": "R9/negative_fixtures",
+     "assert": "every case of negative.json behaves exactly as frozen: expected exit code, expected ErrorCode, expected substring in message or context, and the verbatim ADF cause string where the failure came from the library layer",
+     "evidence": [
+      "cases_total",
+      "cases_passed",
+      "failures",
+      "per_case"
+     ]
+    },
+    {
+     "id": "R9/no_crash_no_hang",
+     "assert": "no case times out or dies by signal; a crash, or exit 0 where an error is required, is a failure (the driver records expected-error-missing separately)",
+     "evidence": [
+      "cases_evaluated",
+      "timeouts",
+      "signal_deaths",
+      "expected_error_missing"
+     ]
+    },
+    {
+     "id": "R9/small_positive_volume_is_quality",
+     "assert": "neg_sliver_cells exits 0 and reports quality information with its exact volume 5e-13; a cell must never be rejected by comparing a dimensional volume with machine epsilon",
+     "evidence": [
+      "sliver_exit_code",
+      "sliver_volume",
+      "quality_field_reported"
+     ]
+    },
+    {
+     "id": "R9/error_is_structured",
+     "assert": "every failure path prints exactly one JSON object with ok=false and errors=[{code,message,context,cause}]; context always names file/base/zone/section/element/bc numbers, and stdout is parseable JSON (no half-written output)",
+     "evidence": [
+      "structured_error_shapes_ok",
+      "shaped_cases",
+      "stdout_parse_failures"
+     ]
+    }
+   ]
+  },
+  "R10": {
+   "title": "independent analytical fixtures with documented references and L_ref-scaled errors",
+   "commands": [
+    {
+     "cmd": "analyze",
+     "input": "each mesh of inputs.analytical_meshes",
+     "flags": [
+      "--spec",
+      "inputs.analytical_fixture"
+     ],
+     "evidence": [
+      "L_ref",
+      "volume",
+      "faces[].area_vector",
+      "min_detJ",
+      "eta_c",
+      "triangulation_rule"
+     ]
+    }
+   ],
+   "fixtures": [
+    "unit_cube",
+    "translated_cube",
+    "scaled_cube_small",
+    "scaled_cube_large",
+    "shear_hex",
+    "warped_hex",
+    "right_tet",
+    "sliver_tet"
+   ],
+   "checks": [
+    {
+     "id": "R10/scaled_errors",
+     "assert": "for every fixture the volume error normalised by L_ref^3 and the area-vector error normalised by L_ref^2 are <= thresholds.analytical_rel, with L_ref the maximum pairwise vertex distance of that cell (positive)",
+     "evidence": [
+      "max_volume_relative_error",
+      "max_area_vector_relative_error",
+      "per_fixture"
+     ]
+    },
+    {
+     "id": "R10/l_ref_definition",
+     "assert": "the reported L_ref equals expected.L_ref of the fixture (max pairwise vertex distance), not a bounding-box diagonal or an edge length, for all eight fixtures",
+     "evidence": [
+      "l_ref_mismatches"
+     ]
+    },
+    {
+     "id": "R10/right_tet",
+     "assert": "right_tet gives volume 1/6 and the four exact face area vectors of analytical.json",
+     "evidence": [
+      "right_tet_volume_relative_error",
+      "right_tet_area_relative_error"
+     ]
+    },
+    {
+     "id": "R10/warped_face",
+     "assert": "warped_hex (exact volume 49/48, one non-planar quadrilateral) is triangulated consistently and matches its exact references",
+     "evidence": [
+      "warped_volume_relative_error",
+      "warped_face_area_relative_error"
+     ]
+    },
+    {
+     "id": "R10/formula_recorded",
+     "assert": "the acceptance report records expected.formula verbatim per fixture so that each reference is documented rather than implied",
+     "evidence": [
+      "formula_mismatches",
+      "formulas"
+     ]
+    }
+   ]
+  }
+ },
+ "environment": {
+  "requires": [
+   "TMR_ROOT readable",
+   "s1_mesh_cli and s1_fixture_builder reachable through S1_BUILD_DIR or PATH",
+   "work directory writable"
+  ],
+  "workdir": "--workdir argument, default $TMPDIR/s1-acceptance (never the reference tree)",
+  "estimated_runtime_seconds": 600,
+  "peak_rss_bytes_estimate": 2684354560,
+  "note": "peak RSS is dominated by tetgrid33x353x161_vol.cgns (2.54 GB measured at design time with the reference reader); files are processed one at a time, single-threaded"
+ },
+ "report": {
+  "path": "--output argument",
+  "keys": [
+   "stage",
+   "criteria_hash",
+   "status",
+   "checks",
+   "source_hashes",
+   "tool_versions",
+   "environment"
+  ],
+  "statuses": [
+   "pass",
+   "fail",
+   "pending"
+  ],
+  "rule": "a requirement is pass only when every listed check passed with numeric evidence; a check starts unevaluated and turns into a pass only once the driver has recorded evidence for it, so a code path that asserted nothing stays pending instead of becoming a silent skip; pending is never pass; not_applicable is not a check status (R8 non-correspondence is evidence data, not a status); every CLI response must carry the fields listed in commands[].evidence, and a response that omits one fails the checks that consumed it"
+ }
+}

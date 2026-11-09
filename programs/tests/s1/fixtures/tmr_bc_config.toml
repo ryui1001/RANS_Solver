@@ -1,0 +1,36 @@
+# S1 受け入れ BC 設定(NASA TMR bump3d)。規則の正本は docs/s1_design.md 8.2。
+# 物理型の語彙はこのファイル側が定義する(S1 ライブラリは既知物理型の列挙を持たない)。
+# 照合優先度: bc_name > family > bc_type。複数ルールが同一の写先へ写すのは可決(暗黙の衝突ではない)。
+# 1 つの BC に異なる物理型が 2 つ以上写るときだけ BcAmbiguousMapping。
+# どの BC にも一致しない設定エントリは BcUnusedConfigEntry として報告する(黙殺しない)。
+
+require = ["farfield_inflow", "farfield_outflow", "symmetry", "no_slip_wall"]
+
+# --- CGNS の BC_t 型による写像(hex/tet で名前が違う実データで堅牢なキー) ---
+[[bc]]
+bc_type = "BCSymmetryPlane"
+physical = "symmetry"
+[[bc]]
+bc_type = "BCTunnelInflow"
+physical = "farfield_inflow"
+[[bc]]
+bc_type = "BCTunnelOutflow"
+physical = "farfield_outflow"
+[[bc]]
+bc_type = "BCWallViscous"
+physical = "no_slip_wall"
+
+# --- 名前キー(bc_name が最も具体的)。写先は型キーと同じなので衝突しない = R4 の
+#     「多くの異なるタグが同じ物理 BC 型を共有してよい」の実証にもなる。名前の内部空白は
+#     実測値をそのまま使っている(tmr_expected.json の bocos[].name と一致していなければならない)。 ---
+[[bc]]
+bc_name = "4000_QUAD_4_Bdy   6"
+physical = "no_slip_wall"
+[[bc]]
+bc_name = "4000_TRI_3_Bdy    6"
+physical = "no_slip_wall"
+
+# --- 対称面の 2 タグ(y=0 と y=-1)が同じ物理型へ写る例(型キーで既にカバーされる) ---
+[[bc]]
+bc_name = "6662_QUAD_4_Bdy   1"
+physical = "symmetry"

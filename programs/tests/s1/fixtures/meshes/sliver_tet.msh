@@ -1,0 +1,12 @@
+# S1 analytical fixture sliver_tet (single_cell_tet)
+# coordinates are the exact decimal strings from analytical.json
+note docs/s1_design.md 5.1/5.2
+zone sliver_tet
+family sliver_tet_family
+nodes 4
+vertex 1 0 0 0
+vertex 2 1 0 0
+vertex 3 0.5 0.5 0
+vertex 4 0.5 0.25 9.31322574615478515625E-10
+cells TETRA_4 1
+cell 1 1 2 3 4

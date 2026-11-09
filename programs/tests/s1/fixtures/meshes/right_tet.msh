@@ -1,0 +1,12 @@
+# S1 analytical fixture right_tet (single_cell_tet)
+# coordinates are the exact decimal strings from analytical.json
+note docs/s1_design.md 5.1/5.2
+zone right_tet
+family right_tet_family
+nodes 4
+vertex 1 0 0 0
+vertex 2 1 0 0
+vertex 3 0 1 0
+vertex 4 0 0 1
+cells TETRA_4 1
+cell 1 1 2 3 4

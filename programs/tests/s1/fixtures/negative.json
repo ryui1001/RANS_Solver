@@ -1,0 +1,349 @@
+{
+  "schema_version": 1,
+  "title": "S1 mesh-IO negative and edge-case fixtures (design-time frozen expectations)",
+  "generated_by": "PLAN stage; every expectation below was produced by running the tools in programs/tests/s1/tools/ against CGNS 4.5.0 (ADF backend, static libcgns.a) during the design of docs/s1_design.md",
+  "authoritative_rules": "docs/s1_design.md sections 4.1, 8, 9, 10.3, 12.5",
+  "cli": {
+    "binary": "s1_mesh_cli",
+    "search_order": [
+      "$S1_BUILD_DIR/bin",
+      "$S1_BUILD_DIR",
+      "$PATH"
+    ],
+    "subcommands": {
+      "info": "s1_mesh_cli info --mesh FILE",
+      "geometry": "s1_mesh_cli geometry --mesh FILE [--bc-config TOML]",
+      "bc": "s1_mesh_cli bc --mesh FILE --bc-config TOML"
+    },
+    "construction": "acceptance.py builds every case with the tools below and then invokes s1_mesh_cli; the C++ side never reads fixtures/negative.json expectations (docs/s1_design.md 10.2 rule: expectations stay on the Python side)",
+    "json_envelope": "docs/s1_design.md 10.2: {ok, cmd, tool, version, inputs, measured, errors[]}; failure => ok=false and errors=[{code,message,context,cause}]",
+    "note": "field names of measured are the frozen list of docs/s1_design.md 10.4"
+  },
+  "exit_codes": {
+    "0": "success",
+    "1": "structured error (JSON error object on stdout, one of the codes of docs/s1_design.md 4.1)",
+    "2": "usage error (bad flags; the file was never opened)",
+    "3": "expected-error case where the run succeeded but the failure was required",
+    "4": "environment error (missing binary, missing TMR_ROOT, unwritable work directory)",
+    "5": "pending / not implemented"
+  },
+  "construction": {
+    "structural": {
+      "tool": "s1_fixture_builder --negative --out DIR",
+      "source": "programs/tests/s1/tools/build_fixture_cases.cpp",
+      "bit_reproducible": false,
+      "bit_reproducibility_evidence": "two builds of the same case differ in exactly 6 bytes (1-based offsets 51,53,54,83,85,86): the ADF tag block stores file creation and modification times. Therefore the driver must never compare SHA256 of writer-built fixtures; it compares the semantic properties listed per case, which were verified with s1_fixture_builder --verify.",
+      "observed_by": "s1_fixture_builder --verify reports node/cell counts, element type, NaN/Inf counts, out-of-range index counts, duplicate cells, faces with >=3 owners, boundary condition names and ranges, family links"
+    },
+    "byte_level": {
+      "tool": "python3 programs/tests/s1/tools/make_negative.py --reference-dir \"$TMR_ROOT\" --all --work DIR",
+      "bit_reproducible": true,
+      "source_file": "grid5x45x21_vol.cgns",
+      "source_sha256": "8469780445d83a1aed798c498ba80569ff064695d888eeff60be66af8569349b",
+      "note": "the reference tree is opened read-only; every case is a copy that is then truncated, padded or patched in the work directory"
+    },
+    "config_only": {
+      "note": "no CGNS writing; these cases swap the --bc-config file passed to s1_mesh_analyze"
+    }
+  },
+  "cases": [
+    {
+      "id": "neg_file_not_found",
+      "kind": "cli",
+      "command": "info",
+      "argv": [
+        "--mesh",
+        "does_not_exist.cgns"
+      ],
+      "expect_exit": 1,
+      "expect_code": "FileNotFound",
+      "expect_substring": "does_not_exist.cgns",
+      "rationale": "R9 requires a structured error, not a crash, a hang or an empty result, for a missing input",
+      "verified_at_design_time": "not applicable (no implementation yet); the contract is section 10.3"
+    },
+    {
+      "id": "neg_usage_no_input",
+      "kind": "cli",
+      "command": "geometry",
+      "argv": [],
+      "expect_exit": 2,
+      "expect_substring": "--input",
+      "rationale": "usage errors are distinguishable from data errors (section 10.3): the exit code 2 channel must not be reused for file problems",
+      "verified_at_design_time": "not applicable"
+    },
+    {
+      "id": "neg_nan_coordinates",
+      "kind": "structural",
+      "file": "neg_nan_coordinates.cgns",
+      "command": "geometry",
+      "stage": "geometry",
+      "expect_exit": 1,
+      "expect_code": "NonFiniteCoordinate",
+      "expect_substring": "coordinate",
+      "content_verified": "s1_fixture_builder --verify: nzones=1 nvert=4 nelt=1 et=TETRA_4 nan=1 inf=0; the NaN survives the ADF round trip unchanged, so only a read-side check can catch it",
+      "rationale": "R2/R9: a non-finite coordinate must stop the run with a located error instead of poisoning volumes silently"
+    },
+    {
+      "id": "neg_inf_coordinates",
+      "kind": "structural",
+      "file": "neg_inf_coordinates.cgns",
+      "command": "geometry",
+      "stage": "geometry",
+      "expect_exit": 1,
+      "expect_code": "NonFiniteCoordinate",
+      "expect_substring": "coordinate",
+      "content_verified": "--verify: inf=1 and the naive volume is -nan, i.e. the corruption propagates into every derived quantity if it is not rejected",
+      "rationale": "same as neg_nan_coordinates"
+    },
+    {
+      "id": "neg_index_zero",
+      "kind": "structural",
+      "file": "neg_index_zero.cgns",
+      "command": "info",
+      "stage": "counts",
+      "expect_exit": 1,
+      "expect_code": "IndexOutOfRange",
+      "expect_substring": "index",
+      "content_verified": "--verify: idx<1=1 (connectivity value 0 with nvert=4)",
+      "rationale": "CGNS index space is 1-based; 0 is never valid. Detection must happen before any coordinate lookup."
+    },
+    {
+      "id": "neg_index_out_of_range",
+      "kind": "structural",
+      "file": "neg_index_out_of_range.cgns",
+      "command": "info",
+      "stage": "counts",
+      "expect_exit": 1,
+      "expect_code": "IndexOutOfRange",
+      "expect_substring": "index",
+      "content_verified": "--verify: idx>n=1 (connectivity value 99 with nvert=4)",
+      "rationale": "an out-of-range read is the classic undefined-behaviour source; the error must name the offending element"
+    },
+    {
+      "id": "neg_penta_unsupported",
+      "kind": "structural",
+      "file": "neg_penta_unsupported.cgns",
+      "command": "info",
+      "stage": "counts",
+      "expect_exit": 1,
+      "expect_code": "UnsupportedElement",
+      "expect_substring": "PENTA_6",
+      "content_verified": "--verify: et=PENTA_6 nelt=1; the file itself opens cleanly, so the rejection is the reader's job",
+      "rationale": "R1/R9: unsupported types must be reported with the type name instead of being skipped so that the cell count still looks right"
+    },
+    {
+      "id": "neg_duplicate_cell",
+      "kind": "structural",
+      "file": "neg_duplicate_cell.cgns",
+      "command": "geometry",
+      "stage": "topology",
+      "expect_exit": 1,
+      "expect_code": "DuplicateCell",
+      "expect_substring": "duplicate",
+      "content_verified": "--verify: nelt=2 dup=1 sum=0.33333333333333331 (the same tet counted twice)",
+      "rationale": "R3: duplicated cells double-count volume; the face census also loses the closed-shell signal because every face becomes 2-owned"
+    },
+    {
+      "id": "neg_face_three_owners",
+      "kind": "structural",
+      "file": "neg_face_three_owners.cgns",
+      "command": "geometry",
+      "stage": "topology",
+      "expect_exit": 1,
+      "expect_code": "NonManifoldFace",
+      "expect_substring": "owners",
+      "content_verified": "--verify: nelt=3 faces>=3=1 (three tets share the sorted node set {1,2,3})",
+      "rationale": "R3: a face with three owners cannot be paired into interior faces; face keys are the sorted world-vertex set, so this is caught by the census of docs/s1_design.md 7.2"
+    },
+    {
+      "id": "neg_zero_volume_cell",
+      "kind": "structural",
+      "file": "neg_zero_volume_cell.cgns",
+      "command": "geometry",
+      "stage": "geometry",
+      "expect_exit": 1,
+      "expect_code": "DegenerateCell",
+      "expect_substring": "volume",
+      "content_verified": "--verify: vol=0 exactly for four coplanar nodes, both in the naive and in the compensated kernel",
+      "rationale": "R2/R9: zero or negative cell volume is not a valid control volume"
+    },
+    {
+      "id": "neg_undeclared_boundary",
+      "kind": "structural",
+      "file": "neg_undeclared_boundary.cgns",
+      "command": "geometry",
+      "argv": [
+        "--bc-config",
+        "programs/tests/s1/fixtures/tmr_bc_config.toml"
+      ],
+      "stage": "bc",
+      "expect_exit": 1,
+      "expect_code": "BcMatchesNoFace",
+      "expect_substring": "undeclared",
+      "content_verified": "--verify: nvert=12 nelt=2 (two hexes sharing one face -> 11 singly-owned boundary faces, 1 interior face) with one BC declaring exactly 1 face; 10 boundary faces carry no declaration",
+      "rationale": "R3/R4: every singly-owned face is either a declared BC face or an error. Silent acceptance of undeclared boundary faces is what makes an un-closed domain undetectable."
+    },
+    {
+      "id": "neg_bc_range_out_of_bounds",
+      "kind": "structural",
+      "file": "neg_bc_range_out_of_bounds.cgns",
+      "command": "info",
+      "stage": "bc",
+      "expect_exit": 1,
+      "expect_code": "BcRangeOutOfBounds",
+      "expect_substring": "99",
+      "content_verified": "--verify: bcs=inlet_wall/range[1,99] with nelt=1 and 6 boundary faces (valid continuation indices 2..7)",
+      "rationale": "TMR stores BC ranges in the continuation index space that starts after the last cell (docs/s1_design.md 8.1: hex level 0 declares ranges 3521..5792 with nelt=3520 and 2272 boundary faces). A range beyond nelt+n_boundary_faces cannot name existing faces and must be rejected rather than clamped."
+    },
+    {
+      "id": "neg_no_zone",
+      "kind": "structural",
+      "file": "neg_no_zone.cgns",
+      "command": "info",
+      "stage": "counts",
+      "expect_exit": 1,
+      "expect_code": "CountMismatch",
+      "expect_substring": "nzones=0",
+      "content_verified": "--verify: nzones=0 (cg_open succeeds, cg_nzones returns 0 with no CGNS error), so the emptiness is only visible to a read-side check",
+      "rationale": "R5: a file that declares no zone yields no cells; reporting 0 cells as success would hide a broken pipeline"
+    },
+    {
+      "id": "neg_structured_zone",
+      "kind": "structural",
+      "file": "neg_structured_zone.cgns",
+      "command": "info",
+      "stage": "counts",
+      "expect_exit": 1,
+      "expect_code": "UnsupportedZoneType",
+      "expect_substring": "Structured",
+      "content_verified": "--verify: nzones=1 with zone type Structured; S1 reads Unstructured zones only (docs/s1_design.md 4.1, 6)",
+      "rationale": "R1/R9: refusing to read a Structured zone is required; reading it with an element-order assumption would silently produce a wrong cell list"
+    },
+    {
+      "id": "neg_truncated_empty",
+      "kind": "byte_level",
+      "command": "info",
+      "stage": "open",
+      "expect_exit": 1,
+      "expect_code": "TruncatedFile",
+      "expect_substring": "ADF 15",
+      "content_verified": "observed CGNS message: \"cgio_open_file:ADF 15: FREAD error.\"; file is 0 bytes, sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "rationale": "R9: the ADF cause string must be preserved in the error object (field cause) instead of being replaced by a generic message"
+    },
+    {
+      "id": "neg_truncated_header_only",
+      "kind": "byte_level",
+      "command": "info",
+      "stage": "open",
+      "expect_exit": 1,
+      "expect_code": "NotAnAdfFile",
+      "expect_substring": "ADF 16",
+      "content_verified": "observed message \"cgio_open_file:ADF 16: Internal error: Memory boundary tag bad.\"; 50 bytes, sha256 9800b1d1e3d8cd0b91dc255dfe2496f0768698bbe19d9274bc9188b66c6cc969",
+      "rationale": "the code distinction between NotAnAdfFile and TruncatedFile follows the observed ADF message family (tag check at open versus tag check on a later block read); docs/s1_design.md 16.3 records that this mapping is message-based, not offset-based"
+    },
+    {
+      "id": "neg_truncated_midfile",
+      "kind": "byte_level",
+      "command": "info",
+      "stage": "open",
+      "expect_exit": 1,
+      "expect_code": "TruncatedFile",
+      "expect_substring": "ADF 17",
+      "content_verified": "observed message \"cgio_get_label:ADF 17: Internal error: Disk boundary tag bad.\"; 1000 bytes, sha256 f02f2238680a3ae0e3824941184eb3baf95c04be3b524a82b9c31c5911bf9e02",
+      "rationale": "the header is intact so the open succeeds far enough to fail on a block tag; the error must still be structured and located"
+    },
+    {
+      "id": "neg_adf_tag_corrupted",
+      "kind": "byte_level",
+      "command": "info",
+      "stage": "open",
+      "expect_exit": 1,
+      "expect_code": "NotAnAdfFile",
+      "expect_substring": "ADF 16",
+      "content_verified": "byte at offset 64 set to 0x20; observed message \"cgio_open_file:ADF 16: Internal error: Memory boundary tag bad.\"; 557056 bytes, sha256 3090d833c7b3605171b5cf4f3592722c2fe1d0215bbe82af64a716e6d0c2e26e",
+      "rationale": "R9 with a corruption the library genuinely detects; see neg_extended_extra_bytes and known_limits for the corruptions it cannot detect"
+    },
+    {
+      "id": "neg_extended_extra_bytes",
+      "kind": "byte_level",
+      "expect_exit": 0,
+      "expect_reads_without_error": true,
+      "stage": "driver_verification",
+      "content_verified": "padding the 557056-byte file to 2000000 bytes leaves the ADF header valid; cg_open succeeds and all counts are read normally (nvert=4725 nelt=3520 nbocos=8). sha256 8327da3ab8023be2a87e7cb5b7dd638640baf0f2ec264c0fcd230d34fca7fd54",
+      "expectation": "acceptance.py must refuse to use a reference file whose SHA256 differs from fixtures/tmr_expected.json; the check is on the driver side, not on the library side",
+      "rationale": "documented ADF limitation (docs/s1_design.md 16.3): ADF has no payload checksum, so trailing garbage and single-byte payload corruption are undetectable by the reader. Freezing this as an expectation keeps the limitation observable instead of pretending it does not exist.",
+      "command": null
+    },
+    {
+      "id": "neg_sliver_cells",
+      "kind": "structural",
+      "file": "neg_sliver_cells.cgns",
+      "command": "geometry",
+      "expect_exit": 0,
+      "stage": "geometry",
+      "expect_ok": {
+        "exact_volume": "5e-13",
+        "volume_relative_tolerance": 1e-12,
+        "expected_naive_kernel_volume": "0.0",
+        "aspect_ratio": 1000000.0
+      },
+      "content_verified": "--verify with the naive double kernel prints vol=0 for this cell while the exact value is 5e-13 (same family as the accepted analytical fixture sliver_tet)",
+      "rationale": "R2/R5 quality case that must PASS: it proves the quality path is not satisfied by rejecting every thin cell, and it fails loudly if the volume kernel is not the compensated one of docs/s1_design.md 6.2 (a naive kernel reports volume 0, which then trips DegenerateCell)"
+    },
+    {
+      "id": "neg_bc_missing_required",
+      "kind": "config_only",
+      "command": "geometry",
+      "argv": [
+        "--bc-config",
+        "programs/tests/s1/fixtures/tmr_bc_missing.toml"
+      ],
+      "input_hint": "grid5x45x21_vol.cgns",
+      "stage": "bc",
+      "expect_exit": 1,
+      "expect_code": "BcUnmapped",
+      "expect_substring": "no_slip_wall",
+      "content_verified": "the file has 4 rules against 7 in tmr_bc_config.toml: the BCWallViscous and the wall bc_name rules are removed, so the required physical type no_slip_wall has zero matching BCs",
+      "rationale": "R4: a required physical type with no BC is a hard error naming both the missing type and the unmapped BC names"
+    },
+    {
+      "id": "neg_bc_ambiguous",
+      "kind": "config_only",
+      "command": "geometry",
+      "argv": [
+        "--bc-config",
+        "programs/tests/s1/fixtures/tmr_bc_ambiguous.toml"
+      ],
+      "input_hint": "grid5x45x21_vol.cgns",
+      "stage": "bc",
+      "expect_exit": 1,
+      "expect_code": "BcAmbiguousMapping",
+      "expect_substring": "BCWallViscous",
+      "content_verified": "8 rules: the base 7 plus bc_type=BCWallViscous -> symmetry, which conflicts with bc_type=BCWallViscous -> no_slip_wall for the same BC",
+      "rationale": "R4: several rules may agree on one target (tmr_bc_config.toml does exactly that), but differing targets are an error rather than a last-rule-wins override"
+    },
+    {
+      "id": "neg_bc_unused_entry",
+      "kind": "config_only",
+      "command": "geometry",
+      "argv": [
+        "--bc-config",
+        "programs/tests/s1/fixtures/tmr_bc_unused.toml"
+      ],
+      "input_hint": "grid5x45x21_vol.cgns",
+      "stage": "bc",
+      "expect_exit": 1,
+      "expect_code": "BcUnusedConfigEntry",
+      "expect_substring": "this_bc_does_not_exist_in_any_tmr_file",
+      "content_verified": "8 rules: the base 7 plus a bc_name rule matching nothing",
+      "rationale": "R4: silently ignoring an unmatched rule hides typos and renames; the error names the rule index and its key"
+    }
+  ],
+  "known_limits": [
+    "ADF performs no checksum over block payloads. Single-byte corruption inside a coordinate or connectivity block is therefore undetectable by the reader: verified by patching the offsets 9, 1024, 102400 and last-4 of grid5x45x21_vol.cgns, all of which cg_open and read without any error. Detection of such corruption is the driver's job through the SHA256 values frozen in fixtures/tmr_expected.json.",
+    "Which byte patches are detected depends on where the patched byte lands: offset 64 and offset 100 do fail (observed ADF 16 and \"Error reading CGNS-Library-Version\"), the offsets above do not. Only the failing patches are frozen as cases here.",
+    "Writer-built fixtures are not bit-reproducible because the ADF tag block stores timestamps (6 differing bytes); their expectations are semantic properties, verified with s1_fixture_builder --verify.",
+    "cg_goto at base or zone scope crashes the pinned CGNS 4.5.0 build, so zone-level UserDefinedData and BC GridLocation cannot be read (docs/s1_design.md 16.2). No fixture below depends on them.",
+    "Detection codes are assigned from the observed ADF message family (docs/s1_design.md 16.3). An implementation that maps a message to a different code fails the corresponding case by design; the message itself must still appear verbatim in the error object field cause."
+  ]
+}

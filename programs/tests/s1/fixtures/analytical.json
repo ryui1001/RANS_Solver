@@ -1,0 +1,2402 @@
+{
+ "schema_version": 1,
+ "generated_by": "programs/tests/s1/tools/gen_analytical_fixture.py",
+ "conventions": {
+  "volume": "V_c = (1/3) * sum_f S_f . (p_f0 - a), a = cell vertex[0]",
+  "area_vector": "S_f = (1/2) * sum_i p_i x p_{i+1} (triangulation independent)",
+  "hexa_faces_0based": [
+   [
+    0,
+    4,
+    7,
+    3
+   ],
+   [
+    0,
+    1,
+    5,
+    4
+   ],
+   [
+    1,
+    2,
+    6,
+    5
+   ],
+   [
+    2,
+    3,
+    7,
+    6
+   ],
+   [
+    0,
+    3,
+    2,
+    1
+   ],
+   [
+    4,
+    5,
+    6,
+    7
+   ]
+  ],
+  "tetra_faces_0based": [
+   [
+    1,
+    2,
+    3
+   ],
+   [
+    0,
+    3,
+    2
+   ],
+   [
+    0,
+    1,
+    3
+   ],
+   [
+    0,
+    2,
+    1
+   ]
+  ],
+  "normalisation_R10": "volume error / L_ref^3, area-vector error / L_ref^2; L_ref = max pairwise vertex distance of the cell",
+  "exactness": "all fixture coordinates are binary64-exact dyadic rationals; expected values were produced with fractions.Fraction"
+ },
+ "fixtures": [
+  {
+   "id": "unit_cube",
+   "kind": "single_cell_hex",
+   "element": "HEXA_8",
+   "note": "unit cube at origin; V=1 exactly",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "1"
+     ],
+     [
+      "1",
+      "0",
+      "1"
+     ],
+     [
+      "1",
+      "1",
+      "1"
+     ],
+     [
+      "0",
+      "1",
+      "1"
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      7,
+      3
+     ],
+     [
+      0,
+      1,
+      5,
+      4
+     ],
+     [
+      1,
+      2,
+      6,
+      5
+     ],
+     [
+      2,
+      3,
+      7,
+      6
+     ],
+     [
+      0,
+      3,
+      2,
+      1
+     ],
+     [
+      4,
+      5,
+      6,
+      7
+     ]
+    ],
+    "triangulation": "short_diagonal_fan"
+   },
+   "expected": {
+    "volume": "1",
+    "volume_exact": "1/1",
+    "area_vectors": [
+     {
+      "loop": [
+       0,
+       4,
+       7,
+       3
+      ],
+      "area_vector": [
+       "-1",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       5,
+       4
+      ],
+      "area_vector": [
+       "0",
+       "-1",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       1,
+       2,
+       6,
+       5
+      ],
+      "area_vector": [
+       "1",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       2,
+       3,
+       7,
+       6
+      ],
+      "area_vector": [
+       "0",
+       "1",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-1"
+      ]
+     },
+     {
+      "loop": [
+       4,
+       5,
+       6,
+       7
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "1"
+      ]
+     }
+    ],
+    "area_vectors_exact": [
+     [
+      "-1",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "-1",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "-1"
+     ],
+     [
+      "0",
+      "0",
+      "1"
+     ]
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "3",
+    "L_ref": "1.7320508075688772935274463415058724",
+    "jacobian": {
+     "type": "trilinear",
+     "samples": 27,
+     "expect_positive": true
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.2 (CGNS SIDS node ordering)"
+   }
+  },
+  {
+   "id": "translated_cube",
+   "kind": "single_cell_hex",
+   "element": "HEXA_8",
+   "note": "side 2 cube translated by (2^20, -2^19, 2^17): tests that no pre-shift of coordinates is performed (docs/s1_design.md 6.1)",
+   "inputs": {
+    "vertices": [
+     [
+      "1048576",
+      "-524288",
+      "131072"
+     ],
+     [
+      "1048578",
+      "-524288",
+      "131072"
+     ],
+     [
+      "1048578",
+      "-524286",
+      "131072"
+     ],
+     [
+      "1048576",
+      "-524286",
+      "131072"
+     ],
+     [
+      "1048576",
+      "-524288",
+      "131074"
+     ],
+     [
+      "1048578",
+      "-524288",
+      "131074"
+     ],
+     [
+      "1048578",
+      "-524286",
+      "131074"
+     ],
+     [
+      "1048576",
+      "-524286",
+      "131074"
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      7,
+      3
+     ],
+     [
+      0,
+      1,
+      5,
+      4
+     ],
+     [
+      1,
+      2,
+      6,
+      5
+     ],
+     [
+      2,
+      3,
+      7,
+      6
+     ],
+     [
+      0,
+      3,
+      2,
+      1
+     ],
+     [
+      4,
+      5,
+      6,
+      7
+     ]
+    ],
+    "triangulation": "short_diagonal_fan"
+   },
+   "expected": {
+    "volume": "8",
+    "volume_exact": "8/1",
+    "area_vectors": [
+     {
+      "loop": [
+       0,
+       4,
+       7,
+       3
+      ],
+      "area_vector": [
+       "-4",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       5,
+       4
+      ],
+      "area_vector": [
+       "0",
+       "-4",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       1,
+       2,
+       6,
+       5
+      ],
+      "area_vector": [
+       "4",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       2,
+       3,
+       7,
+       6
+      ],
+      "area_vector": [
+       "0",
+       "4",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-4"
+      ]
+     },
+     {
+      "loop": [
+       4,
+       5,
+       6,
+       7
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "4"
+      ]
+     }
+    ],
+    "area_vectors_exact": [
+     [
+      "-4",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "-4",
+      "0"
+     ],
+     [
+      "4",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "4",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "-4"
+     ],
+     [
+      "0",
+      "0",
+      "4"
+     ]
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "12",
+    "L_ref": "3.4641016151377545870548926830117447",
+    "jacobian": {
+     "type": "trilinear",
+     "samples": 27,
+     "expect_positive": true
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.2 (CGNS SIDS node ordering)"
+   }
+  },
+  {
+   "id": "scaled_cube_small",
+   "kind": "single_cell_hex",
+   "element": "HEXA_8",
+   "note": "side 2^-20: V = 2^-60 exactly",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "9.5367431640625E-7",
+      "0",
+      "0"
+     ],
+     [
+      "9.5367431640625E-7",
+      "9.5367431640625E-7",
+      "0"
+     ],
+     [
+      "0",
+      "9.5367431640625E-7",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "9.5367431640625E-7"
+     ],
+     [
+      "9.5367431640625E-7",
+      "0",
+      "9.5367431640625E-7"
+     ],
+     [
+      "9.5367431640625E-7",
+      "9.5367431640625E-7",
+      "9.5367431640625E-7"
+     ],
+     [
+      "0",
+      "9.5367431640625E-7",
+      "9.5367431640625E-7"
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      7,
+      3
+     ],
+     [
+      0,
+      1,
+      5,
+      4
+     ],
+     [
+      1,
+      2,
+      6,
+      5
+     ],
+     [
+      2,
+      3,
+      7,
+      6
+     ],
+     [
+      0,
+      3,
+      2,
+      1
+     ],
+     [
+      4,
+      5,
+      6,
+      7
+     ]
+    ],
+    "triangulation": "short_diagonal_fan"
+   },
+   "expected": {
+    "volume": "8.6736173798840354720596224069595337E-19",
+    "volume_exact": "1/1152921504606846976",
+    "area_vectors": [
+     {
+      "loop": [
+       0,
+       4,
+       7,
+       3
+      ],
+      "area_vector": [
+       "-9.094947017729282379150390625E-13",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       5,
+       4
+      ],
+      "area_vector": [
+       "0",
+       "-9.094947017729282379150390625E-13",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       1,
+       2,
+       6,
+       5
+      ],
+      "area_vector": [
+       "9.094947017729282379150390625E-13",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       2,
+       3,
+       7,
+       6
+      ],
+      "area_vector": [
+       "0",
+       "9.094947017729282379150390625E-13",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-9.094947017729282379150390625E-13"
+      ]
+     },
+     {
+      "loop": [
+       4,
+       5,
+       6,
+       7
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "9.094947017729282379150390625E-13"
+      ]
+     }
+    ],
+    "area_vectors_exact": [
+     [
+      "-9.094947017729282379150390625E-13",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "-9.094947017729282379150390625E-13",
+      "0"
+     ],
+     [
+      "9.094947017729282379150390625E-13",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "9.094947017729282379150390625E-13",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "-9.094947017729282379150390625E-13"
+     ],
+     [
+      "0",
+      "0",
+      "9.094947017729282379150390625E-13"
+     ]
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "2.7284841053187847137451171875E-12",
+    "L_ref": "0.0000016518123698891423163675750174578403",
+    "jacobian": {
+     "type": "trilinear",
+     "samples": 27,
+     "expect_positive": true
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.2 (CGNS SIDS node ordering)"
+   }
+  },
+  {
+   "id": "scaled_cube_large",
+   "kind": "single_cell_hex",
+   "element": "HEXA_8",
+   "note": "side 2^20: V = 2^60 exactly",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "1048576",
+      "0",
+      "0"
+     ],
+     [
+      "1048576",
+      "1048576",
+      "0"
+     ],
+     [
+      "0",
+      "1048576",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "1048576"
+     ],
+     [
+      "1048576",
+      "0",
+      "1048576"
+     ],
+     [
+      "1048576",
+      "1048576",
+      "1048576"
+     ],
+     [
+      "0",
+      "1048576",
+      "1048576"
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      7,
+      3
+     ],
+     [
+      0,
+      1,
+      5,
+      4
+     ],
+     [
+      1,
+      2,
+      6,
+      5
+     ],
+     [
+      2,
+      3,
+      7,
+      6
+     ],
+     [
+      0,
+      3,
+      2,
+      1
+     ],
+     [
+      4,
+      5,
+      6,
+      7
+     ]
+    ],
+    "triangulation": "short_diagonal_fan"
+   },
+   "expected": {
+    "volume": "1152921504606846976",
+    "volume_exact": "1152921504606846976/1",
+    "area_vectors": [
+     {
+      "loop": [
+       0,
+       4,
+       7,
+       3
+      ],
+      "area_vector": [
+       "-1099511627776",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       5,
+       4
+      ],
+      "area_vector": [
+       "0",
+       "-1099511627776",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       1,
+       2,
+       6,
+       5
+      ],
+      "area_vector": [
+       "1099511627776",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       2,
+       3,
+       7,
+       6
+      ],
+      "area_vector": [
+       "0",
+       "1099511627776",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-1099511627776"
+      ]
+     },
+     {
+      "loop": [
+       4,
+       5,
+       6,
+       7
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "1099511627776"
+      ]
+     }
+    ],
+    "area_vectors_exact": [
+     [
+      "-1099511627776",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "-1099511627776",
+      "0"
+     ],
+     [
+      "1099511627776",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "1099511627776",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "-1099511627776"
+     ],
+     [
+      "0",
+      "0",
+      "1099511627776"
+     ]
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "3298534883328",
+    "L_ref": "1816186.9075973430769378355749908616",
+    "jacobian": {
+     "type": "trilinear",
+     "samples": 27,
+     "expect_positive": true
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.2 (CGNS SIDS node ordering)"
+   }
+  },
+  {
+   "id": "shear_hex",
+   "kind": "single_cell_hex",
+   "element": "HEXA_8",
+   "note": "unit cube under A=[[1,1/2,1/4],[0,1,1/8],[0,0,1]]; det A = 1 so V = 1; area vectors follow the cofactor map det(A)A^-T",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "1.5",
+      "1",
+      "0"
+     ],
+     [
+      "0.5",
+      "1",
+      "0"
+     ],
+     [
+      "0.25",
+      "0.125",
+      "1"
+     ],
+     [
+      "1.25",
+      "0.125",
+      "1"
+     ],
+     [
+      "1.75",
+      "1.125",
+      "1"
+     ],
+     [
+      "0.75",
+      "1.125",
+      "1"
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      7,
+      3
+     ],
+     [
+      0,
+      1,
+      5,
+      4
+     ],
+     [
+      1,
+      2,
+      6,
+      5
+     ],
+     [
+      2,
+      3,
+      7,
+      6
+     ],
+     [
+      0,
+      3,
+      2,
+      1
+     ],
+     [
+      4,
+      5,
+      6,
+      7
+     ]
+    ],
+    "triangulation": "short_diagonal_fan"
+   },
+   "expected": {
+    "volume": "1",
+    "volume_exact": "1/1",
+    "area_vectors": [
+     {
+      "loop": [
+       0,
+       4,
+       7,
+       3
+      ],
+      "area_vector": [
+       "-1",
+       "0.5",
+       "0.1875"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       5,
+       4
+      ],
+      "area_vector": [
+       "0",
+       "-1",
+       "0.125"
+      ]
+     },
+     {
+      "loop": [
+       1,
+       2,
+       6,
+       5
+      ],
+      "area_vector": [
+       "1",
+       "-0.5",
+       "-0.1875"
+      ]
+     },
+     {
+      "loop": [
+       2,
+       3,
+       7,
+       6
+      ],
+      "area_vector": [
+       "0",
+       "1",
+       "-0.125"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-1"
+      ]
+     },
+     {
+      "loop": [
+       4,
+       5,
+       6,
+       7
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "1"
+      ]
+     }
+    ],
+    "area_vectors_exact": [
+     [
+      "-1",
+      "0.5",
+      "0.1875"
+     ],
+     [
+      "0",
+      "-1",
+      "0.125"
+     ],
+     [
+      "1",
+      "-0.5",
+      "-0.1875"
+     ],
+     [
+      "0",
+      "1",
+      "-0.125"
+     ],
+     [
+      "0",
+      "0",
+      "-1"
+     ],
+     [
+      "0",
+      "0",
+      "1"
+     ]
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "5.328125",
+    "L_ref": "2.308273164077423484700272156354036",
+    "jacobian": {
+     "type": "trilinear",
+     "samples": 27,
+     "expect_positive": true
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.2 (CGNS SIDS node ordering)"
+   }
+  },
+  {
+   "id": "warped_hex",
+   "kind": "single_cell_hex",
+   "element": "HEXA_8",
+   "note": "unit cube with vertex 7 lifted by 1/8: faces 0,3,5 become non-planar quads. vector area is triangulation independent",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "1"
+     ],
+     [
+      "1",
+      "0",
+      "1"
+     ],
+     [
+      "1",
+      "1",
+      "1"
+     ],
+     [
+      "0",
+      "1",
+      "1.125"
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      7,
+      3
+     ],
+     [
+      0,
+      1,
+      5,
+      4
+     ],
+     [
+      1,
+      2,
+      6,
+      5
+     ],
+     [
+      2,
+      3,
+      7,
+      6
+     ],
+     [
+      0,
+      3,
+      2,
+      1
+     ],
+     [
+      4,
+      5,
+      6,
+      7
+     ]
+    ],
+    "triangulation": "short_diagonal_fan"
+   },
+   "expected": {
+    "volume": "1.0208333333333333333333333333333333",
+    "volume_exact": "49/48",
+    "area_vectors": [
+     {
+      "loop": [
+       0,
+       4,
+       7,
+       3
+      ],
+      "area_vector": [
+       "-1.0625",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       5,
+       4
+      ],
+      "area_vector": [
+       "0",
+       "-1",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       1,
+       2,
+       6,
+       5
+      ],
+      "area_vector": [
+       "1",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       2,
+       3,
+       7,
+       6
+      ],
+      "area_vector": [
+       "0",
+       "1.0625",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-1"
+      ]
+     },
+     {
+      "loop": [
+       4,
+       5,
+       6,
+       7
+      ],
+      "area_vector": [
+       "0.0625",
+       "-0.0625",
+       "1"
+      ]
+     }
+    ],
+    "area_vectors_exact": [
+     [
+      "-1.0625",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "-1",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "1.0625",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "-1"
+     ],
+     [
+      "0.0625",
+      "-0.0625",
+      "1"
+     ]
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "3.265625",
+    "L_ref": "1.8071040368501200379360161865909491",
+    "jacobian": {
+     "type": "trilinear",
+     "samples": 27,
+     "expect_positive": true
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.2 (CGNS SIDS node ordering)",
+    "warped_face": {
+     "face_index": 5,
+     "diagonal_sq": {
+      "p0_p2": "2",
+      "p1_p3": "2.015625"
+     },
+     "documented_rule": "fan from the vertex that owns the shorter polygon diagonal (orientation independent); ties take the lower index",
+     "documented_fan_vertex": 0,
+     "scalar_area_documented_fan": "1.0077524002897475225287427230166275",
+     "scalar_area_complementary_fan": "1.0077822185373187065458266537879714",
+     "scalar_area_abs_difference": "-0.00002981824757118401708393077134386961",
+     "vector_area_identical_for_both_fans": true,
+     "note": "scalar triangle areas depend on the triangulation while the vector area used by R6/R7 does not (docs/s1_design.md 5.3, measured on all 8 TMR meshes: rule change gives a bitwise identical total volume)"
+    }
+   }
+  },
+  {
+   "id": "right_tet",
+   "kind": "single_cell_tet",
+   "element": "TETRA_4",
+   "note": "right tetrahedron; V = 1/6",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "0",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "1"
+     ]
+    ],
+    "faces": [
+     [
+      1,
+      2,
+      3
+     ],
+     [
+      0,
+      3,
+      2
+     ],
+     [
+      0,
+      1,
+      3
+     ],
+     [
+      0,
+      2,
+      1
+     ]
+    ],
+    "triangulation": "triangle"
+   },
+   "expected": {
+    "volume": "0.16666666666666666666666666666666667",
+    "volume_exact": "1/6",
+    "area_vectors": [
+     {
+      "loop": [
+       1,
+       2,
+       3
+      ],
+      "area_vector": [
+       "0.5",
+       "0.5",
+       "0.5"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2
+      ],
+      "area_vector": [
+       "-0.5",
+       "0",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       3
+      ],
+      "area_vector": [
+       "0",
+       "-0.5",
+       "0"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-0.5"
+      ]
+     }
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "2",
+    "L_ref": "1.4142135623730950488016887242096981",
+    "jacobian": {
+     "type": "linear",
+     "samples": 1,
+     "expect_positive": true,
+     "note": "detJ = 6V for linear tetra: exact per cell"
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.1/5.2"
+   }
+  },
+  {
+   "id": "sliver_tet",
+   "kind": "single_cell_tet",
+   "element": "TETRA_4",
+   "note": "near-coplanar sliver (height 2^-30): mirrors TMR tet slivers that make naive float64 eta_f exceed 1e-12",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "0.5",
+      "0.5",
+      "0"
+     ],
+     [
+      "0.5",
+      "0.25",
+      "9.31322574615478515625E-10"
+     ]
+    ],
+    "faces": [
+     [
+      1,
+      2,
+      3
+     ],
+     [
+      0,
+      3,
+      2
+     ],
+     [
+      0,
+      1,
+      3
+     ],
+     [
+      0,
+      2,
+      1
+     ]
+    ],
+    "triangulation": "triangle"
+   },
+   "expected": {
+    "volume": "7.7610214551289876302083333333333333E-11",
+    "volume_exact": "1/12884901888",
+    "area_vectors": [
+     {
+      "loop": [
+       1,
+       2,
+       3
+      ],
+      "area_vector": [
+       "2.3283064365386962890625E-10",
+       "2.3283064365386962890625E-10",
+       "0.0625"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       3,
+       2
+      ],
+      "area_vector": [
+       "-2.3283064365386962890625E-10",
+       "2.3283064365386962890625E-10",
+       "0.0625"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       1,
+       3
+      ],
+      "area_vector": [
+       "0",
+       "-4.656612873077392578125E-10",
+       "0.125"
+      ]
+     },
+     {
+      "loop": [
+       0,
+       2,
+       1
+      ],
+      "area_vector": [
+       "0",
+       "0",
+       "-0.25"
+      ]
+     }
+    ],
+    "area_vector_sum": [
+     "0",
+     "0",
+     "0"
+    ],
+    "L_ref_sq": "1",
+    "L_ref": "1",
+    "jacobian": {
+     "type": "linear",
+     "samples": 1,
+     "expect_positive": true,
+     "note": "detJ = 6V for linear tetra: exact per cell"
+    },
+    "formula": "V=(1/3)*sum_f S_f.(p_f0-a); S_f=(1/2)*sum_i p_i x p_{i+1}; a=vertex[0]; exact rational arithmetic",
+    "reference": "docs/s1_design.md 5.1/5.2"
+   }
+  },
+  {
+   "id": "interior_pair_tets",
+   "kind": "shared_face_pair",
+   "element": "TETRA_4",
+   "note": "two tets sharing the triangle (1,0,0)-(0,1,0)-(0,0,1); both cells are specified independently in the spec (not by reflecting one cell)",
+   "inputs": {
+    "cells": [
+     [
+      [
+       "0",
+       "0",
+       "0"
+      ],
+      [
+       "1",
+       "0",
+       "0"
+      ],
+      [
+       "0",
+       "1",
+       "0"
+      ],
+      [
+       "0",
+       "0",
+       "1"
+      ]
+     ],
+     [
+      [
+       "1",
+       "0",
+       "0"
+      ],
+      [
+       "0",
+       "1",
+       "0"
+      ],
+      [
+       "0",
+       "0",
+       "1"
+      ],
+      [
+       "1",
+       "1",
+       "1"
+      ]
+     ]
+    ],
+    "faces": [
+     [
+      1,
+      2,
+      3
+     ],
+     [
+      0,
+      3,
+      2
+     ],
+     [
+      0,
+      1,
+      3
+     ],
+     [
+      0,
+      2,
+      1
+     ]
+    ],
+    "shared_face_hint": "shared triangle lies in x+y+z=1"
+   },
+   "expected": {
+    "cells": [
+     {
+      "volume": "0.16666666666666666666666666666666667",
+      "volume_exact": "1/6",
+      "area_vectors": [
+       [
+        "0.5",
+        "0.5",
+        "0.5"
+       ],
+       [
+        "-0.5",
+        "0",
+        "0"
+       ],
+       [
+        "0",
+        "-0.5",
+        "0"
+       ],
+       [
+        "0",
+        "0",
+        "-0.5"
+       ]
+      ],
+      "L_ref": "1.4142135623730950488016887242096981",
+      "L_ref_sq": "2"
+     },
+     {
+      "volume": "0.33333333333333333333333333333333333",
+      "volume_exact": "1/3",
+      "area_vectors": [
+       [
+        "-0.5",
+        "0.5",
+        "0.5"
+       ],
+       [
+        "0.5",
+        "-0.5",
+        "0.5"
+       ],
+       [
+        "0.5",
+        "0.5",
+        "-0.5"
+       ],
+       [
+        "-0.5",
+        "-0.5",
+        "-0.5"
+       ]
+      ],
+      "L_ref": "1.4142135623730950488016887242096981",
+      "L_ref_sq": "2"
+     }
+    ],
+    "shared_face_pairs": [
+     {
+      "cell_a": 0,
+      "face_a": 0,
+      "cell_b": 1,
+      "face_b": 3,
+      "S_a": [
+       "0.5",
+       "0.5",
+       "0.5"
+      ],
+      "S_b": [
+       "-0.5",
+       "-0.5",
+       "-0.5"
+      ],
+      "sum_S": [
+       "0",
+       "0",
+       "0"
+      ],
+      "eta_f_exact": "0",
+      "note": "each owner's outward vector is derived from its own loop; not by negating the stored one (R7)"
+     }
+    ],
+    "topology": {
+     "face_instances": 8,
+     "unique_faces": 7,
+     "owned_once": 6,
+     "owned_twice": 1,
+     "owned_more": 0,
+     "note": "exterior faces are counted exactly once; the face key is the sorted world vertex set (docs/s1_design.md 7.1)"
+    },
+    "formula": "eta_f = |S_owner + S_neighbour| / max(|S_owner|,|S_neighbour|)",
+    "reference": "docs/s1_design.md 5.5, 7.1"
+   }
+  },
+  {
+   "id": "interior_pair_hexes",
+   "kind": "shared_face_pair",
+   "element": "HEXA_8",
+   "note": "two unit cubes sharing the planar quad x=1: 11 unique faces, 10 boundary, 1 interior",
+   "inputs": {
+    "cells": [
+     [
+      [
+       "0",
+       "0",
+       "0"
+      ],
+      [
+       "1",
+       "0",
+       "0"
+      ],
+      [
+       "1",
+       "1",
+       "0"
+      ],
+      [
+       "0",
+       "1",
+       "0"
+      ],
+      [
+       "0",
+       "0",
+       "1"
+      ],
+      [
+       "1",
+       "0",
+       "1"
+      ],
+      [
+       "1",
+       "1",
+       "1"
+      ],
+      [
+       "0",
+       "1",
+       "1"
+      ]
+     ],
+     [
+      [
+       "1",
+       "0",
+       "0"
+      ],
+      [
+       "2",
+       "0",
+       "0"
+      ],
+      [
+       "2",
+       "1",
+       "0"
+      ],
+      [
+       "1",
+       "1",
+       "0"
+      ],
+      [
+       "1",
+       "0",
+       "1"
+      ],
+      [
+       "2",
+       "0",
+       "1"
+      ],
+      [
+       "2",
+       "1",
+       "1"
+      ],
+      [
+       "1",
+       "1",
+       "1"
+      ]
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      7,
+      3
+     ],
+     [
+      0,
+      1,
+      5,
+      4
+     ],
+     [
+      1,
+      2,
+      6,
+      5
+     ],
+     [
+      2,
+      3,
+      7,
+      6
+     ],
+     [
+      0,
+      3,
+      2,
+      1
+     ],
+     [
+      4,
+      5,
+      6,
+      7
+     ]
+    ],
+    "shared_face_hint": "shared quad x=1"
+   },
+   "expected": {
+    "cells": [
+     {
+      "volume": "1",
+      "volume_exact": "1/1",
+      "area_vectors": [
+       [
+        "-1",
+        "0",
+        "0"
+       ],
+       [
+        "0",
+        "-1",
+        "0"
+       ],
+       [
+        "1",
+        "0",
+        "0"
+       ],
+       [
+        "0",
+        "1",
+        "0"
+       ],
+       [
+        "0",
+        "0",
+        "-1"
+       ],
+       [
+        "0",
+        "0",
+        "1"
+       ]
+      ],
+      "L_ref": "1.7320508075688772935274463415058724",
+      "L_ref_sq": "3"
+     },
+     {
+      "volume": "1",
+      "volume_exact": "1/1",
+      "area_vectors": [
+       [
+        "-1",
+        "0",
+        "0"
+       ],
+       [
+        "0",
+        "-1",
+        "0"
+       ],
+       [
+        "1",
+        "0",
+        "0"
+       ],
+       [
+        "0",
+        "1",
+        "0"
+       ],
+       [
+        "0",
+        "0",
+        "-1"
+       ],
+       [
+        "0",
+        "0",
+        "1"
+       ]
+      ],
+      "L_ref": "1.7320508075688772935274463415058724",
+      "L_ref_sq": "3"
+     }
+    ],
+    "shared_face_pairs": [
+     {
+      "cell_a": 0,
+      "face_a": 2,
+      "cell_b": 1,
+      "face_b": 0,
+      "S_a": [
+       "1",
+       "0",
+       "0"
+      ],
+      "S_b": [
+       "-1",
+       "0",
+       "0"
+      ],
+      "sum_S": [
+       "0",
+       "0",
+       "0"
+      ],
+      "eta_f_exact": "0",
+      "note": "each owner's outward vector is derived from its own loop; not by negating the stored one (R7)"
+     }
+    ],
+    "topology": {
+     "face_instances": 12,
+     "unique_faces": 11,
+     "owned_once": 10,
+     "owned_twice": 1,
+     "owned_more": 0,
+     "note": "exterior faces are counted exactly once; the face key is the sorted world vertex set (docs/s1_design.md 7.1)"
+    },
+    "formula": "eta_f = |S_owner + S_neighbour| / max(|S_owner|,|S_neighbour|)",
+    "reference": "docs/s1_design.md 5.5, 7.1"
+   }
+  },
+  {
+   "id": "two_zone_gc",
+   "kind": "structural",
+   "element": "HEXA_8",
+   "note": "2 zones + GridConnectivity_t (PointList) written through the CGNS writer; interface identity must be preserved without merging faces",
+   "inputs": {
+    "zones": [
+     {
+      "name": "Zone",
+      "vertices": [
+       [
+        "0",
+        "0",
+        "0"
+       ],
+       [
+        "1",
+        "0",
+        "0"
+       ],
+       [
+        "1",
+        "1",
+        "0"
+       ],
+       [
+        "0",
+        "1",
+        "0"
+       ],
+       [
+        "0",
+        "0",
+        "1"
+       ],
+       [
+        "1",
+        "0",
+        "1"
+       ],
+       [
+        "1",
+        "1",
+        "1"
+       ],
+       [
+        "0",
+        "1",
+        "1"
+       ]
+      ]
+     },
+     {
+      "name": "Zone2",
+      "vertices": [
+       [
+        "1",
+        "0",
+        "0"
+       ],
+       [
+        "2",
+        "0",
+        "0"
+       ],
+       [
+        "2",
+        "1",
+        "0"
+       ],
+       [
+        "1",
+        "1",
+        "0"
+       ],
+       [
+        "1",
+        "0",
+        "1"
+       ],
+       [
+        "2",
+        "0",
+        "1"
+       ],
+       [
+        "2",
+        "1",
+        "1"
+       ],
+       [
+        "1",
+        "1",
+        "1"
+       ]
+      ]
+     }
+    ],
+    "interface": {
+     "name": "GC_Z1_Z2",
+     "donor": "Zone2",
+     "location": "Vertex",
+     "type": "Abutting1to1",
+     "ptset": "PointList",
+     "elements": [
+      1,
+      2,
+      3,
+      4
+     ]
+    }
+   },
+   "expected": {
+    "n_zones": 2,
+    "cells_per_zone": 1,
+    "n_interfaces": 1,
+    "interface_name": "GC_Z1_Z2",
+    "interface_donor": "Zone2",
+    "interface_type": "Abutting1to1",
+    "interface_ptset": "PointList",
+    "interface_points": [
+     1,
+     2,
+     3,
+     4
+    ],
+    "faces_merged": false,
+    "note": "GridConnectivity_t with ElementRange is rejected by CGNS 4.5.0 cg_conn_write_short (measured), hence PointList",
+    "reference": "docs/s1_design.md 11.4"
+   }
+  },
+  {
+   "id": "structured_box",
+   "kind": "structural",
+   "element": "structured",
+   "note": "Structured zone: counts come from declared dimensions, not vertex arrays",
+   "inputs": {
+    "dimensions": {
+     "vertices": [
+      3,
+      2,
+      2
+     ],
+     "cells": [
+      2,
+      1,
+      1
+     ]
+    },
+    "coordinates": "x=i, y=j, z=k on the i*j*k grid (exact integers)"
+   },
+   "expected": {
+    "n_nodes": 12,
+    "n_cells": 2,
+    "declared_dimensions": [
+     [
+      3,
+      2,
+      2
+     ],
+     [
+      2,
+      1,
+      1
+     ]
+    ],
+    "total_volume": "2",
+    "cell_volume": "1",
+    "formula": "nodes = Ni*Nj*Nk, cells = (Ni-1)*(Nj-1)*(Nk-1)",
+    "reference": "CGNS SIDS Zone_t structured dimensions; docs/s1_design.md 11.1"
+   }
+  },
+  {
+   "id": "bc_family",
+   "kind": "structural",
+   "element": "HEXA_8",
+   "note": "BC_t with a Family_t association written through the public writer",
+   "inputs": {
+    "vertices": [
+     [
+      "0",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "1",
+      "0"
+     ],
+     [
+      "0",
+      "0",
+      "1"
+     ],
+     [
+      "1",
+      "0",
+      "1"
+     ],
+     [
+      "1",
+      "1",
+      "1"
+     ],
+     [
+      "0",
+      "1",
+      "1"
+     ]
+    ],
+    "bc": {
+     "name": "BcWall",
+     "type": "BCWall",
+     "pointset": "ElementRange",
+     "range": [
+      2,
+      2
+     ]
+    },
+    "family": {
+     "name": "WallFamily",
+     "node": "BcWall"
+    }
+   },
+   "expected": {
+    "bc_name": "BcWall",
+    "bc_type": "BCWall",
+    "bc_pointset": "ElementRange",
+    "bc_range": [
+     2,
+     2
+    ],
+    "family_name": "WallFamily",
+    "family_member_node": "BcWall",
+    "reference": "docs/s1_design.md 8.1/11.4 (family write/read verified)"
+   }
+  },
+  {
+   "id": "extreme_doubles",
+   "kind": "roundtrip_only",
+   "element": "HEXA_8",
+   "note": "coordinate bit patterns must survive write->read unchanged (denormal, -0.0, largest finite, 1+eps). geometry is NOT expected to be meaningful here; only bitwise preservation is checked",
+   "inputs": {
+    "coordinates_xyz": [
+     [
+      5e-324,
+      -0.0,
+      1.7976931348623157e+308
+     ],
+     [
+      -0.0,
+      1.7976931348623157e+308,
+      1.0000000000000002
+     ],
+     [
+      1.7976931348623157e+308,
+      1.0000000000000002,
+      -0.9999999999999998
+     ],
+     [
+      1.0000000000000002,
+      -0.9999999999999998,
+      1.0
+     ],
+     [
+      -0.9999999999999998,
+      1.0,
+      5e-324
+     ],
+     [
+      1.0,
+      5e-324,
+      -0.0
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      1
+     ]
+    ],
+    "connectivity_1based": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "expected": {
+    "coordinate_hex": [
+     "0x0000000000000001",
+     "0x8000000000000000",
+     "0x7fefffffffffffff",
+     "0x8000000000000000",
+     "0x7fefffffffffffff",
+     "0x3ff0000000000001",
+     "0x7fefffffffffffff",
+     "0x3ff0000000000001",
+     "0xbfeffffffffffffe",
+     "0x3ff0000000000001",
+     "0xbfeffffffffffffe",
+     "0x3ff0000000000000",
+     "0xbfeffffffffffffe",
+     "0x3ff0000000000000",
+     "0x0000000000000001",
+     "0x3ff0000000000000",
+     "0x0000000000000001",
+     "0x8000000000000000",
+     "0x0000000000000000",
+     "0x0000000000000000",
+     "0x0000000000000000",
+     "0x0000000000000000",
+     "0x0000000000000000",
+     "0x3ff0000000000000"
+    ],
+    "distinguish_negative_zero": true,
+    "preserve_denormal": true,
+    "reference": "docs/s1_design.md 11.2"
+   }
+  }
+ ]
+}
