@@ -45,6 +45,17 @@ add_executable(s1_fixture_builder tests/s1/tools/build_fixture_cases.cpp)
 target_link_libraries(s1_fixture_builder PRIVATE CGNS::cgns m)
 
 # ---------------------------------------------------------------------------
+# S2 conservative state / EOS / zeroth-order interface flux (additive).
+# S1 source and tests are not modified. Criteria remain draft/pending.
+# ---------------------------------------------------------------------------
+add_library(s2_flux STATIC
+  src/s2_flux/s2_state.cpp
+  src/s2_flux/s2_flux.cpp
+  src/s2_flux/s2_mesh_view.cpp)
+target_include_directories(s2_flux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/s2_flux)
+target_link_libraries(s2_flux PUBLIC s1_mesh m)
+
+# ---------------------------------------------------------------------------
 # Tests: smoke (harness) + S1 functional/negative via the real CLI.
 # CTest here needs no TMR data (fixtures are built into the binary dir);
 # TMR-level checks live in tests/s1/acceptance.py (gate step 4).
@@ -103,3 +114,38 @@ add_test(NAME s1_cli_neg_usage
   COMMAND s1_mesh_cli info)
 set_tests_properties(s1_cli_neg_usage PROPERTIES
   LABELS s1 WILL_FAIL TRUE)
+
+# ---------------------------------------------------------------------------
+# S2 tests: state/EOS, flux properties, mesh-view integration, residual.
+# Proposed tolerances are test values pending human criteria approval.
+# ---------------------------------------------------------------------------
+foreach(t s2_state_tests s2_flux_tests s2_residual_tests)
+  add_executable(${t} tests/unit/${t}.cpp)
+  target_link_libraries(${t} PRIVATE s2_flux)
+  add_test(NAME ${t} COMMAND ${t})
+  set_tests_properties(${t} PROPERTIES
+    LABELS s2 PASS_REGULAR_EXPRESSION "ALL PASS")
+endforeach()
+
+add_executable(s2_mesh_view_tests tests/unit/s2_mesh_view_tests.cpp)
+target_link_libraries(s2_mesh_view_tests PRIVATE s2_flux)
+
+# Self-contained CTest fixture setup for the S2 mesh-view test: `ctest -L s2`
+# must work in a fresh build directory without running the unfiltered suite
+# first. These setup tests write the same files as the S1 fixture tests.
+foreach(m interior_pair_hexes interior_pair_tets unit_cube)
+  add_test(NAME s2_fixture_${m}
+    COMMAND s1_fixture_builder --mesh ${S1_FIX}/meshes/${m}.msh
+            --out ${S1_BIN}/${m}.cgns)
+  set_tests_properties(s2_fixture_${m} PROPERTIES
+    LABELS s2 FIXTURES_SETUP s2_mesh_fixtures)
+endforeach()
+
+add_test(NAME s2_mesh_view_tests
+  COMMAND s2_mesh_view_tests
+          ${S1_BIN}/interior_pair_hexes.cgns
+          ${S1_BIN}/interior_pair_tets.cgns
+          ${S1_BIN}/unit_cube.cgns)
+set_tests_properties(s2_mesh_view_tests PROPERTIES
+  LABELS s2 PASS_REGULAR_EXPRESSION "ALL PASS"
+  FIXTURES_REQUIRED s2_mesh_fixtures)
