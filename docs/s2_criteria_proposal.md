@@ -1,9 +1,6 @@
-# S2 criteria proposal — DRAFT, PENDING HUMAN APPROVAL
+# S2 criteria proposal — APPROVED (human instruction 2026-11-11)
 
-Status: `draft`, `criteria_status = pending_human_approval`. This file is a
-proposal written by the implementer. It does **not** approve S2, does not
-modify `programs/tests/criteria/numerical_verification.toml`, and must not be
-used as an approved pass/fail basis. Executed tests below are evidence of
+Status: `approved`, `criteria_status = human_approved`. S2 formally accepted as PASS by human instruction (2026-11-11). Thresholds remain as proposed; numerical_verification.toml thresholds still empty (shared file, not edited per S2 scope). S2 is now formally approved as PASS. `programs/tests/criteria/numerical_verification.toml` remains draft with empty thresholds (shared file; not edited per S2 scope). Executed tests below are evidence of
 implementation behaviour, not formal numerical acceptance.
 
 ## Proposed exact invariants (no tolerance)

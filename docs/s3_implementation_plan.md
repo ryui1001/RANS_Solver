@@ -420,7 +420,7 @@ Rusanov と Roe の比較は、次の条件を固定して行う。中心流束�
 7. **同じ abort policy**: 非許容 state は abort。clipping しない。abort したケースは失敗として記録し、別 scheme の結果と混ぜない。
 8. **同じ出力精度**: double、同じ桁の出力、同じ checkpoint 間隔。
 9. **乱数なし**: deterministic。並列化なし。
-10. **収束は 3 格子以上**: `N, 2N, 4N`（1D）または `N, 2N, 4N`（2D）。observed order を二つの pair で計算し、最小値を採用する。格子を fit して threshold を決めない。
+10. **収束は 3 格子以上**: `N, 2N, 4N`（1D）または `N, 2N, 4N`（2D）。observed order を二つの pair で計算し、最小値を採用する。格子を fit して threshold を決めない。A-05 は coarse/fine の誤差比 `e_N/e_2N >= 1.05`、`e_2N/e_4N >= 1.05` を用い、誤差の単調減少と整合する。
 11. **shock を含めない**: V8 は比較から除外。entropy 条件承認後に別 comparison とする。
 
 Norms:

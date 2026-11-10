@@ -56,6 +56,25 @@ target_include_directories(s2_flux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/s2_flu
 target_link_libraries(s2_flux PUBLIC s1_mesh m)
 
 # ---------------------------------------------------------------------------
+# S3 Euler verification kernel (additive): selectable Rusanov/Roe + Central
+# diagnostic baseline, conservative residual, SSP-RK2, slip wall / periodic.
+# S1/S2 source, public API and tests are unchanged. S3 criteria are the
+# human-approved proposal document; results cite its SHA256, not a TOML edit.
+# ---------------------------------------------------------------------------
+add_library(s3_euler STATIC
+  src/s3_euler/s3_flux.cpp
+  src/s3_euler/s3_residual.cpp
+  src/s3_euler/s3_time.cpp
+  src/s3_euler/s3_mesh.cpp
+  src/s3_euler/s3_verify.cpp
+  src/s3_euler/s3_identity.cpp)
+target_include_directories(s3_euler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/s3_euler)
+target_link_libraries(s3_euler PUBLIC s2_flux)
+
+add_executable(s3_euler_cli src/s3_euler/s3_cli.cpp)
+target_link_libraries(s3_euler_cli PRIVATE s3_euler)
+
+# ---------------------------------------------------------------------------
 # Tests: smoke (harness) + S1 functional/negative via the real CLI.
 # CTest here needs no TMR data (fixtures are built into the binary dir);
 # TMR-level checks live in tests/s1/acceptance.py (gate step 4).
@@ -149,3 +168,68 @@ add_test(NAME s2_mesh_view_tests
 set_tests_properties(s2_mesh_view_tests PROPERTIES
   LABELS s2 PASS_REGULAR_EXPRESSION "ALL PASS"
   FIXTURES_REQUIRED s2_mesh_fixtures)
+
+# ---------------------------------------------------------------------------
+# S3 tests: flux/time/residual unit tests, harness smoke and the Python
+# acceptance driver. `ctest -L s3` must run them all without skips (S3-P-01).
+# The approved criteria document is READ ONLY; its SHA256 is cited in results.
+# ---------------------------------------------------------------------------
+foreach(t s3_flux_tests)
+  add_executable(${t} tests/unit/${t}.cpp)
+  target_link_libraries(${t} PRIVATE s3_euler)
+  add_test(NAME ${t} COMMAND ${t})
+  set_tests_properties(${t} PROPERTIES
+    LABELS s3 PASS_REGULAR_EXPRESSION "ALL PASS")
+endforeach()
+add_executable(s3_time_tests tests/unit/s3_time_tests.cpp)
+target_link_libraries(s3_time_tests PRIVATE s3_euler)
+add_test(NAME s3_time_tests COMMAND s3_time_tests)
+set_tests_properties(s3_time_tests PROPERTIES
+  LABELS s3 PASS_REGULAR_EXPRESSION "ALL PASS")
+
+add_executable(s3_residual_tests tests/unit/s3_residual_tests.cpp)
+target_link_libraries(s3_residual_tests PRIVATE s3_euler)
+add_executable(s3_verify_tests tests/unit/s3_verify_tests.cpp)
+target_link_libraries(s3_verify_tests PRIVATE s3_euler)
+
+# Self-contained fixture for `ctest -L s3` in a fresh build tree.
+add_test(NAME s3_unit_cube_fixture
+  COMMAND s1_fixture_builder --mesh ${S1_FIX}/meshes/unit_cube.msh
+          --out ${S1_BIN}/unit_cube_s3.cgns)
+set_tests_properties(s3_unit_cube_fixture PROPERTIES
+  LABELS s3 FIXTURES_SETUP s3_unit_cube)
+
+add_test(NAME s3_residual_tests_cli
+  COMMAND s3_residual_tests ${S1_BIN}/unit_cube_s3.cgns)
+set_tests_properties(s3_residual_tests_cli PROPERTIES
+  LABELS s3 PASS_REGULAR_EXPRESSION "ALL PASS"
+  FIXTURES_REQUIRED s3_unit_cube)
+
+add_test(NAME s3_verify_tests COMMAND s3_verify_tests ${S1_BIN}/unit_cube_s3.cgns)
+set_tests_properties(s3_verify_tests PROPERTIES
+  LABELS s3 PASS_REGULAR_EXPRESSION "ALL PASS"
+  FIXTURES_REQUIRED s3_unit_cube)
+
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../results/S3)
+
+add_test(NAME s3_identity_cli
+  COMMAND s3_euler_cli identity --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S3/identity.json)
+set_tests_properties(s3_identity_cli PROPERTIES
+  LABELS s3 PASS_REGULAR_EXPRESSION "\"S3-I-01\": \\{\"pass\": true")
+
+add_test(NAME s3_verification_full
+  COMMAND s3_euler_cli verify --unit-cube ${S1_BIN}/unit_cube_s3.cgns
+          --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S3/verify.json)
+set_tests_properties(s3_verification_full PROPERTIES
+  LABELS s3 FIXTURES_REQUIRED s3_unit_cube
+  PASS_REGULAR_EXPRESSION "\"scheme_default\": \"none\"")
+
+add_test(NAME s3_harness_smoke
+  COMMAND s3_euler_cli verify --unit-cube ${S1_BIN}/unit_cube_s3.cgns
+          --max-grid 32)
+set_tests_properties(s3_harness_smoke PROPERTIES
+  LABELS s3 FIXTURES_REQUIRED s3_unit_cube
+  PASS_REGULAR_EXPRESSION "\"scheme_default\": \"none\"")
+
+# The full approved-grid acceptance driver (tests/s3/acceptance.py) is run as
+# the S3 criteria gate after `ctest -L s3`; it is not registered recursively.

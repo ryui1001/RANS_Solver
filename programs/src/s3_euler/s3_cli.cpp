@@ -1,0 +1,82 @@
+// s3_euler_cli: runs the S3 verification harness or the strict-identity
+// measurements and prints one JSON document. There is no default scheme in the
+// library; the harness deliberately enumerates Rusanov/Roe/Central.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+#include "s3_euler.hpp"
+
+namespace {
+
+void usage() {
+  std::fprintf(stderr,
+               "usage: s3_euler_cli verify --out FILE [--unit-cube FILE]\n"
+               "       [--max-grid N] [--quick]\n"
+               "       s3_euler_cli identity --out FILE\n");
+}
+
+bool write_file(const std::string& path, const std::string& text) {
+  std::ofstream out(path, std::ios::binary);
+  if (!out) return false;
+  out << text;
+  out << "\n";
+  return static_cast<bool>(out);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    usage();
+    return 2;
+  }
+  const std::string cmd = argv[1];
+  std::string out_path;
+  s3::VerifyOptions opt;
+  for (int i = 2; i < argc; ++i) {
+    const std::string a = argv[i];
+    auto need = [&](const char* name) -> const char* {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "missing value for %s\n", name);
+        std::exit(2);
+      }
+      return argv[++i];
+    };
+    if (a == "--out") out_path = need("--out");
+    else if (a == "--unit-cube") opt.unit_cube = need("--unit-cube");
+    else if (a == "--max-grid") opt.max_grid = std::atoi(need("--max-grid"));
+    else if (a == "--quick") opt.quick = true;
+    else {
+      std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
+      usage();
+      return 2;
+    }
+  }
+
+  try {
+    std::string text;
+    if (cmd == "verify") {
+      text = s3::run_verification_json(opt);
+    } else if (cmd == "identity") {
+      text = s3::run_identity_json();
+    } else {
+      usage();
+      return 2;
+    }
+    if (!out_path.empty()) {
+      if (!write_file(out_path, text)) {
+        std::fprintf(stderr, "cannot write %s\n", out_path.c_str());
+        return 2;
+      }
+    }
+    std::printf("%s\n", text.c_str());
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "s3_euler_cli: %s\n", e.what());
+    return 1;
+  }
+}

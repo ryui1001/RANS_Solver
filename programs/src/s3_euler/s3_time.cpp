@@ -1,0 +1,176 @@
+// S3 explicit SSP-RK2 (Heun) time integration.
+//
+// Gottlieb & Shu (1998), Math. Comp. 67(221):73-85:
+//   U1     = U^n + dt * L(U^n)
+//   U^{n+1} = 1/2 U^n + 1/2 (U1 + dt * L(U1)),   L(U) = -R(U)/V
+//
+// The final step is clipped to t_final - t (variable last dt). Every stage is
+// validated; an inadmissible state aborts the run and the previous assigned
+// state is not replaced by a clipped/floor/abs value.
+#include "s3_euler.hpp"
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+namespace s3 {
+namespace {
+
+bool any_invalid(const std::vector<s2::Conservative>& states,
+                 const s2::IdealGas& gas, s2::Diagnostics& diag,
+                 long long* first_cell, std::string* detail) {
+  for (long long c = 0; c < static_cast<long long>(states.size()); ++c) {
+    if (!s2::validate_conservative(states[static_cast<std::size_t>(c)], gas,
+                                   diag, c)) {
+      if (first_cell) *first_cell = c;
+      if (detail) *detail = diag.first_detail;
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+double ssprk2_scalar(double u0, double lambda, double t_final, long long steps) {
+  if (!(steps > 0) || !std::isfinite(t_final) || !(t_final > 0.0))
+    throw S3Error(S3ErrCode::InvalidParameter, "invalid scalar RK2 control");
+  const double dt = t_final / static_cast<double>(steps);
+  double u = u0;
+  for (long long n = 0; n < steps; ++n) {
+    const double u1 = u + dt * lambda * u;
+    u = 0.5 * u + 0.5 * (u1 + dt * lambda * u1);
+  }
+  return u;
+}
+
+StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
+                          const s2::MeshView& view, const s2::IdealGas& gas,
+                          const CellGeometry& geom, const BcPlan& bc,
+                          FluxScheme scheme, const FluxParams& params,
+                          const StepControl& control, s2::Diagnostics& diag) {
+  validate_flux_params(params);
+  validate_step_control(control);
+  if (states.size() != static_cast<std::size_t>(view.n_cells) ||
+      geom.volume.size() != static_cast<std::size_t>(view.n_cells) ||
+      geom.inv_volume.size() != static_cast<std::size_t>(view.n_cells))
+    throw S3Error(S3ErrCode::CountMismatch,
+                  "state/volume count does not match mesh cell count",
+                  "advance_ssprk2");
+
+  StepReport rep;
+  rep.dt_min = 0.0;
+  rep.dt_max = 0.0;
+  const long long n = view.n_cells;
+  double t = 0.0;
+  long long first_cell = -1;
+  std::string detail;
+  if (any_invalid(states, gas, diag, &first_cell, &detail)) {
+    rep.aborted = true;
+    rep.abort_step = 0;
+    rep.abort_cell = first_cell;
+    rep.abort_detail = detail;
+    rep.final_time = 0.0;
+    return rep;
+  }
+
+  while (true) {
+    double dt = control.fixed_dt > 0.0
+                    ? control.fixed_dt
+                    : stable_dt(view, states, gas, geom, bc, scheme,
+                                control.cfl, diag);
+    bool clipped = false;
+    if (t + dt >= control.t_final) {
+      dt = control.t_final - t;
+      clipped = true;
+      rep.last_step_adjusted = true;
+    }
+    if (!std::isfinite(dt) || !(dt > 0.0)) {
+      rep.aborted = true;
+      rep.abort_step = rep.steps;
+      rep.abort_detail = "non-positive/non-finite step size";
+      break;
+    }
+    rep.last_dt = dt;
+    if (rep.steps == 0 || dt < rep.dt_min) rep.dt_min = dt;
+    if (dt > rep.dt_max) rep.dt_max = dt;
+
+    std::vector<s2::Flux> r0;
+    try {
+      r0 = assemble_residual(view, states, gas, scheme, params, bc, diag);
+    } catch (const std::exception& e) {
+      rep.aborted = true;
+      rep.abort_step = rep.steps;
+      rep.abort_cell = diag.first_cell;
+      rep.abort_detail = e.what();
+      break;
+    }
+
+    std::vector<s2::Conservative> u1(states.size());
+    for (long long c = 0; c < n; ++c) {
+      const std::size_t i = static_cast<std::size_t>(c);
+      const double lv = -geom.inv_volume[i];
+      u1[i].rho = states[i].rho + dt * lv * r0[i].mass;
+      u1[i].rho_u = states[i].rho_u + dt * lv * r0[i].mx;
+      u1[i].rho_v = states[i].rho_v + dt * lv * r0[i].my;
+      u1[i].rho_w = states[i].rho_w + dt * lv * r0[i].mz;
+      u1[i].rho_E = states[i].rho_E + dt * lv * r0[i].energy;
+    }
+    if (any_invalid(u1, gas, diag, &first_cell, &detail)) {
+      rep.aborted = true;
+      rep.abort_step = rep.steps;
+      rep.abort_cell = first_cell;
+      rep.abort_detail = "stage 1: " + detail;
+      break;
+    }
+
+    std::vector<s2::Flux> r1;
+    try {
+      r1 = assemble_residual(view, u1, gas, scheme, params, bc, diag);
+    } catch (const std::exception& e) {
+      rep.aborted = true;
+      rep.abort_step = rep.steps;
+      rep.abort_cell = diag.first_cell;
+      rep.abort_detail = "stage 2 residual: " + std::string(e.what());
+      break;
+    }
+
+    std::vector<s2::Conservative> u2(states.size());
+    for (long long c = 0; c < n; ++c) {
+      const std::size_t i = static_cast<std::size_t>(c);
+      const double lv = -geom.inv_volume[i];
+      u2[i].rho = 0.5 * states[i].rho + 0.5 * (u1[i].rho + dt * lv * r1[i].mass);
+      u2[i].rho_u =
+          0.5 * states[i].rho_u + 0.5 * (u1[i].rho_u + dt * lv * r1[i].mx);
+      u2[i].rho_v =
+          0.5 * states[i].rho_v + 0.5 * (u1[i].rho_v + dt * lv * r1[i].my);
+      u2[i].rho_w =
+          0.5 * states[i].rho_w + 0.5 * (u1[i].rho_w + dt * lv * r1[i].mz);
+      u2[i].rho_E =
+          0.5 * states[i].rho_E + 0.5 * (u1[i].rho_E + dt * lv * r1[i].energy);
+    }
+    if (any_invalid(u2, gas, diag, &first_cell, &detail)) {
+      rep.aborted = true;
+      rep.abort_step = rep.steps;
+      rep.abort_cell = first_cell;
+      rep.abort_detail = "stage 2: " + detail;
+      break;
+    }
+
+    states = u2;
+    ++rep.steps;
+    t += dt;
+    if (clipped) t = control.t_final;
+    if (t >= control.t_final) break;
+    if (rep.steps >= control.max_steps) {
+      rep.aborted = true;
+      rep.abort_step = rep.steps;
+      rep.abort_detail = "max_steps exceeded";
+      break;
+    }
+  }
+  rep.final_time = t;
+  return rep;
+}
+
+}  // namespace s3

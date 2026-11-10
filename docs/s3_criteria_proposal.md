@@ -1,6 +1,6 @@
 # S3 criteria proposal — DRAFT, PENDING HUMAN APPROVAL
 
-Status: `draft`, `criteria_status = pending_human_approval`, `toml_edited = false`, `s2_status = pending`, `s3_status = not_started`。本書は実装者が書いた**提案**であり、S3 を承認しない。`programs/tests/criteria/numerical_verification.toml` を編集しない。S2 の formal numerical acceptance は **pending** であり、本書は S2 を PASS と扱わない。すべての閾値は測定前の提案であり、測定値・承認値ではない。
+Status: `draft`, `criteria_status = pending_human_approval`, `toml_edited = false`, `s2_status = approved (2026-11-11)`, `s3_status = not_started`。本書は実装者が書いた**提案**であり、S3 を承認しない。`programs/tests/criteria/numerical_verification.toml` を編集しない。S2 の formal numerical acceptance は human instruction により **approved (2026-11-11)** となった。すべての閾値は測定前の提案であり、測定値・承認値ではない。
 
 ## 0. 適用範囲と読み方
 
@@ -195,7 +195,7 @@ V6/V5 の `s_i(0)` は cell-average projection のため exact constant から�
 | S3-A-02 | V5、N=64/128/256、共通 dt | 線形音波の 1 次空間収束。参照は線形化 Euler の厳密解 | pressure/density の `e_L2`、`p_obs`（2 pair の最小） | `p_obs >= 0.7`（提案）。誤差は単調減少 | 1 次精度の期待値 1.0 に 30% margin。線形化誤差 `O(ε^2)` を分離 | 音波の位相・振幅・BC の bug、過大散逸 |
 | S3-A-03 | V6、N=32/64/128、共通 dt | smooth vortex の 1 次空間収束。参照は Shu/HyPar の vortex | density/pressure の `e_L2`、`p_obs`（2 pair の最小） | `p_obs >= 0.6`（提案）。誤差は単調減少 | 2D smooth だが一次精度・periodic・projection の影響が大きい。0.6 は最低限 | 2D 空間精度・BC・vortex 初期値の bug、過大散逸 |
 | S3-A-04 | V5、`ε=1e-4` と `1e-5`、同じ N/T | 線形領域では誤差が ε に比例。非線形誤差 `O(ε^2)`。参照は線形化 Euler | `e(ε=1e-4)/e(ε=1e-5)` | `9.5 <= ratio <= 10.5`（提案、5% margin） | ε 比例は線形化の自己整合性。非線形/ bug の分離 | 非線形誤差が支配的、または実装 bug |
-| S3-A-05 | V4/V5/V6 の 3 格子 | 誤差が格子細分化で単調減少。参照は各厳密解 | `e_N > e_2N > e_4N`、比 | 各段で `e_2N/e_N >= 1.05`、`e_4N/e_2N >= 1.05`（提案） | 収束の単調性を確認。order の偶然を減らす | 非収束・BC 反射・projection の不整合 |
+| S3-A-05 | V4/V5/V6 の 3 格子 | 誤差が格子細分化で単調減少。参照は各厳密解 | `e_N > e_2N > e_4N`、比 | 各段で `e_N/e_2N >= 1.05`、`e_2N/e_4N >= 1.05`（提案） | 収束の単調性を確認。order の偶然を減らす | 非収束・BC 反射・projection の不整合 |
 
 時間次数は S3-R-04 で扱う。Euler の accuracy と混同しない。
 

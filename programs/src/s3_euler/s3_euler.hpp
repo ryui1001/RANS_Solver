@@ -1,0 +1,195 @@
+#pragma once
+// S3 Euler verification kernel: selectable Rusanov/Roe fluxes, conservative
+// residual assembly, slip-wall / translational-periodic BCs, SSP-RK2 and the
+// analytic verification harness.
+//
+// Contract: docs/s3_implementation_plan.md (human approved 2026-11-10) and
+// docs/s3_criteria_proposal.md (corrected, human approved via TASK.md).
+// S2 state/EOS/flux accounting is reused unchanged. Central is a diagnostic
+// baseline only and is excluded from S3 eligibility / main-flux selection.
+// There is intentionally NO default FluxScheme: every caller states a scheme.
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "s1_mesh.hpp"
+#include "s2_flux.hpp"
+#include "s2_mesh_view.hpp"
+#include "s2_state.hpp"
+
+namespace s3 {
+
+enum class FluxScheme { Rusanov, Roe, Central };
+const char* scheme_name(FluxScheme s);
+// Strict parse, no fallback/default. Returns false on unknown text.
+bool parse_scheme(const std::string& text, FluxScheme& out);
+
+enum class S3ErrCode {
+  InvalidParameter,
+  UnsupportedBc,
+  PeriodicPairMismatch,
+  NonPositiveRoeSound,
+  VolumeMismatch,
+  StepAbort,
+  InvalidCase,
+  InvalidMesh,
+  CountMismatch,
+};
+const char* s3_err_name(S3ErrCode c);
+
+struct S3Error : std::runtime_error {
+  S3ErrCode code;
+  std::string context;  // located detail (cell/face/stage/case)
+  S3Error(S3ErrCode c, std::string msg, std::string ctx = "")
+      : std::runtime_error(std::move(msg)), code(c), context(std::move(ctx)) {}
+};
+
+struct RoeParams {
+  double entropy_fix_coeff = 0.1;  // delta = coeff * a_tilde (fixed before comparison)
+  bool fix_acoustic_only = true;   // lambda_1, lambda_5 only
+};
+
+struct RusanovParams {
+  double speed_safety = 1.0;  // sigma >= 1, fixed before comparison
+};
+
+struct FluxParams {
+  RoeParams roe;
+  RusanovParams rusanov;
+};
+
+struct CellGeometry {
+  std::vector<double> volume;      // per flat cell
+  std::vector<double> inv_volume;  // 1/volume
+  double min_volume = 0.0;
+};
+
+enum class BcKind { SlipWall, Periodic };
+
+struct PeriodicExchange {
+  long long face_a = -1;  // index into MeshView::faces (x-min side)
+  long long face_b = -1;  // index into MeshView::faces (x-max side)
+  long long cell_a = -1;
+  long long cell_b = -1;
+};
+
+struct BcPlan {
+  // boundary_kind[j] describes the j-th boundary face in MeshView::faces order
+  // (interior faces are skipped when counting j).
+  std::vector<BcKind> boundary_kind;
+  std::vector<PeriodicExchange> periodic;
+};
+
+struct StepControl {
+  double cfl = 0.5;
+  double t_final = 0.0;
+  long long max_steps = 10000000;
+  // 0 = recompute the CFL dt from the current state every step. A positive
+  // value is used verbatim (clipped only for the final step) so paired
+  // Rusanov/Roe comparisons use the identical dt sequence.
+  double fixed_dt = 0.0;
+};
+
+struct StepReport {
+  long long steps = 0;
+  double dt_min = 0.0, dt_max = 0.0;
+  bool aborted = false;
+  long long abort_step = -1;
+  long long abort_cell = -1;
+  std::string abort_detail;
+  bool last_step_adjusted = false;
+  double last_dt = 0.0;
+  double final_time = 0.0;
+};
+
+// Parameter validation (throws S3Error, no repair).
+void validate_flux_params(const FluxParams& params);
+void validate_step_control(const StepControl& control);
+
+// Area-scaled numerical fluxes. `face.s` is the owner-outward area vector.
+// Boundary faces are allowed here; residual assembly decides who receives the
+// flux. All functions validate the states, gas and face and throw S2Error or
+// S3Error rather than clipping.
+s2::Flux rusanov_flux(const s2::Conservative& L, const s2::Conservative& R,
+                      const s2::FaceGeometry& face, const s2::IdealGas& gas,
+                      const RusanovParams& params, s2::Diagnostics& diag);
+s2::Flux roe_flux(const s2::Conservative& L, const s2::Conservative& R,
+                  const s2::FaceGeometry& face, const s2::IdealGas& gas,
+                  const RoeParams& params, s2::Diagnostics& diag);
+s2::Flux central_flux_s3(const s2::Conservative& L, const s2::Conservative& R,
+                         const s2::FaceGeometry& face, const s2::IdealGas& gas,
+                         s2::Diagnostics& diag);
+s2::Flux numerical_flux(FluxScheme scheme, const s2::Conservative& L,
+                        const s2::Conservative& R,
+                        const s2::FaceGeometry& face, const s2::IdealGas& gas,
+                        const FluxParams& params, s2::Diagnostics& diag);
+
+// Residual assembly: interior (owner +F, neighbour -F), periodic pairs (one
+// flux, +F/-F), slip wall (mirror ghost, owner only). Unsupported BCs throw.
+std::vector<s2::Flux> assemble_residual(
+    const s2::MeshView& view, const std::vector<s2::Conservative>& states,
+    const s2::IdealGas& gas, FluxScheme scheme, const FluxParams& params,
+    const BcPlan& bc, s2::Diagnostics& diag);
+
+// Exact analytic cell volumes for the synthetic Cartesian bundle; S1 geometry
+// (analyze_geometry per_cell) for a CGNS unit-cube box.
+CellGeometry build_cell_geometry(const s1::MeshModel& mesh,
+                                 const s2::MeshView& view,
+                                 s2::Diagnostics& diag);
+
+// CFL step size, shared by both dissipative schemes (same physical spectral
+// radius estimate). Throws on non-positive/non-finite volumes or dt.
+double stable_dt(const s2::MeshView& view,
+                 const std::vector<s2::Conservative>& states,
+                 const s2::IdealGas& gas, const CellGeometry& geom,
+                 const BcPlan& bc, FluxScheme scheme, double cfl,
+                 s2::Diagnostics& diag);
+
+// Explicit SSP-RK2 (Heun). dU_i/dt = -R_i/V_i. No clipping; any inadmissible
+// state or residual failure is reported as an abort (state not substituted).
+StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
+                          const s2::MeshView& view, const s2::IdealGas& gas,
+                          const CellGeometry& geom, const BcPlan& bc,
+                          FluxScheme scheme, const FluxParams& params,
+                          const StepControl& control, s2::Diagnostics& diag);
+
+// Scalar linear ODE dU/dt = lambda U integrated with the same SSP-RK2 formula;
+// used only for temporal-order verification (independent of Euler flux).
+double ssprk2_scalar(double u0, double lambda, double t_final, long long steps);
+
+// ---------------------------------------------------------------------------
+// Synthetic Cartesian mesh bundle (hex cells, exact analytic volumes).
+// ---------------------------------------------------------------------------
+struct CartesianSpec {
+  int nx = 1, ny = 1, nz = 1;
+  double lx = 1.0, ly = 1.0, lz = 1.0;
+  bool periodic_x = true, periodic_y = true, periodic_z = true;
+};
+
+struct MeshBundle {
+  s1::MeshModel mesh;
+  s2::MeshView view;
+  CellGeometry geom;
+  BcPlan bc;
+};
+
+MeshBundle make_cartesian_bundle(const CartesianSpec& spec);
+
+// Reads the S1 unit-cube CGNS fixture and classifies all six box-plane faces
+// as slip walls. Rejects meshes that are not a single hex cell of volume 1.
+MeshBundle make_unit_cube_bundle(const std::string& path);
+
+// ---------------------------------------------------------------------------
+// Analytic verification harness (V1..V7, comparison, cost, selection inputs).
+// ---------------------------------------------------------------------------
+struct VerifyOptions {
+  std::string unit_cube;  // optional S1 CGNS fixture for V7
+  int max_grid = 0;       // 0 = full approved grid series
+  bool quick = false;
+};
+
+std::string run_verification_json(const VerifyOptions& opt);
+std::string run_identity_json();
+
+}  // namespace s3
