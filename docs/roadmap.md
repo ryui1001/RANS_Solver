@@ -282,7 +282,7 @@ MUSCL 再構成、勾配評価、limiter を導入し、滑らかな解で設計
 #### ③ 実装範囲と対象外
 1. 勾配評価法を選定し、再構成の入力・出力・制限の契約を文書化する。
 2. MUSCL 再構成を実装し、設計次数 2 の対象範囲を明記する。
-3. limiter を選定する。候補文献の欠落を認識し、limiter の原典・定義・パラメータを確認するまで TBD とする。
+3. limiter を選定する。原典は knowledge **027**（Venkatakrishnan 1995）とし、定義・パラメータを確認する。limiter の選定自体は criteria 承認時に確定する。
 4. 滑らかな製造解（MMS）で誤差ノルムと観測次数を測る。格子系列、ノルム、期待次数、許容値は criteria 承認時に確定する。
 5. limiter の有界性・極値挙動を、スカラー場の最大原則など承認された方法で確認する。
 6. 単体・解析・次数検証のテストを作る。
@@ -290,9 +290,9 @@ MUSCL 再構成、勾配評価、limiter を導入し、滑らかな解で設計
 **明示的な対象外**: 粘性（S5）、SA（S6）、静翼・周期（S7）、回転（S8）、多領域（S9）、GPPS（S10）。衝撃波を含むベンチマークを次数判定に使わない。
 
 #### ④ 文献・ベンチマークと準備状況
-- 文献: `numerical_verification.toml` の basis が MUSCL 2 次設計の knowledge ID **017** を参照。limiter 原典候補の Venkatakrishnan 1993 は未取得・ID 未確認（STATUS）。AIAA-93-0858 は limiter 文献ではない（STATUS）。
+- 文献: `numerical_verification.toml` の basis が MUSCL 2 次設計の knowledge ID **017** を参照。limiter 原典は **027**（Venkatakrishnan 1995, JCP 118(1):120-130。AIAA-93-880 の査読版）、TVD 理論は **028**（Sweby 1984）、精度保持 limiter は **029**（Michalak & Ollivier-Gooch 2009）、勾配法は **030**（Aftosmis et al. 1994。Barth & Jespersen 1989 の代替）。AIAA-93-0858 は番号の誤記で limiter 文献ではない。
 - ベンチマーク: 外部ベンチマーク不要。`numerical_verification.toml`（draft、閾値空）。
-- **資料準備**: 017 の参照はあるが、limiter 原典は不足。**機能検証**: 未実施。
+- **資料準備**: 017 と 027〜030 で原典は揃った。**機能検証**: 未実施。
 
 #### ⑤ テスト／数値検証
 - 単体: 勾配・再構成・limiter の次元、符号、境界、有限性。
@@ -310,7 +310,7 @@ S4 が pass して初めて S5 へ進む。limiter 選択・格子系列・閾�
 
 #### ⑧ 不足・不確実性と停止条件
 - 未確定: limiter の種類とパラメータ、勾配法、MMS ケース、格子系列、誤差ノルム、`tol_p`。
-- limiter 原典が入手できず、定義・パラメータを確認できない場合は停止し、人間へ相談する。原典なしで limiter を固定しない。
+- limiter 原典が入手できず、定義・パラメータを確認できない場合は停止し、人間へ相談する。原典なしで limiter を固定しない。（現在は 027 で充足）
 - MMS で設計次数 2 が観測できない場合、または limiter が次数を落とす場合は、勝手に緩和せず、criteria の扱いを人間が決めるまで pass にしない。
 
 ---
@@ -630,7 +630,7 @@ S10 は最終段階であり、pass すればプロジェクトの最終検証�
 - S7: LS89 の測定不確かさ表の入手、LS89 の回転/静止の扱い、SPLEEN の全体展開とメッシュ生成、両 criteria の承認。
 - S9: SU2 golden run の実行環境・版・コマンド・収束ログ、配布 solution の参照適格性、BLADE3 の物理帰属、`su2_aachen.toml` の承認。
 - S10: 許可環境、データ受領、利用条件、測定不確かさ、混合平面近似の妥当範囲、`gpps_dturbine.toml` の承認。内容・測定値は推測しない。
-- 文献: Menter 1994（SA 原典とされる）と Venkatakrishnan 1993（limiter 候補）が未取得・ID 未確認。knowledge 索引・PDF 本体が本コピーに無いため、他の ID 対応も未確認。
+- 文献: Menter 1994（SA 原典とされる）が未取得。Venkatakrishnan の limiter 原典は 027（JCP 1995、AIAA-93-880 の査読版）として取得済み。knowledge 索引・PDF 本体が本コピーに無いため、他の ID 対応も未確認。
 
 ### (c) 非阻塞の不足（該当段階の PASS 前までに解消すればよいもの）
 

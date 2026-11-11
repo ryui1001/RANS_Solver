@@ -22,13 +22,26 @@ mesh_ioは事故前のreadログから承認済みR1〜R10版を復元。本文�
 
 datasets/knowledge/papers/ に公開PDF16件を再取得。PDF読取・表紙書誌・SHA-256およびコピー一致を確認。
 旧001〜024のうち15件と、新規025(tapered bump実験報告)1件。未取得の原著7件・limiter原典候補1件・書籍1件はknowledge/MISSING.mdにリンク。
-旧索引の著者・タイトル誤記を訂正。AGARD-AR-288/Eckoldは書誌未確認、AIAA-93-0858はlimiter文献ではない。
+旧索引の著者・タイトル誤記を訂正。AGARD-AR-288/Eckoldは書誌未確認。AIAA-93-0858は番号の誤記で、limiter文献はAIAA-93-880（= JCP 1995版、knowledge 027）。
 全数式・全ページの精読や数値検証は未実施。PDFはGit登録せず、GPPS等のベンチマーク原本は変更していない。
 
 ### 手動取得PDFの反映
 
-追加7件を照合し、knowledgeの登録は計23件。PDFの改名・上書きなし。残件は主にAIAAのMenter 1994とVenkatakrishnan 1993。
+追加7件を照合し、knowledgeの登録は計23件。PDFの改名・上書きなし。残件は主にAIAAのMenter 1994。
 Gallusは1994年会議版を所蔵。Blazekは2001年版で、2015年第3版とは区別。索引・チェックサム・未取得一覧を更新。
+Venkatakrishnanのlimiter原典は、同一内容の査読版（JCP 1995）を2026-11-11に027として取得した。
+
+### S4原典の追加（2026-11-11）
+
+S4（MUSCL・勾配・limiter）の原典4件をユーザー提供PDFから登録し、命名規則 `NNN_AuthorYear_short.pdf` に合わせて改名した。
+改名はファイル名のみでPDF本体は変更していない。ハッシュは knowledge/CHECKSUMS.sha256、書誌・用途は knowledge/README.md。
+
+- 027 Venkatakrishnan 1995, JCP 118(1):120-130（limiter原典。AIAA-93-880の査読版）
+- 028 Sweby 1984, SIAM J. Numer. Anal. 21(5):995-1011（TVD flux limiter）
+- 029 Michalak & Ollivier-Gooch 2009, JCP 228:8693-8711（精度保持limiter）
+- 030 Aftosmis, Gaitonde, Tavares 1994, WL-TR-94-3023（線形再構成の比較。Barth & Jespersen 1989の代替）
+
+これでS4の文献準備は完了。残るS4開始条件は criteria 承認（勾配法・MMSケース・格子系列・ノルム・`tol_p`・limiter有界性の判定方法）。S4実装は未着手。
 
 ## 公開ベンチマーク再取得（2026-11-07）
 
