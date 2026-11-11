@@ -43,6 +43,15 @@ S4（MUSCL・勾配・limiter）の原典4件をユーザー提供PDFから登�
 
 これでS4の文献準備は完了。残るS4開始条件は criteria 承認（勾配法・MMSケース・格子系列・ノルム・`tol_p`・limiter有界性の判定方法）。S4実装は未着手。
 
+### S4 criteria 承認（2026-11-11）
+
+人間が `docs/s4_criteria_proposal.md` を承認した（承認方式は S3 と同じ文書ハッシュ）。
+- 文書ハッシュ: `6046762344e545fbb9f1416c8af545d05f54bd2efc3071b5b3f035f778bc6ee7`
+- `numerical_verification.toml` は draft/未編集のまま（S3-P-03 と同じ運用）。
+- 採用した 12 決定: 1C（MUSCL2 を selectable 追加）、2B（least squares）、3A（Venkatakrishnan limiter）、4B（face normal のみ）、5A（次数低下 = fail）、6A（S3 MMS 流用）、7A（等間隔 nested のみ）、8A（L2）、9A（tol_p [1.9,2.1]）、10A（scalar max principle）、11A（initial-state-only センサ維持）、12B（本番 default 保留）。
+- 主要閾値: S4-A-01/02 `p_obs >= 1.9`、S4-A-03 `p_obs >= 1.8`、S4-A-04 `e_N/e_2N >= 1.05`、S4-A-05 `9.5 <= ratio <= 10.5`、S4-E-01 `D_s <= 5e-2`、S4-C-01 有界性 `1 ± 1e-12`。
+- S4 実装は**未着手**。実装・テスト・検証・コミットは別エージェントが担当する。本セッションでは criteria 承認の記録のみを行った。
+
 ## 公開ベンチマーク再取得（2026-11-07）
 
 LS89: 固定コミット48ae7e7fb13fd143a65d2557fa0d7ba47fdf2308の原本ZIPと展開コピーを保存。P3D/NMF、mur43〜49の条件/圧力分布を確認。
