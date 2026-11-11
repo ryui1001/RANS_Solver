@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "s3_assembly.hpp"
+
 namespace s3 {
 namespace {
 
@@ -74,11 +76,14 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
     return rep;
   }
 
+  // Geometry, boundary tables and reconstruction stencils are invariant over
+  // the whole step sequence; build them once and reuse across stages.
+  detail::ResidualAssembler assembler(view, bc, gas);
+
   while (true) {
     double dt = control.fixed_dt > 0.0
                     ? control.fixed_dt
-                    : stable_dt(view, states, gas, geom, bc, scheme,
-                                control.cfl, diag);
+                    : assembler.stable_dt(states, geom, control.cfl, diag);
     bool clipped = false;
     if (t + dt >= control.t_final) {
       dt = control.t_final - t;
@@ -97,7 +102,8 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
 
     std::vector<s2::Flux> r0;
     try {
-      r0 = assemble_residual(view, states, gas, scheme, params, bc, diag);
+      r0 = assembler.assemble(states, scheme, params, diag,
+                              /*states_valid=*/true);
     } catch (const std::exception& e) {
       rep.aborted = true;
       rep.abort_step = rep.steps;
@@ -126,7 +132,8 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
 
     std::vector<s2::Flux> r1;
     try {
-      r1 = assemble_residual(view, u1, gas, scheme, params, bc, diag);
+      r1 = assembler.assemble(u1, scheme, params, diag,
+                              /*states_valid=*/true);
     } catch (const std::exception& e) {
       rep.aborted = true;
       rep.abort_step = rep.steps;

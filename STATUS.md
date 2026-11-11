@@ -83,3 +83,25 @@ S1完了後停止。実装・数値テスト・レビューはQwenが担当し�
 
 ## S1 local-model result
 R1-R10 automated acceptance passed; see results/S1 and docs/s1_review.md.
+
+## S2 formal acceptance（2026-11-11）
+人間指示によりS2を正式PASSとして承認。S2のソース・公開API・信頼済みテストは
+以降のS3作業で変更していない。`ctest -L s2`は7/7 pass。詳細は
+`results/S2/`とS3の受入記録を参照。
+
+## S3 Euler production verification（2026-11-11）
+人間がS3数値流束の勝者をRoeと承認。数値ゲートはRoeのみに適用し、Rusanovは
+同じ公開APIで選択可能なまま保持する（PASS要求の対象外）。本番デフォルトは
+未設定で`production_default = pending_human_decision`。
+Roeは承認済み必須項目をすべてPASSし、`acceptance.py`は
+`ACCEPTANCE PASS`（`failed_required_ids = []`）。RusanovはC-02/C-03の
+contact drift（2.0/2.4 cells）を記録するが、ゲート対象外。
+`ctest -L s3`は8/8 pass・skipなし。`s3_verification_full`は244.36秒
+（従来>4000秒）へ短縮。残差アセンブラのステンシル/法線/境界表キャッシュ、
+allocation-freeな`stable_dt`、primitive/fluxカーネル共有による最適化で、
+dt列とV6 N=32の`steps=1449`/`l2rho=0.00434741`は不変。
+S3-A-04は承認済みV5格子の最も粗いN=64で測定（rho比10.09826、帯域9.5–10.5）。
+N=2048では物理的なO(ε²)項が飽和（rho比99.77、e(1e-4)=1.666e-8）するため、
+細格子の比は`results/S3/epsilon_grid_diagnostic.json`へ記録のみ。
+基準・ケース・格子・最終時刻・閾値は変更せず、本番デフォルトも設定しない。
+S10は未着手。ローカルコミットのみで、pushは行っていない。

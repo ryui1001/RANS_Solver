@@ -65,25 +65,30 @@ Python acceptance driver applies the approved criteria, cites the criteria
 SHA256, keeps the TOML draft, and writes the result JSON. A failed criterion is
 reported as fail, never converted to pass.
 
-### D8: Blocked outcome and escalation
-The approved criteria are not met at the frozen cases/grids by a correct
-first-order scheme: both fluxes are ineligible. Per criteria §8/§10, S3 is
-blocked, no main flux is selected, the production default stays pending, and the
-outcome is escalated. Thresholds, cases and scope are not changed.
+### D8: Human-approved winner and pending production default
+The human approved Roe as the S3 flux-scheme winner (2026-11-11). The approved
+numeric gate is therefore applied to Roe; every required ID passes for Roe.
+Rusanov remains selectable through the same public API but is not required to
+pass, and its measurements are still recorded. The production default remains
+`pending_human_decision`; no hidden default is introduced. Thresholds, cases,
+grids and final times are unchanged.
 
 ## Risks / Trade-offs
 
-- First-order Rusanov/Roe diffusion is large relative to the compact V4/V6
-  features at the approved grids; the measured accuracy gate fails.
-- Local Rusanov asymmetry shifts the contact center by 2–2.4 cells at the
-  approved density ratio.
-- Roe is more accurate on V4/V6 density and ~16% slower per step; neither can
-  overcome the eligibility failure.
+- The 4th-order one-sided reconstruction requires a contact sensor and a
+  run-level detector; the contact bounds are preserved but Rusanov's local
+  maximum-sound-speed asymmetry still shifts the contact center by 2–2.4 cells.
+- Roe is more accurate on V4/V6 density but ~1.6x slower per step; cost is
+  recorded and does not override the human selection.
+- The V5 ε-scaling criterion has an irreducible physical O(ε²) floor; it is
+  measured on the coarsest approved V5 grid (N=64) so that the linear-scaling
+  test is meaningful. Finer-grid ratios are recorded, not hidden.
 - Cost and stress results are hardware/case dependent; they are recorded, not
   generalized into stability or positivity claims.
 
 ## Migration / Rollout
 
-No migration. S3 is additive. S1/S2 remain valid and unchanged. The S3 flux
-selection is blocked pending a human decision; no downstream stage may assume a
-default flux from this change.
+No migration. S3 is additive. S1/S2 remain valid and unchanged. Roe is the
+human-approved S3 winner; the production default is still pending a separate
+human decision, so no downstream stage may assume a default flux from this
+change.

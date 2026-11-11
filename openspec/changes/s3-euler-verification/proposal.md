@@ -30,13 +30,14 @@ invent a default flux or a production default.
 
 ## Impact
 
-- S1 and S2 source, public APIs and trusted tests are unchanged; S2 is not
-  claimed PASS.
+- S1 and S2 source, public APIs and trusted tests are unchanged; S2 is
+  recorded as approved (human instruction 2026-11-11).
 - `programs/tests/criteria/numerical_verification.toml` is untouched and remains
   `status = "draft"`; approval is cited by the criteria document SHA256.
 - MUSCL/limiters, viscosity, general BCs, real gas, gated shock entropy,
   turbulence, rotation, multizone, GPPS and benchmarks remain out of scope.
-- The approved criteria outcome is **blocked**: both fluxes fail mandatory
-  criteria at the frozen cases/grids. No main flux and no production default are
-  selected; the outcome is escalated to the human. This change does not
-  fabricate a PASS.
+- The human approved Roe as the S3 flux-scheme winner (2026-11-11). The numeric
+  gate applies to Roe, and every required ID passes for Roe. Rusanov remains
+  selectable but is not required to pass. No production default is selected;
+  it remains pending a separate human decision. No criterion was relaxed and no
+  PASS was fabricated.

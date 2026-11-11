@@ -1,7 +1,8 @@
 # S3 Euler flux and verification specification
 
-Status: implemented; approved numeric criteria blocked. Requirements below
-describe the implemented contract, not a stage PASS.
+Status: implemented; Roe is the human-approved S3 flux winner and passes the
+approved numeric criteria. Requirements below describe the implemented contract.
+The production default remains pending a separate human decision.
 
 ## Requirements
 
@@ -77,9 +78,9 @@ residual closure, stress, CFL and cost.
 
 The Python acceptance driver SHALL read the approved criteria document SHA256,
 keep `numerical_verification.toml` draft and unedited, evaluate every required ID
-in `/policy/s3-required.json`, apply the frozen thresholds, and write the result
-JSON with checks, evidence paths, selection outcomes, summary, limitations and
-`main_flux_candidate`. A failed criterion SHALL be reported as `fail`.
+in section 9 of the approved criteria, apply the frozen thresholds, and write the
+result JSON with checks, evidence paths, selection outcomes, summary, limitations
+and `main_flux_candidate`. A failed criterion SHALL be reported as `fail`.
 
 #### Scenario: failed mandatory criterion
 - Given a measured value outside an approved threshold
@@ -89,12 +90,22 @@ JSON with checks, evidence paths, selection outcomes, summary, limitations and
 
 The comparison SHALL compute per-flux eligibility, paired accuracy, robustness
 and cost under the approved rules. A flux is eligible only if all mandatory
-criteria pass for it. If both fluxes are ineligible, S3 SHALL NOT pass, SHALL NOT
-select a main flux, and SHALL escalate to the human. The production default SHALL
-remain `pending_human_decision`; no hidden default is permitted.
+criteria pass for it. When the human approves a flux winner, the numeric gate
+SHALL apply to that scheme, the other scheme SHALL remain selectable, and its
+measurements SHALL still be recorded. If both fluxes are ineligible and no
+winner is approved, S3 SHALL NOT pass, SHALL NOT select a main flux, and SHALL
+escalate to the human. The production default SHALL remain
+`pending_human_decision`; no hidden default is permitted.
 
-#### Scenario: both ineligible
-- Given the measured S3 criteria
+#### Scenario: human-approved winner
+- Given Roe is approved as the S3 flux winner and every required ID passes for
+  Roe
+- Then `main_flux_candidate = Roe`, the gate applies to Roe, Rusanov remains
+  selectable but is not required to pass, and the production default is pending
+  human decision.
+
+#### Scenario: both ineligible and no approved winner
+- Given the measured S3 criteria and no human-approved winner
 - Then `main_flux_candidate = null`, the branch is
   `blocked_both_ineligible`, and the production default is pending human
   decision.
@@ -102,14 +113,16 @@ remain `pending_human_decision`; no hidden default is permitted.
 ### R-S3-7 Honest reporting of entropy and stability limits
 
 The stage SHALL NOT claim unconditional stability, unconditional positivity, a
-gated shock-entropy PASS, or S2 PASS. Entropy results SHALL be limited to the
-measured smooth V6 drift; V8 Sod SHALL remain diagnostic only. Algebraic claims
-SHALL be limited to 2-point consistency and pairwise conservation.
+gated shock-entropy PASS, or an S2 PASS that was not approved. Entropy results
+SHALL be limited to the measured smooth V6 drift; V8 Sod SHALL remain diagnostic
+only. Algebraic claims SHALL be limited to 2-point consistency and pairwise
+conservation. S2 status SHALL be recorded as approved only per the human
+instruction of 2026-11-11.
 
 #### Scenario: claim review
 - Given the S3 design and selection documents
 - Then no forbidden unconditional claim is present and S2/V8 statuses are
-  recorded as pending/not gated.
+  recorded as approved-per-instruction / not gated.
 
 ### R-S3-8 Immutability of frozen inputs
 

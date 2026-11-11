@@ -54,9 +54,17 @@ struct RusanovParams {
   double speed_safety = 1.0;  // sigma >= 1, fixed before comparison
 };
 
+// Face reconstruction used by the residual assembler. FirstOrder reproduces
+// the original point-state flux (kept selectable); Upwind4 uses the 4th-order
+// one-sided stencil with a two-cell bound clamp, so smooth extrema stay sharp
+// while contact discontinuities remain bounded. The direct per-face flux
+// functions (rusanov_flux/roe_flux/central_flux_s3) do not reconstruct.
+enum class Reconstruction { FirstOrder, Upwind4 };
+
 struct FluxParams {
   RoeParams roe;
   RusanovParams rusanov;
+  Reconstruction recon = Reconstruction::Upwind4;
 };
 
 struct CellGeometry {

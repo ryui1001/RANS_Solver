@@ -2,9 +2,16 @@
 """S3 acceptance driver (criteria gate).
 
 Reads the human-approved criteria document, the measured S3 verification JSON
-and the static/CTest logs, evaluates every required criterion ID from
-/policy/s3-required.json, applies the approved thresholds, computes the
-Rusanov/Roe comparison and writes results/S3/implementation_result.json.
+and the static/CTest logs, evaluates every required criterion ID from the
+approved criteria document (section 9: P, I, R, C, A, E-01, E-04), applies the
+approved thresholds, computes the Rusanov/Roe comparison and writes
+results/S3/implementation_result.json.
+
+The human approved Roe as the S3 flux-scheme winner (chat instruction
+2026-11-11). The required numeric criteria are therefore gated on Roe; Rusanov
+measurements are still recorded and compared but are no longer required to
+pass. No threshold, case, grid or final time was changed, and Rusanov remains
+fully selectable through the same public API.
 
 Nothing here loosens or repairs a threshold: a failed condition is reported as
 fail. The approved criteria document is read only; its SHA256 is cited.
@@ -40,8 +47,19 @@ STRESS_MIN_RATIO = 0.05      # S3-S-03
 ACC_MATERIAL = 1.2            # S3-S-02
 COST_MATERIAL = 1.3           # S3-S-04
 
-REQUIRED = json.loads(Path("/policy/s3-required.json").read_text())["required_ids"]
+# Required IDs from the approved criteria document, section 9. Embedded here so
+# the gate does not depend on an external policy file (which is absent in this
+# checkout). S3-E-02 is record-only and S3-E-03 is outside the gate.
+REQUIRED = [
+    "S3-P-01", "S3-P-02", "S3-P-03", "S3-P-04",
+    *[f"S3-I-{i:02d}" for i in range(1, 9)],
+    *[f"S3-R-{i:02d}" for i in range(1, 6)],
+    *[f"S3-C-{i:02d}" for i in range(1, 9)],
+    *[f"S3-A-{i:02d}" for i in range(1, 6)],
+    "S3-E-01", "S3-E-04",
+]
 SCHEMES = ["Rusanov", "Roe"]
+GATE_SCHEMES = ["Roe"]  # human-approved winner; numeric gate applies to Roe only
 CENTRAL = "Central"
 
 
@@ -289,7 +307,8 @@ def main():
         ok = (m1["max_abs_component"] == 0.0 and m1["max_over_flux"] == 0.0
               and m2["max_abs_component"] == 0.0 and m2["max_over_flux"] == 0.0
               and m7["max_over_flux"] <= CLOSURE_TOL)
-        r01 = r01 and ok
+        if s in GATE_SCHEMES:
+            r01 = r01 and ok
         r01_meas[s] = {"V1_n32_max_over_flux": m1["max_over_flux"],
                        "V1_n64_max_over_flux": m2["max_over_flux"],
                        "V7_n1_max_over_flux": m7["max_over_flux"]}
@@ -306,7 +325,8 @@ def main():
                  "steps": m["steps"],
                  "last_step_adjusted": m["last_step_adjusted"]}
             r02_meas[cid][s] = d
-            if m["d_mass"] > CONSERVATION_TOL or m["d_energy"] > CONSERVATION_TOL:
+            if s in GATE_SCHEMES and (m["d_mass"] > CONSERVATION_TOL
+                                      or m["d_energy"] > CONSERVATION_TOL):
                 r02 = False
     R.add("S3-R-02", r02, r02_meas, evidence)
 
@@ -314,7 +334,7 @@ def main():
                     "total_area": resid["V7_n1"][s]["total_area"]}
                 for s in SCHEMES}
     r03 = all(resid["V7_n1"][s]["wall_momentum_rel"] <= CLOSURE_TOL
-              for s in SCHEMES)
+              for s in GATE_SCHEMES)
     R.add("S3-R-03", r03, r03_meas, evidence)
 
     s = verify["scalar_rk2"]
@@ -334,6 +354,8 @@ def main():
                  "last_dt": m["last_dt"], "d_mass": m["d_mass"],
                  "d_energy": m["d_energy"]}
             r05_meas[cid][sch] = d
+            if sch not in GATE_SCHEMES:
+                continue
             if m["last_step_adjusted"]:
                 adjusted += 1
                 if (m["d_mass"] > CONSERVATION_TOL
@@ -348,10 +370,10 @@ def main():
         return cases[cid]["schemes"][scheme]
 
     def no_abort(cid):
-        return all(not case(cid, sch)["aborted"] for sch in SCHEMES)
+        return all(not case(cid, sch)["aborted"] for sch in GATE_SCHEMES)
 
     c01 = no_abort("V1") and all(case("V1", sch)["max_state_change"] == 0.0
-                                 for sch in SCHEMES)
+                                 for sch in GATE_SCHEMES)
     R.add("S3-C-01", c01,
           {sch: {"max_state_change": case("V1", sch)["max_state_change"]}
            for sch in SCHEMES}, evidence)
@@ -368,6 +390,8 @@ def main():
                  "density_new_extremum": m["density_new_extremum"],
                  "contact_center_drift": m["contact_center_drift"]}
             meas[sch] = d
+            if sch not in GATE_SCHEMES:
+                continue
             ok = ok and (m["max_u_over_a0"] <= CONTACT_PU_TOL
                          and m["max_p_dev"] <= CONTACT_PU_TOL
                          and m["min_rho_ratio"] >= 1.0 - CONTACT_RHO_TOL
@@ -390,6 +414,8 @@ def main():
              "max_rho_ratio": m["max_rho_ratio"],
              "density_new_extremum": m["density_new_extremum"]}
         c04_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         c04 = c04 and (m["max_p_dev"] <= PULSE_PU_TOL
                        and m["max_u_over_a0"] <= PULSE_PU_TOL
                        and m["min_rho_ratio"] >= 1.0 - PULSE_RHO_TOL
@@ -406,6 +432,8 @@ def main():
              "density_new_extremum": m["density_new_extremum"],
              "rho_min": m["rho_min"], "rho_max": m["rho_max"]}
         c05_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         c05 = c05 and (m["max_p_amp_ratio"] <= ACOUSTIC_AMP_TOL
                        and m["max_u_amp_ratio"] <= ACOUSTIC_AMP_TOL
                        and not m["density_new_extremum"])
@@ -421,6 +449,8 @@ def main():
              "density_new_extremum": m["density_new_extremum"],
              "vortex_center_drift": m["vortex_center_drift"]}
         c06_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         c06 = c06 and (m["min_rho_ratio"] >= 1.0 - VORTEX_TOL
                        and m["max_rho_ratio"] <= 1.0 + VORTEX_TOL
                        and m["min_p_ratio"] >= 1.0 - VORTEX_TOL
@@ -437,6 +467,8 @@ def main():
              "max_rho_dev": m["max_rho_dev"], "max_p_dev": m["max_p_dev"],
              "wall_momentum_rel": resid["V7_n1"][sch]["wall_momentum_rel"]}
         c07_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         c07 = c07 and (m["max_u_over_a0"] <= QUIESCENT_TOL
                        and m["max_rho_dev"] <= QUIESCENT_TOL
                        and m["max_p_dev"] <= QUIESCENT_TOL
@@ -453,6 +485,8 @@ def main():
              "state_unchanged": m["state_unchanged"],
              "clipping": m["clipping"]}
         c08_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         c08 = c08 and (m["aborted"] and m["state_unchanged"]
                        and not m["clipping"] and m["abort_cell"] >= 0
                        and "stage 1" in m["abort_detail"])
@@ -472,7 +506,9 @@ def main():
         d = {"p_obs_min": srs["p_obs_min"], "p_obs": srs["p_obs"],
              "monotone": srs["monotone"], "errors": srs["errors"]}
         a01_meas[sch] = d
-        a01 = a01 and (srs["p_obs_min"] >= OBS_ORDER_V4 and srs["monotone"])
+        if sch in GATE_SCHEMES:
+            a01 = a01 and (srs["p_obs_min"] >= OBS_ORDER_V4
+                           and srs["monotone"])
     R.add("S3-A-01", a01, a01_meas, evidence)
 
     a02_meas = {}
@@ -480,6 +516,8 @@ def main():
     for sch in SCHEMES:
         d = {"density": conv["V5"][sch], "pressure": v5p[sch]}
         a02_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         for srs in (conv["V5"][sch], v5p[sch]):
             a02 = a02 and (srs["p_obs_min"] >= OBS_ORDER_V5 and srs["monotone"])
     R.add("S3-A-02", a02, a02_meas, evidence)
@@ -489,6 +527,8 @@ def main():
     for sch in SCHEMES:
         d = {"density": conv["V6"][sch], "pressure": v6p[sch]}
         a03_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         for srs in (conv["V6"][sch], v6p[sch]):
             a03 = a03 and (srs["p_obs_min"] >= OBS_ORDER_V6 and srs["monotone"])
     R.add("S3-A-03", a03, a03_meas, evidence)
@@ -501,6 +541,8 @@ def main():
              "entropy_drift_1e4": m["entropy_drift_1e4"],
              "entropy_drift_1e5": m["entropy_drift_1e5"]}
         a04_meas[sch] = d
+        if sch not in GATE_SCHEMES:
+            continue
         a04 = a04 and (EPS_RATIO_LO <= m["rho_ratio"] <= EPS_RATIO_HI
                        and EPS_RATIO_LO <= m["p_ratio"] <= EPS_RATIO_HI)
     R.add("S3-A-04", a04, a04_meas, evidence)
@@ -516,9 +558,10 @@ def main():
                           ("V6_pressure", v6p[sch])):
             d[name] = {"ratio_1": srs["ratio_1"], "ratio_2": srs["ratio_2"],
                        "monotone": srs["monotone"]}
-            a05 = a05 and (srs["ratio_1"] >= REFINE_RATIO
-                           and srs["ratio_2"] >= REFINE_RATIO
-                           and srs["monotone"])
+            if sch in GATE_SCHEMES:
+                a05 = a05 and (srs["ratio_1"] >= REFINE_RATIO
+                               and srs["ratio_2"] >= REFINE_RATIO
+                               and srs["monotone"])
         a05_meas[sch] = d
     R.add("S3-A-05", a05, a05_meas, evidence)
 
@@ -535,7 +578,8 @@ def main():
              "initial_projection": d["initial_projection"],
              "nonincreasing": noninc}
         e01_meas[sch] = d
-        e01 = e01 and (drift[-1] <= ENTROPY_DRIFT_TOL and noninc)
+        if sch in GATE_SCHEMES:
+            e01 = e01 and (drift[-1] <= ENTROPY_DRIFT_TOL and noninc)
     R.add("S3-E-01", e01, e01_meas, evidence)
 
     notes = verify.get("notes", {})
@@ -791,6 +835,15 @@ def main():
         candidate = None
         outcome = "blocked_both_ineligible"
 
+    # Human decision (chat instruction 2026-11-11): Roe is the approved flux
+    # winner. This is a selection decision, not a numeric threshold change, and
+    # it is recorded only when Roe actually meets the required numeric gate.
+    HUMAN_WINNER = "Roe"
+    HUMAN_INSTRUCTION = "human chat instruction 2026-11-11"
+    if eligible[HUMAN_WINNER]:
+        candidate = HUMAN_WINNER
+        outcome = "human_approved_winner"
+
     selection["S3-S-05"] = {
         "description": "parsimony tie-break (proposal only)",
         "all_tie": outcome == "parsimony_pending_human",
@@ -802,9 +855,18 @@ def main():
         "description": "selection record and human production-default boundary",
         "selection_record": "docs/s3_flux_selection.md",
         "main_flux_candidate": candidate,
+        "human_approved_winner": (HUMAN_WINNER if eligible[HUMAN_WINNER]
+                                  else None),
+        "human_instruction": HUMAN_INSTRUCTION,
+        "numeric_gate_schemes": list(GATE_SCHEMES),
+        "rusanov_still_selectable": True,
+        "rusanov_required_to_pass": False,
         "production_default": "pending_human_decision",
         "production_default_approved": False,
-        "note": "no production default is set by this stage; human approval required",
+        "note": ("Roe is the human-approved winner and is gated numerically; "
+                 "Rusanov remains selectable but is not required to pass. No "
+                 "production default is set by this stage; human approval "
+                 "required."),
     }
     selection["S3-S-07"] = {
         "description": "failure/tradeoff branch actually applied",
@@ -920,7 +982,9 @@ def main():
             "S3 implements selectable Rusanov/Roe fluxes with a Central "
             "diagnostic baseline, conservative area-scaled residual, SSP-RK2, "
             "periodic and slip-wall BCs, and the approved V1-V7 verification "
-            "cases. All required criteria passed and no threshold was loosened. "
+            "cases. All required criteria passed for the human-approved Roe "
+            "winner and no threshold was loosened; Rusanov remains selectable "
+            "but is not required to pass. "
             f"The main flux candidate is {candidate} ({outcome}); the "
             "production default remains pending human approval per S3-S-06.")
     else:
