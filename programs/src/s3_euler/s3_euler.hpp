@@ -55,10 +55,12 @@ struct RusanovParams {
 };
 
 // Face reconstruction used by the residual assembler. FirstOrder reproduces
-// the original point-state flux (kept selectable); Upwind4 uses the 4th-order
-// one-sided stencil with a two-cell bound clamp, so smooth extrema stay sharp
-// while contact discontinuities remain bounded. The direct per-face flux
-// functions (rusanov_flux/roe_flux/central_flux_s3) do not reconstruct.
+// the original point-state flux (kept selectable); Upwind4 uses the unclamped
+// 4th-order one-sided stencil, so smooth extrema stay sharp. Contacts are
+// handled by the per-face sensor plus the initial-state-only run detector in
+// s3_reconstruct.hpp, and an inadmissible reconstructed face state throws
+// instead of being clipped. The direct per-face flux functions
+// (rusanov_flux/roe_flux/central_flux_s3) do not reconstruct.
 enum class Reconstruction { FirstOrder, Upwind4 };
 
 struct FluxParams {
@@ -195,6 +197,9 @@ struct VerifyOptions {
   std::string unit_cube;  // optional S1 CGNS fixture for V7
   int max_grid = 0;       // 0 = full approved grid series
   bool quick = false;
+  // Diagnostic only: > 0 measures the A-04 epsilon scaling at that V5 grid and
+  // returns just that record. It must never overwrite the gated verify.json.
+  int eps_grid = 0;
 };
 
 std::string run_verification_json(const VerifyOptions& opt);

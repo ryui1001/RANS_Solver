@@ -6,10 +6,19 @@ Roe; Rusanov remains selectable but is not required to pass. No production
 default is set. Check boxes describe executed work; the gate result is recorded
 in `results/S3/acceptance.json`.
 
+The fixed 4th-order reconstruction and contact sensor were introduced by the
+implementation agent without prior approval and retroactively approved by the
+human on 2026-11-11 (design D9). The S3 PASS therefore covers "Roe + Upwind4
+reconstruction", not the parent commit's first-order configuration;
+`FluxParams::recon` remains `Upwind4` by default.
+
 ## 1. Read and freeze inputs
 
 - [x] Read the human-approved S3 criteria and implementation plan.
-- [x] Record criteria SHA256 `f50328d7…a4ddf57`; keep the TOML draft unchanged.
+- [x] Record criteria SHA256
+      `3281200466b697b67418bacc9be70b6df29792ba716ba52ed6722df84de633f9`;
+      keep the TOML draft unchanged
+      (`1868e07019fa7e25d5e1a7be25646f4202b44f062a4fbb2f8550c00ee06b42b7`).
 - [x] Confirm the A-05 coarse/fine ratio correction is present in both documents.
 
 ## 2. Flux and residual implementation
@@ -20,6 +29,11 @@ in `results/S3/acceptance.json`.
 - [x] Physical/central wrappers and `s2::physical_flux` consistency.
 - [x] Conservative area-scaled residual; periodic pairing; slip-wall flux.
 - [x] Located aborts, no clipping/floor/repair.
+- [x] Fixed 4th-order one-sided reconstruction (`Upwind4`, default) with a
+      per-face contact sensor and an initial-state-only run detector, plus
+      face-state rejection (`rho>0`, `p>0`, finite) that aborts instead of
+      clipping. Introduced without prior approval; **retroactively approved by
+      the human on 2026-11-11** (design D9). Covered by `s3_reconstruct_tests`.
 
 ## 3. Time integration and BCs
 
@@ -43,14 +57,18 @@ in `results/S3/acceptance.json`.
 - [x] `programs/tests/unit/s3_flux_tests.cpp`.
 - [x] `programs/tests/unit/s3_time_tests.cpp`.
 - [x] `programs/tests/unit/s3_residual_tests.cpp`.
+- [x] `programs/tests/unit/s3_reconstruct_tests.cpp` (review addition).
+- [x] `programs/tests/unit/s3_stable_dt_tests.cpp` (review addition).
 - [x] `programs/tests/unit/s3_verify_tests.cpp`.
 - [x] `programs/tests/s3/acceptance.py`.
 - [x] Additive `programs/CMakeLists.txt` targets and `-L s3` registrations.
-- [x] Fresh Release configure/build/CTest: S1 14/14, S2 7/7, S3 8/8 pass.
+- [x] Fresh Release configure/build/CTest: S1 14/14, S2 7/7, S3 10/10 pass,
+      0 skips (`ctest -L s3` total 288.05 s).
 
 ## 6. Gate, evidence and accepted outcome
 
-- [x] Run the full approved V1–V7 verification (`verify.json`, 244.36 s).
+- [x] Run the full approved V1–V7 verification (`verify.json`, 268.16 s;
+      `ctest -L s3` total 288.05 s with the two review tests).
 - [x] Run `acceptance.py` on the frozen criteria; every required ID evaluated.
 - [x] Record the human-approved Roe winner and gate the numeric criteria on Roe.
 - [x] Verify all required IDs pass for Roe; record Rusanov C-02/C-03 contact
@@ -72,12 +90,16 @@ in `results/S3/acceptance.json`.
 - [x] Share non-validating primitive/flux kernels between the public entry
       points and the assembler; keep the public validating APIs.
 - [x] Confirm unchanged numerics (V6 N=32 `steps = 1449`,
-      `l2rho = 0.00434741`) and reduce `s3_verification_full` to 244.36 s
-      (`ctest -L s3` 263.73 s total, 8/8 pass).
+      `l2rho = 0.00434741`) and reduce `s3_verification_full` to 268.16 s
+      (`ctest -L s3` 288.05 s total, 10/10 pass). The rise from the earlier
+      244.36 s/263.73 s/8/8 baseline is the face-state validation and the
+      checked `stable_dt` conversion; measured gate values are unchanged.
 
 ## 7. Not in this change
 
-- [ ] MUSCL/reconstruction/limiters (S4).
+- [ ] MUSCL slope-limited reconstruction/limiters (S4). The fixed 4th-order
+      one-sided reconstruction is in S3 via the 2026-11-11 retroactive approval
+      (D9), not an S4 task.
 - [ ] Viscosity/heat conduction, turbulence, rotation, multizone, GPPS.
 - [ ] General inlet/outlet/far-field/characteristic BCs.
 - [ ] Gated shock-entropy criterion and Sod acceptance.

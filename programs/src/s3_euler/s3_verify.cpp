@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "s1_json.hpp"
+#include "s3_reconstruct.hpp"
 
 namespace s3 {
 namespace {
@@ -802,7 +803,115 @@ void emit_series(s1::Json& j, const Series& s) {
 
 }  // namespace
 
+namespace {
+
+const char* recon_name(Reconstruction r) {
+  return r == Reconstruction::Upwind4 ? "Upwind4" : "FirstOrder";
+}
+
+// Record-only fit of the amplitude exponent p in e ~ eps^p, from the two
+// measured L2 errors (1e-4, 1e-5): p = log(e1/e2) / log(eps1/eps2).
+// acceptance.py does not read this; the gate reads rho_ratio only.
+void emit_eps_fit(s1::Json& j, int grid, double rho_ratio_r,
+                  double p_ratio_r, double rho_ratio_roe,
+                  double p_ratio_roe) {
+  j.obj();
+  j.key("grid"); j.value(grid);
+  j.key("model");
+  j.value("e ~ eps^p, p = log(e1/e2)/log(eps1/eps2)");
+  j.key("note");
+  j.value("record-only diagnostic; acceptance.py does not read this");
+  j.key("Rusanov"); j.obj();
+  j.key("exponent_rho"); j.value(std::log(rho_ratio_r) / std::log(10.0));
+  j.key("exponent_p"); j.value(std::log(p_ratio_r) / std::log(10.0));
+  j.endObj();
+  j.key("Roe"); j.obj();
+  j.key("exponent_rho"); j.value(std::log(rho_ratio_roe) / std::log(10.0));
+  j.key("exponent_p"); j.value(std::log(p_ratio_roe) / std::log(10.0));
+  j.endObj();
+  j.endObj();
+}
+
+// Diagnostic-only entry: --eps-grid N measures the A-04 scaling at grid N and
+// nothing else. It must never be used to overwrite the gated verify.json.
+std::string run_epsilon_grid_json(const VerifyOptions& opt) {
+  FluxParams params;
+  validate_flux_params(params);
+  const int n = opt.eps_grid;
+  if (n <= 0)
+    throw S3Error(S3ErrCode::InvalidParameter, "--eps-grid must be positive",
+                  "verify");
+
+  auto run = [&](FluxScheme scheme, double eps) {
+    Cfg cfg;
+    cfg.id = "V5";
+    cfg.n = n;
+    cfg.eps = eps;
+    return evaluate_case(cfg, scheme, std::string());
+  };
+
+  s1::Json j;
+  j.obj();
+  j.key("tool"); j.value("s3_euler_cli");
+  j.key("mode"); j.value("epsilon_grid_diagnostic");
+  j.key("stage"); j.value("S3-IMPLEMENT");
+  j.key("scheme_default"); j.value("none");
+  j.key("eps_grid"); j.value(n);
+  j.key("eps_pair"); j.arr();
+  j.value(1e-4);
+  j.value(1e-5);
+  j.endArr();
+  j.key("cfl"); j.value(0.5);
+  j.key("flux_params"); j.obj();
+  j.key("recon"); j.value(recon_name(params.recon));
+  j.key("roe_entropy_fix_coeff"); j.value(params.roe.entropy_fix_coeff);
+  j.key("roe_fix_acoustic_only"); j.value(params.roe.fix_acoustic_only);
+  j.key("rusanov_speed_safety"); j.value(params.rusanov.speed_safety);
+  j.key("contact_sensor_density_jump");
+  j.value(detail::kContactDensityJump);
+  j.key("contact_sensor_pressure_ratio");
+  j.value(detail::kContactPressureRatio);
+  j.key("run_contact_density_jump"); j.value(detail::kRunContactDensityJump);
+  j.endObj();
+
+  double rr_r = 0.0, pr_r = 0.0, rr_roe = 0.0, pr_roe = 0.0;
+  j.key("epsilon_scaling"); j.obj();
+  const FluxScheme diss[2] = {FluxScheme::Rusanov, FluxScheme::Roe};
+  for (FluxScheme s : diss) {
+    const Metrics a = run(s, 1e-4);
+    const Metrics b = run(s, 1e-5);
+    const double rho_ratio = a.e_rho_l2 / b.e_rho_l2;
+    const double p_ratio = a.e_p_l2 / b.e_p_l2;
+    if (s == FluxScheme::Rusanov) {
+      rr_r = rho_ratio;
+      pr_r = p_ratio;
+    } else {
+      rr_roe = rho_ratio;
+      pr_roe = p_ratio;
+    }
+    j.key(scheme_name(s)); j.obj();
+    j.key("rho_ratio"); j.value(rho_ratio);
+    j.key("p_ratio"); j.value(p_ratio);
+    j.key("e_1e4_rho_l2"); j.value(a.e_rho_l2);
+    j.key("e_1e5_rho_l2"); j.value(b.e_rho_l2);
+    j.key("entropy_drift_1e4"); j.value(a.entropy_drift);
+    j.key("entropy_drift_1e5"); j.value(b.entropy_drift);
+    j.endObj();
+  }
+  j.endObj();
+  j.key("epsilon_scaling_fit");
+  emit_eps_fit(j, n, rr_r, pr_r, rr_roe, pr_roe);
+  j.key("note");
+  j.value("diagnostic only; the gate reads results/S3/verify.json from the "
+          "unmodified full run");
+  j.endObj();
+  return j.str();
+}
+
+}  // namespace
+
 std::string run_verification_json(const VerifyOptions& opt) {
+  if (opt.eps_grid > 0) return run_epsilon_grid_json(opt);
   const s2::IdealGas gas{kGamma, 287.05};
   FluxParams params;
   validate_flux_params(params);
@@ -861,9 +970,15 @@ std::string run_verification_json(const VerifyOptions& opt) {
   j.key("scheme_default"); j.value("none");
   j.key("central_flux_scope"); j.value("diagnostic_only");
   j.key("flux_params"); j.obj();
+  j.key("recon"); j.value(recon_name(params.recon));
   j.key("roe_entropy_fix_coeff"); j.value(params.roe.entropy_fix_coeff);
   j.key("roe_fix_acoustic_only"); j.value(params.roe.fix_acoustic_only);
   j.key("rusanov_speed_safety"); j.value(params.rusanov.speed_safety);
+  j.key("contact_sensor_density_jump");
+  j.value(detail::kContactDensityJump);
+  j.key("contact_sensor_pressure_ratio");
+  j.value(detail::kContactPressureRatio);
+  j.key("run_contact_density_jump"); j.value(detail::kRunContactDensityJump);
   j.key("cfl"); j.value(0.5);
   j.key("gamma"); j.value(kGamma);
   j.key("R"); j.value(287.05);
@@ -971,8 +1086,15 @@ std::string run_verification_json(const VerifyOptions& opt) {
   }
   j.endObj();
 
-  // Epsilon scaling at N=128 (e(1e-4)/e(1e-5)).
+  // Epsilon scaling at the coarsest approved V5 grid (e(1e-4)/e(1e-5)).
+  const int eps_grid = capn(64);
   j.key("epsilon_scaling"); j.obj();
+  j.key("eps_grid"); j.value(eps_grid);
+  j.key("eps_pair"); j.arr();
+  j.value(1e-4);
+  j.value(1e-5);
+  j.endArr();
+  double rr_rus = 0.0, pr_rus = 0.0, rr_roe = 0.0, pr_roe = 0.0;
   for (FluxScheme s : diss) {
     // The linearised-acoustic reference leaves an irreducible physical O(eps^2)
     // deviation (measured: ~1.7e-8 at eps=1e-4 in the fine-grid limit, N=2048).
@@ -981,11 +1103,20 @@ std::string run_verification_json(const VerifyOptions& opt) {
     // grids are 64/128/256; measure the epsilon ratio on the coarsest approved
     // grid, where the linear truncation error still dominates the O(eps^2)
     // physical term and the ratio tests linear scaling as intended.
-    Metrics a = run("V5", capn(64), s, 1e-4);
-    Metrics b = run("V5", capn(64), s, 1e-5);
+    Metrics a = run("V5", eps_grid, s, 1e-4);
+    Metrics b = run("V5", eps_grid, s, 1e-5);
+    const double rho_ratio = a.e_rho_l2 / b.e_rho_l2;
+    const double p_ratio = a.e_p_l2 / b.e_p_l2;
+    if (s == FluxScheme::Rusanov) {
+      rr_rus = rho_ratio;
+      pr_rus = p_ratio;
+    } else {
+      rr_roe = rho_ratio;
+      pr_roe = p_ratio;
+    }
     j.key(scheme_name(s)); j.obj();
-    j.key("rho_ratio"); j.value(a.e_rho_l2 / b.e_rho_l2);
-    j.key("p_ratio"); j.value(a.e_p_l2 / b.e_p_l2);
+    j.key("rho_ratio"); j.value(rho_ratio);
+    j.key("p_ratio"); j.value(p_ratio);
     j.key("e_1e4_rho_l2"); j.value(a.e_rho_l2);
     j.key("e_1e5_rho_l2"); j.value(b.e_rho_l2);
     j.key("entropy_drift_1e4"); j.value(a.entropy_drift);
@@ -993,6 +1124,8 @@ std::string run_verification_json(const VerifyOptions& opt) {
     j.endObj();
   }
   j.endObj();
+  j.key("epsilon_scaling_fit");
+  emit_eps_fit(j, eps_grid, rr_rus, pr_rus, rr_roe, pr_roe);
 
   // Scalar linear ODE temporal order (independent of Euler flux).
   j.key("scalar_rk2");

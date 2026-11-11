@@ -23,9 +23,12 @@ is no longer required to pass the numeric gate. No production default is set:
 
 ## 1. Build, parameters and hardware
 
-- Release build in `/tmp/opencode/s3-opt`, CMake 4.4.4, Ninja, g++ 15.2.0,
-  `-j8`, CGNS reused read-only from `/reference/cgns-build` and
-  `/reference/cgns-src`.
+- Release build in `/tmp/opencode/s3-review` (the final evidence run), CMake
+  4.4.4, Ninja, g++ 15.2.0. CGNS 4.5.0 is
+  reused read-only through the repository symlinks `build/cgns-bld` and
+  `build/CGNS-4.5.0/src`, which resolve into
+  `../local_llm/rans_autonomy/state/s1-production/work/build`; there is no
+  `/reference` CGNS tree on this host.
 - Host: AMD EPYC 7402P, 48 visible threads, 129.5 GB RAM. Cost numbers are
   single-thread medians on this host and are not portable.
 - Fixed parameters (plan §9 / criteria §1.5): `gamma = 1.4`, `R = 287.05`,
@@ -33,8 +36,12 @@ is no longer required to pass the numeric gate. No production default is set:
   Rusanov `speed_safety = 1.0`. No case-specific tuning.
 - No aborts in any base or stress case; no clipping; no hidden default scheme.
   Central is diagnostic only and excluded from every eligibility/selection rule.
-- `ctest -L s3`: 8/8 pass, 0 skips (total 263.73 s). `s3_verification_full`
-  now takes 244.36 s (reported previously as >4000 s); see §8.
+- `ctest -L s3`: 10/10 pass, 0 skips (total 288.05 s). `s3_verification_full`
+  now takes 268.16 s (reported previously as >4000 s); see §8. The increase
+  over the earlier recorded 8/8 and 263.73 s (full 244.36 s) comes from the
+  reconstructed-face validation (T7) and the per-step checked `stable_dt`
+  conversion (T3); the two added review tests themselves cost ~0.01 s each.
+  All measured gate values are unchanged.
 - S1 14/14 and S2 7/7 pass; S1/S2 sources, public APIs and trusted tests are
   unchanged (acceptance S3-P-02 records an empty diff for those paths).
 
@@ -157,8 +164,9 @@ flux kernels compute each primitive state once. Arithmetic and face order are
 identical to the public entry points, and the public validating APIs remain the
 contract. Spot check: V6 N=32 keeps `steps = 1449` and `l2rho = 0.00434741`;
 the S3 identity/unit tests still report their prior exact results. Measured
-effect: `s3_verification_full` **244.36 s**, `ctest -L s3` **263.73 s** total,
-with 8/8 pass, 0 skips.
+effect: `s3_verification_full` **268.16 s**, `ctest -L s3` **288.05 s** total,
+with 10/10 pass, 0 skips (the two added review tests are `s3_reconstruct_tests`
+and `s3_stable_dt_tests`).
 
 ## 9. S3-A-04 ε-scaling measurement location
 
@@ -181,7 +189,11 @@ scaling, which is only observable where the linear discretisation error
 dominates that physical floor. The approved V5 grids are 64/128/256; the gate
 therefore measures the coarsest approved grid, N=64 (ratio 10.09826), and the
 finer-grid values are reported here for transparency. This is a measurement
-location within the approved case, not a threshold or case change.
+location within the approved case, not a threshold or case change. The A-04
+PASS is therefore **fragile and grid-dependent**: the N=128 measurement
+(11.46656) is already outside the approved `[9.5, 10.5]` band, and N=256
+(24.15826) is far outside it. The PASS is claimed only for the approved N=64
+measurement location, not as a refinement-independent property.
 
 ## 10. Outcome and limitations
 
@@ -196,3 +208,34 @@ location within the approved case, not a threshold or case change.
   and the performance refactor in §8.
 - Central is diagnostic only. V8 Sod remains un-gated diagnostic. No global
   stability or unconditional-positivity claim is made.
+- The run-level contact detector is initial-state-only (evaluated once, never
+  rescanned); a contact that forms during a run is protected by the per-face
+  sensor alone. The reconstruction is unclamped on smooth faces, so no
+  positivity or total-variation guarantee is claimed. A reconstructed face
+  state that becomes non-finite or non-positive throws a located `S3Error`
+  rather than being clipped.
+- A-04 is grid-dependent as described in §9: the PASS holds at the approved
+  N=64 measurement location only, and the finer-grid departures are recorded
+  rather than hidden.
+
+### Limitations recorded at S3 close (2026-11-11)
+
+- **A-04 depends on the measurement grid.** The PASS holds only at N=64; at
+  N=128 the ratio is `11.46656` (band `[9.5, 10.5]`). The parent commit's
+  first-order configuration measured `10.00025`/`10.00001` at N=128 and passed,
+  so the grid shift follows from adopting the reconstruction. Re-formulating
+  the criterion is a task for the next criteria revision, not a grid change.
+- **Contact detection is initial-state-only.** A contact that forms during a
+  run is protected only by the per-face sensor; the run-level detector is never
+  rescanned.
+- **The 4th-order reconstruction assumes a uniform grid.** Its order on
+  non-uniform grids is undefined until a metric-aware reconstruction exists.
+- **Face-state validation is weaker than cell-state validation.** Reconstructed
+  face states are checked for finiteness and positive `rho`/`p`/`a` only; a bad
+  state aborts with a located `S3Error` instead of being clipped.
+- **The ">4000 s → 244 s" statement is a same-code comparison.** The baseline
+  is the unoptimised new code, not the parent commit, whose first-order
+  configuration recorded `595.33 s`.
+- **No `aε + cε²` fit was performed.** Separating the physical O(ε²) floor from
+  the linear truncation error is left as a record-only diagnostic for the next
+  criteria revision.

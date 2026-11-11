@@ -10,10 +10,11 @@
 // stencil depend only on the MeshView/BcPlan and are built once by
 // ResidualAssembler. Each call validates the states once, computes the
 // primitive state of every cell once, and then sweeps faces through the
-// internal kernels. The reconstructed face values use the 4th-order one-sided
-// stencil in increment form and are clamped to the two adjacent cell values, so
-// a uniform flow reconstructs exactly (residual stays algebraically zero) and
-// contact discontinuities cannot overshoot the local two-cell range.
+// internal kernels. The reconstructed face values use the unclamped 4th-order
+// one-sided stencil in increment form, so a uniform flow reconstructs exactly
+// (residual stays algebraically zero); contact discontinuities are handled by
+// the per-face sensor in s3_reconstruct.hpp plus the run-level initial-state
+// contact detector, never by clamping to the two adjacent cell values.
 #include "s3_euler.hpp"
 
 #include <cmath>
@@ -22,6 +23,7 @@
 
 #include "s3_assembly.hpp"
 #include "s3_flux_kernel.hpp"
+#include "s3_reconstruct.hpp"
 
 namespace s3 {
 namespace {
@@ -32,8 +34,12 @@ namespace {
 }
 
 void check_finite_flux(const s2::Flux& f, const std::string& where) {
-  if (!detail::finite_flux(f))
-    fail(S3ErrCode::InvalidParameter, "non-finite flux component", where);
+  const int comp = detail::first_nonfinite_flux_component(f);
+  if (comp >= 0)
+    fail(S3ErrCode::InvalidParameter,
+         "non-finite flux component=" + std::to_string(comp) + " (" +
+             detail::flux_component_name(comp) + ")",
+         where);
 }
 
 // Boundary face ordinal lookup: entry i is the ordinal of face i when it is a
@@ -74,72 +80,6 @@ s2::Flux fast_flux(FluxScheme scheme, const s2::Conservative& L,
       return detail::central_flux_primitive(L, wL, R, wR, face);
   }
   throw S3Error(S3ErrCode::InvalidParameter, "unknown flux scheme");
-}
-
-void finish_primitive(s2::Primitive& w, const s2::IdealGas& gas) {
-  w.T = w.p / (w.rho * gas.R);
-  w.a = std::sqrt(gas.gamma * w.p / w.rho);
-}
-
-// 4th-order one-sided face values in increment form: the left value uses
-// {a, a-1, a-2, b} and the right value uses {a, b, b+1, b+2}. No limiter is
-// applied on smooth faces; clamping the reconstructed value to the upwind
-// stencil range silently degrades every smooth extremum to first order (V6
-// measured order fell from ~1.9 to ~0.1). Contact safety comes from the
-// per-face contact sensor below plus the run-level contact detector, which
-// switch genuinely discontinuous runs to the monotone first-order point
-// states. The increment form is exact for a constant stencil, so uniform
-// states acquire no face-value roundoff.
-void reconstruct_face(const s2::Primitive& q0, const s2::Primitive& qm1,
-                      const s2::Primitive& qm2, const s2::Primitive& qp0,
-                      const s2::Primitive& qp1, const s2::Primitive& qp2,
-                      s2::Primitive& wL, s2::Primitive& wR,
-                      const s2::IdealGas& gas) {
-  // Contact sensor. A contact carries a density jump with no matching pressure
-  // jump; across a smooth entropy wave (V4) the density jump stays below the
-  // 2% sharpness threshold, and an isentropic vortex (V6) has dp/drho ~ gamma,
-  // so neither is misclassified. At a detected contact the two point states are
-  // used: the first-order upwind flux is monotone in density, whereas any
-  // reconstructed velocity would inject roundoff-level velocity noise that the
-  // 1e-12 density-bound criterion cannot tolerate over thousands of steps.
-  {
-    const double drho =
-        std::fabs(qp0.rho - q0.rho) / std::fmax(q0.rho, qp0.rho);
-    const double dp = std::fabs(qp0.p - q0.p) / std::fmax(q0.p, qp0.p);
-    if (drho > 0.02 && dp < 0.25 * drho) {
-      wL = q0;
-      wR = qp0;
-      return;
-    }
-  }
-
-  auto pair = [](double a0, double am1, double am2, double b0, double b1,
-                 double b2, double& lo_out, double& hi_out) {
-    const double lv = a0 + (1.0 / 16.0) * (am2 - a0) -
-                      (5.0 / 16.0) * (am1 - a0) + (5.0 / 16.0) * (b0 - a0);
-    const double rv = b0 + (5.0 / 16.0) * (a0 - b0) -
-                      (5.0 / 16.0) * (b1 - b0) + (1.0 / 16.0) * (b2 - b0);
-    lo_out = lv;
-    hi_out = rv;
-  };
-  double rl, rr;
-  pair(q0.rho, qm1.rho, qm2.rho, qp0.rho, qp1.rho, qp2.rho, rl, rr);
-  wL.rho = rl;
-  wR.rho = rr;
-  pair(q0.u, qm1.u, qm2.u, qp0.u, qp1.u, qp2.u, rl, rr);
-  wL.u = rl;
-  wR.u = rr;
-  pair(q0.v, qm1.v, qm2.v, qp0.v, qp1.v, qp2.v, rl, rr);
-  wL.v = rl;
-  wR.v = rr;
-  pair(q0.w, qm1.w, qm2.w, qp0.w, qp1.w, qp2.w, rl, rr);
-  wL.w = rl;
-  wR.w = rr;
-  pair(q0.p, qm1.p, qm2.p, qp0.p, qp1.p, qp2.p, rl, rr);
-  wL.p = rl;
-  wR.p = rr;
-  finish_primitive(wL, gas);
-  finish_primitive(wR, gas);
 }
 
 }  // namespace
@@ -239,28 +179,11 @@ void ResidualAssembler::validate_periodic() {
   }
 }
 
-// Run-level contact detector. A contact is a density jump with (nearly) equal
-// pressure; here we only need the magnitude, because a jump of more than half
-// the local density cannot be resolved by a linear higher-order stencil without
-// violating the approved 1e-12 contact density bounds. The approved contact
-// initial states jump by ~87%, while the steepest smooth approved initial state
-// (V6 at N=32) is ~17%, so the split is unambiguous. Runs without such a jump
-// keep the 4th-order reconstruction.
+// Initial-state-only contact detector (the run-level details live in
+// s3_reconstruct.hpp). Called once, before the first assembly.
 bool ResidualAssembler::scan_contact(
     const std::vector<s2::Conservative>& states) {
-  double max_jump = 0.0;
-  auto consider = [&](long long a, long long b) {
-    const double ra = states[static_cast<std::size_t>(a)].rho;
-    const double rb = states[static_cast<std::size_t>(b)].rho;
-    const double scale = std::fmax(ra, rb);
-    if (scale > 0.0)
-      max_jump = std::fmax(max_jump, std::fabs(ra - rb) / scale);
-  };
-  for (const s2::FaceGeometry& f : view_.faces)
-    if (f.neighbour >= 0) consider(f.owner, f.neighbour);
-  for (const PeriodicExchange& ex : bc_.periodic)
-    consider(ex.cell_a, ex.cell_b);
-  return max_jump > 0.5;
+  return detail::scan_contact(view_, bc_, states);
 }
 
 void ResidualAssembler::build_stencils() {
@@ -282,31 +205,6 @@ void ResidualAssembler::build_stencils() {
         {ex.face_b, ex.cell_a});
   }
 
-  auto outward_normal = [&](long long cell, long long face, double n[3]) {
-    const s2::FaceGeometry& g = view_.faces[static_cast<std::size_t>(face)];
-    const double sign = (g.owner == cell) ? 1.0 : -1.0;
-    n[0] = sign * g.s[0] / g.area;
-    n[1] = sign * g.s[1] / g.area;
-    n[2] = sign * g.s[2] / g.area;
-  };
-  auto pick = [&](long long cell, long long excl_face, long long excl_other,
-                  const double target[3], bool want_min) {
-    long long best = -1;
-    double bestdot = want_min ? 1e300 : -1e300;
-    for (const Adj& e : adj_[static_cast<std::size_t>(cell)]) {
-      if (e.face == excl_face || e.other == excl_other) continue;
-      double n[3];
-      outward_normal(cell, e.face, n);
-      const double d = n[0] * target[0] + n[1] * target[1] + n[2] * target[2];
-      if (want_min ? (d < bestdot) : (d > bestdot)) {
-        bestdot = d;
-        best = e.other;
-      }
-    }
-    if (want_min ? (bestdot < -0.5) : (bestdot > 0.5)) return best;
-    return static_cast<long long>(-1);
-  };
-
   for (std::size_t fi = 0; fi < view_.faces.size(); ++fi) {
     const s2::FaceGeometry& f = view_.faces[fi];
     long long a = f.owner;
@@ -325,10 +223,20 @@ void ResidualAssembler::build_stencils() {
     FaceStencil st;
     // Behind the owner face means along -normal, i.e. parallel to `neg`, so
     // the outward normal of the wanted neighbour maximises its dot with neg.
-    st.o1 = pick(a, flux_face, -1, neg, /*want_min=*/false);
-    if (st.o1 >= 0) st.o2 = pick(st.o1, -1, a, neg, /*want_min=*/false);
-    st.n1 = pick(b, flux_face, -1, n, /*want_min=*/false);
-    if (st.n1 >= 0) st.n2 = pick(st.n1, -1, b, n, /*want_min=*/false);
+    st.o1 = detail::pick_stencil_cell(adj_[static_cast<std::size_t>(a)], view_,
+                                      a, flux_face, -1, neg,
+                                      /*want_min=*/false);
+    if (st.o1 >= 0)
+      st.o2 = detail::pick_stencil_cell(adj_[static_cast<std::size_t>(st.o1)],
+                                        view_, st.o1, -1, a, neg,
+                                        /*want_min=*/false);
+    st.n1 = detail::pick_stencil_cell(adj_[static_cast<std::size_t>(b)], view_,
+                                      b, flux_face, -1, n,
+                                      /*want_min=*/false);
+    if (st.n1 >= 0)
+      st.n2 = detail::pick_stencil_cell(adj_[static_cast<std::size_t>(st.n1)],
+                                        view_, st.n1, -1, b, n,
+                                        /*want_min=*/false);
     stencil_[fi] = st;
   }
 }
@@ -345,8 +253,12 @@ double ResidualAssembler::stable_dt(
          "stable_dt");
   const std::size_t nc = static_cast<std::size_t>(view_.n_cells);
   if (prim_.size() != nc) prim_.resize(nc);
+  // Validate through the checked conversion, exactly as the public stable_dt
+  // does. Skipping this let a non-positive pressure turn into a NaN sound
+  // speed and then a generic "face-speed sum" error instead of the located
+  // S2Error that identifies the bad cell.
   for (std::size_t c = 0; c < nc; ++c)
-    prim_[c] = detail::to_primitive_unchecked(states[c], gas_);
+    s2::conservative_to_primitive(states[c], gas_, prim_[c], diag);
   if (speed_sum_.size() != nc) speed_sum_.resize(nc);
   std::fill(speed_sum_.begin(), speed_sum_.end(), 0.0);
 
@@ -428,9 +340,9 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
       throw s2::S2Error(diag.first_code, diag.first_detail,
                         "cell=" + std::to_string(diag.first_cell));
   }
-  if (!contact_scanned_) {
-    contact_scanned_ = true;
-    contact_mode_ = scan_contact(states);
+  if (!initial_contact_scanned_) {
+    initial_contact_scanned_ = true;
+    initial_contact_mode_ = scan_contact(states);
   }
 
   const std::size_t nc = static_cast<std::size_t>(view_.n_cells);
@@ -441,7 +353,7 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
   std::fill(residual_.begin(), residual_.end(), s2::Flux{});
 
   const bool use4 =
-      params.recon == Reconstruction::Upwind4 && !contact_mode_;
+      params.recon == Reconstruction::Upwind4 && !initial_contact_mode_;
 
   auto flux_pair = [&](long long a, long long b, const s2::FaceGeometry& face,
                        const FaceStencil& st) {

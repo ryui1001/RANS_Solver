@@ -1,8 +1,16 @@
 # S3 Euler flux and verification specification
 
 Status: implemented; Roe is the human-approved S3 flux winner and passes the
-approved numeric criteria. Requirements below describe the implemented contract.
-The production default remains pending a separate human decision.
+approved numeric criteria. The PASS is defined for **Roe with the fixed
+Upwind4 4th-order reconstruction plus contact sensor**, which the implementation
+agent introduced without prior approval and the human retroactively approved on
+2026-11-11 (design D9); it is not a PASS for the parent commit's first-order
+configuration. `FluxParams::recon` remains `Upwind4` by default, and no
+threshold, case, grid or final time was changed by that approval. The criteria
+approval basis remains the `docs/s3_criteria_proposal.md` SHA256 with
+`numerical_verification.toml` draft/unedited (S3-P-03). The production default
+remains pending a separate human decision; S10 is not started and nothing is
+pushed.
 
 ## Requirements
 

@@ -181,6 +181,14 @@ foreach(t s3_flux_tests)
   set_tests_properties(${t} PROPERTIES
     LABELS s3 PASS_REGULAR_EXPRESSION "ALL PASS")
 endforeach()
+# Review additions: reconstruction/contact-sensor and cached-step checks.
+foreach(t s3_reconstruct_tests s3_stable_dt_tests)
+  add_executable(${t} tests/unit/${t}.cpp)
+  target_link_libraries(${t} PRIVATE s3_euler)
+  add_test(NAME ${t} COMMAND ${t})
+  set_tests_properties(${t} PROPERTIES
+    LABELS s3 PASS_REGULAR_EXPRESSION "ALL PASS")
+endforeach()
 add_executable(s3_time_tests tests/unit/s3_time_tests.cpp)
 target_link_libraries(s3_time_tests PRIVATE s3_euler)
 add_test(NAME s3_time_tests COMMAND s3_time_tests)

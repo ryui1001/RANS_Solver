@@ -45,6 +45,28 @@ inline bool finite_flux(const s2::Flux& f) {
          std::isfinite(f.energy);
 }
 
+// Component 0..4 (mass, mx, my, mz, energy), or -1 when all are finite. Used
+// only to locate the failing component in an error message.
+inline int first_nonfinite_flux_component(const s2::Flux& f) {
+  if (!std::isfinite(f.mass)) return 0;
+  if (!std::isfinite(f.mx)) return 1;
+  if (!std::isfinite(f.my)) return 2;
+  if (!std::isfinite(f.mz)) return 3;
+  if (!std::isfinite(f.energy)) return 4;
+  return -1;
+}
+
+inline const char* flux_component_name(int comp) {
+  switch (comp) {
+    case 0: return "mass";
+    case 1: return "mx";
+    case 2: return "my";
+    case 3: return "mz";
+    case 4: return "energy";
+  }
+  return "unknown";
+}
+
 // Same arithmetic as s2::conservative_to_primitive without the per-call checks.
 // Callers must have validated the state and gas first.
 inline s2::Primitive to_primitive_unchecked(const s2::Conservative& u,

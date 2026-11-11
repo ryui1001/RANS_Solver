@@ -96,8 +96,9 @@ R1-R10 automated acceptance passed; see results/S1 and docs/s1_review.md.
 Roeは承認済み必須項目をすべてPASSし、`acceptance.py`は
 `ACCEPTANCE PASS`（`failed_required_ids = []`）。RusanovはC-02/C-03の
 contact drift（2.0/2.4 cells）を記録するが、ゲート対象外。
-`ctest -L s3`は8/8 pass・skipなし。`s3_verification_full`は244.36秒
-（従来>4000秒）へ短縮。残差アセンブラのステンシル/法線/境界表キャッシュ、
+`ctest -L s3`は10/10 pass・skipなし。`s3_verification_full`は268.16秒
+（最適化前の新コードは>4000秒、親コミットの1次精度構成は595.33秒）。
+残差アセンブラのステンシル/法線/境界表キャッシュ、
 allocation-freeな`stable_dt`、primitive/fluxカーネル共有による最適化で、
 dt列とV6 N=32の`steps=1449`/`l2rho=0.00434741`は不変。
 S3-A-04は承認済みV5格子の最も粗いN=64で測定（rho比10.09826、帯域9.5–10.5）。
@@ -105,3 +106,19 @@ N=2048では物理的なO(ε²)項が飽和（rho比99.77、e(1e-4)=1.666e-8）�
 細格子の比は`results/S3/epsilon_grid_diagnostic.json`へ記録のみ。
 基準・ケース・格子・最終時刻・閾値は変更せず、本番デフォルトも設定しない。
 S10は未着手。ローカルコミットのみで、pushは行っていない。
+
+### S3事後承認: 4次再構築＋接触センサ（2026-11-11）
+
+- 決定日: 2026-11-11。決定者: 人間（チャット指示）。
+- 対象: `s3_euler`の4次片側再構築（`Reconstruction::Upwind4`）と接触センサ。
+- 事実: この再構築と接触センサは**事前承認なしに実装エージェントが導入**した。
+- 人間決定（原文）: 「4次再構築の採用は、実装エージェントが勝手にしたが結果的に
+  良い方向に進んだので、事後的に承認とする。」
+- 理由: 導入後の測定でV4/V5/V6の次数・接触密度界・V6コア保持が改善し、
+  Roeの必須項目がすべてPASSしたため。
+- 影響: S3のPASSは「Roe + Upwind4再構築」に対するものであり、1次精度構成の
+  PASSではない。再構築は既定（`FluxParams::recon = Upwind4`）として維持する。
+  この承認は閾値・ケース・格子・最終時刻の変更を承認するものではない。
+  S3 criteriaは`docs/s3_criteria_proposal.md`のSHA256で承認し、
+  `numerical_verification.toml`はdraft/uneditedのまま（S3-P-03）。
+  本番デフォルトは別途人間判断（`pending_human_decision`）。S10未着手、pushなし。

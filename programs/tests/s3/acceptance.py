@@ -116,6 +116,7 @@ class Results:
         self.items.append({
             "id": cid,
             "status": "pass" if ok else "fail",
+            "gate_schemes": list(GATE_SCHEMES),
             "measurement": measurement,
             "evidence_path": evidence,
         })
@@ -187,9 +188,10 @@ def main():
     if build is not None:
         code, txt = run(["ctest", f"--test-dir={build}", "-N", "-L", "s3"])
         names = re.findall(r"Test\s+#\d+:\s+(\S+)", txt)
-        needed = {"s3_flux_tests", "s3_time_tests", "s3_residual_tests_cli",
-                  "s3_verify_tests", "s3_identity_cli", "s3_verification_full",
-                  "s3_harness_smoke", "s3_unit_cube_fixture"}
+        needed = {"s3_flux_tests", "s3_reconstruct_tests", "s3_stable_dt_tests",
+                  "s3_time_tests", "s3_residual_tests_cli", "s3_verify_tests",
+                  "s3_identity_cli", "s3_verification_full", "s3_harness_smoke",
+                  "s3_unit_cube_fixture"}
         missing = sorted(needed - set(names))
         listed = re.search(r"Total Tests:\s+(\d+)", txt)
     else:
@@ -885,6 +887,7 @@ def main():
     # Selection criteria are part of the record (not in required_ids).
     def add_s(cid, ok, measurement):
         R.items.append({"id": cid, "status": "pass" if ok else "fail",
+                        "gate_schemes": list(GATE_SCHEMES),
                         "measurement": measurement,
                         "evidence_path": "results/S3/implementation_result.json"})
         if not ok:

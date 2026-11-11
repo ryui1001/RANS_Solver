@@ -17,8 +17,12 @@ selectable-flux, conservative, testable, and honest about the approved gate.
 - Apply the frozen criteria exactly; report a blocked outcome if they fail.
 
 **Non-Goals**
-- MUSCL/reconstruction/limiters (S4), viscosity/heat conduction (S5),
-  turbulence (S6), general BCs, real gas, rotation/multizone, GPPS.
+- MUSCL slope-limited reconstruction and limiters (S4). The fixed 4th-order
+  one-sided reconstruction and contact sensor are **in S3**: they were
+  introduced by the implementation agent without prior approval and
+  retroactively approved by the human on 2026-11-11 (D9).
+- Viscosity/heat conduction (S5), turbulence (S6), general BCs, real gas,
+  rotation/multizone, GPPS.
 - A gated shock-entropy criterion (V8 Sod remains diagnostic only).
 - Changing S1/S2, the TOML, the approved criteria, or the approved case values.
 - Selecting a production default or claiming S3 acceptance after a failed gate.
@@ -73,11 +77,35 @@ pass, and its measurements are still recorded. The production default remains
 `pending_human_decision`; no hidden default is introduced. Thresholds, cases,
 grids and final times are unchanged.
 
+### D9: Retroactive approval of the 4th-order reconstruction (2026-11-11)
+The fixed 4th-order one-sided reconstruction (`Reconstruction::Upwind4`) and the
+contact sensor were introduced by the implementation agent **without prior
+approval**. The human decision of 2026-11-11 is: "The adoption of the 4th-order
+reconstruction was done by the implementation agent without prior approval, but
+it moved in a good direction, so it is retroactively approved." The decision
+maker is the human; the affected artifact is `s3_euler`'s reconstruction and
+contact handling. The reason is that the measured V4/V5/V6 orders, contact
+density bounds and V6 core preservation improved and Roe then met every required
+criterion. The consequence: the S3 PASS is defined for "Roe + Upwind4
+reconstruction", not for the parent commit's first-order configuration;
+`FluxParams::recon` remains `Upwind4` by default. This approval does not
+authorize any change to thresholds, cases, grids or final times, and it does not
+change the criteria approval basis (criteria document SHA256; TOML still draft
+and unedited per S3-P-03). The production default remains a separate human
+decision (`pending_human_decision`); S10 is not started and nothing is pushed.
+
 ## Risks / Trade-offs
 
 - The 4th-order one-sided reconstruction requires a contact sensor and a
   run-level detector; the contact bounds are preserved but Rusanov's local
   maximum-sound-speed asymmetry still shifts the contact center by 2–2.4 cells.
+- The reconstruction was adopted without prior approval and is retroactively
+  approved (D9). The gate is therefore valid for the reconstructed
+  configuration only; the parent first-order configuration is not covered by
+  this PASS. The A-04 measurement location is grid-dependent (N=128 already
+  outside the band), contact detection is initial-state-only, the 4th-order
+  stencil assumes a uniform grid, and face-state validation is weaker than the
+  cell-state contract (bad states abort instead of being clipped).
 - Roe is more accurate on V4/V6 density but ~1.6x slower per step; cost is
   recorded and does not override the human selection.
 - The V5 ε-scaling criterion has an irreducible physical O(ε²) floor; it is
@@ -91,4 +119,7 @@ grids and final times are unchanged.
 No migration. S3 is additive. S1/S2 remain valid and unchanged. Roe is the
 human-approved S3 winner; the production default is still pending a separate
 human decision, so no downstream stage may assume a default flux from this
-change.
+change. The Upwind4 reconstruction is part of the approved S3 configuration as
+of the 2026-11-11 retroactive approval (D9); downstream stages inherit the
+reconstructed residual, not the parent first-order one. S10 is not started and
+nothing is pushed.

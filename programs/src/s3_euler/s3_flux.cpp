@@ -50,9 +50,12 @@ void check_face(const s2::FaceGeometry& face, s2::Diagnostics& diag) {
 }
 
 void check_finite_flux(const s2::Flux& f, const char* where) {
-  if (!detail::finite_flux(f))
+  const int comp = detail::first_nonfinite_flux_component(f);
+  if (comp >= 0)
     throw S3Error(S3ErrCode::InvalidParameter,
-                  std::string("non-finite flux component in ") + where);
+                  std::string("non-finite flux component=") +
+                      std::to_string(comp) + " (" +
+                      detail::flux_component_name(comp) + ") in " + where);
 }
 
 }  // namespace

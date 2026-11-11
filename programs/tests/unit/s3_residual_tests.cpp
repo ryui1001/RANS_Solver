@@ -144,6 +144,194 @@ void test_stable_dt() {
   CHECK(std::isfinite(dt_r));
 }
 
+s2::Conservative make_state(const s2::IdealGas& gas, double rho, double u,
+                            double v, double w, double p) {
+  s2::Primitive q;
+  q.rho = rho;
+  q.u = u;
+  q.v = v;
+  q.w = w;
+  q.p = p;
+  s2::Conservative out;
+  s2::Diagnostics diag;
+  s2::primitive_to_conservative(q, gas, out, diag);
+  return out;
+}
+
+bool flux_near(const s2::Flux& a, const s2::Flux& b, double rel) {
+  const double sa = max_abs(a);
+  const double sb = max_abs(b);
+  const double scale = std::fmax(sa, sb);
+  if (scale == 0.0)
+    return std::fabs(a.mass - b.mass) == 0.0 &&
+           std::fabs(a.mx - b.mx) == 0.0 && std::fabs(a.my - b.my) == 0.0 &&
+           std::fabs(a.mz - b.mz) == 0.0 &&
+           std::fabs(a.energy - b.energy) == 0.0;
+  return std::fabs(a.mass - b.mass) <= rel * scale &&
+         std::fabs(a.mx - b.mx) <= rel * scale &&
+         std::fabs(a.my - b.my) <= rel * scale &&
+         std::fabs(a.mz - b.mz) <= rel * scale &&
+         std::fabs(a.energy - b.energy) <= rel * scale;
+}
+
+// A genuinely non-uniform periodic state; no symmetry that could hide a
+// transposed stencil or a swapped owner/neighbour flux.
+std::vector<s2::Conservative> nonuniform_states(const s2::IdealGas& gas,
+                                                long long ncell) {
+  std::vector<s2::Conservative> states;
+  states.reserve(static_cast<std::size_t>(ncell));
+  for (long long i = 0; i < ncell; ++i) {
+    const double x = static_cast<double>(i) / static_cast<double>(ncell);
+    states.push_back(make_state(
+        gas, 1.225 * (1.0 + 0.08 * std::sin(6.283185307179586 * x)),
+        25.0 + 5.0 * std::cos(6.283185307179586 * x),
+        3.0 * std::sin(6.283185307179586 * x),
+        -2.0 * std::cos(6.283185307179586 * x),
+        101325.0 * (1.0 + 0.04 * std::sin(6.283185307179586 * x))));
+  }
+  return states;
+}
+
+// FirstOrder must reproduce the plain point-state flux exactly, i.e. the
+// publicly validated numerical_flux applied with the documented accounting.
+void test_first_order_matches_public_flux() {
+  const s2::IdealGas gas = air();
+  MeshBundle b = make_cartesian_bundle(all_periodic(4, 2, 1));
+  const long long nc = b.view.n_cells;
+  const std::vector<s2::Conservative> states = nonuniform_states(gas, nc);
+
+  auto add = [](std::vector<s2::Flux>& r, long long cell, const s2::Flux& f,
+                double sign) {
+    r[static_cast<std::size_t>(cell)].mass += sign * f.mass;
+    r[static_cast<std::size_t>(cell)].mx += sign * f.mx;
+    r[static_cast<std::size_t>(cell)].my += sign * f.my;
+    r[static_cast<std::size_t>(cell)].mz += sign * f.mz;
+    r[static_cast<std::size_t>(cell)].energy += sign * f.energy;
+  };
+
+  for (FluxScheme scheme : {FluxScheme::Rusanov, FluxScheme::Roe}) {
+    FluxParams params;
+    params.recon = Reconstruction::FirstOrder;
+    s2::Diagnostics diag;
+    const std::vector<s2::Flux> got =
+        assemble_residual(b.view, states, gas, scheme, params, b.bc, diag);
+
+    std::vector<s2::Flux> hand(static_cast<std::size_t>(nc));
+    for (const s2::FaceGeometry& face : b.view.faces) {
+      if (face.neighbour < 0) continue;
+      const s2::Flux f =
+          numerical_flux(scheme, states[static_cast<std::size_t>(face.owner)],
+                         states[static_cast<std::size_t>(face.neighbour)], face,
+                         gas, params, diag);
+      add(hand, face.owner, f, +1.0);
+      add(hand, face.neighbour, f, -1.0);
+    }
+    for (const PeriodicExchange& ex : b.bc.periodic) {
+      const s2::Flux f = numerical_flux(
+          scheme, states[static_cast<std::size_t>(ex.cell_a)],
+          states[static_cast<std::size_t>(ex.cell_b)],
+          b.view.faces[static_cast<std::size_t>(ex.face_a)], gas, params, diag);
+      add(hand, ex.cell_a, f, +1.0);
+      add(hand, ex.cell_b, f, -1.0);
+    }
+    for (long long c = 0; c < nc; ++c)
+      CHECK(flux_near(got[static_cast<std::size_t>(c)],
+                      hand[static_cast<std::size_t>(c)], 1e-14));
+  }
+}
+
+// A hand-written Rusanov formula (documented Eq. 25-27) must reproduce the
+// assembled residual. This bypasses every internal kernel; only the public
+// s2::physical_flux is reused, with the same expression order the kernel uses.
+void test_hand_rusanov_flux_balance() {
+  const s2::IdealGas gas = air();
+  MeshBundle b = make_cartesian_bundle(all_periodic(4, 1, 1));
+  const long long nc = b.view.n_cells;
+  const std::vector<s2::Conservative> states = nonuniform_states(gas, nc);
+
+  const auto hand_rusanov = [&](const s2::Conservative& L,
+                                const s2::Conservative& R,
+                                const s2::FaceGeometry& face) {
+    s2::Diagnostics diag;
+    s2::Primitive wL;
+    s2::Primitive wR;
+    s2::conservative_to_primitive(L, gas, wL, diag);
+    s2::conservative_to_primitive(R, gas, wR, diag);
+    const double n0 = face.s[0] / face.area;
+    const double n1 = face.s[1] / face.area;
+    const double n2 = face.s[2] / face.area;
+    const double unL = wL.u * n0 + wL.v * n1 + wL.w * n2;
+    const double unR = wR.u * n0 + wR.v * n1 + wR.w * n2;
+    const double wave =
+        std::fmax(std::fabs(unL) + wL.a, std::fabs(unR) + wR.a);
+    const s2::Flux fL = s2::physical_flux(L, face.s, gas, diag);
+    const s2::Flux fR = s2::physical_flux(R, face.s, gas, diag);
+    const double scale = 0.5 * face.area * wave;
+    s2::Flux f;
+    f.mass = 0.5 * (fL.mass + fR.mass) - scale * (R.rho - L.rho);
+    f.mx = 0.5 * (fL.mx + fR.mx) - scale * (R.rho_u - L.rho_u);
+    f.my = 0.5 * (fL.my + fR.my) - scale * (R.rho_v - L.rho_v);
+    f.mz = 0.5 * (fL.mz + fR.mz) - scale * (R.rho_w - L.rho_w);
+    f.energy = 0.5 * (fL.energy + fR.energy) - scale * (R.rho_E - L.rho_E);
+    return f;
+  };
+
+  FluxParams params;
+  params.recon = Reconstruction::FirstOrder;
+  s2::Diagnostics diag;
+  const std::vector<s2::Flux> got = assemble_residual(
+      b.view, states, gas, FluxScheme::Rusanov, params, b.bc, diag);
+
+  std::vector<s2::Flux> hand(static_cast<std::size_t>(nc));
+  auto add = [](std::vector<s2::Flux>& r, long long cell, const s2::Flux& f,
+                double sign) {
+    r[static_cast<std::size_t>(cell)].mass += sign * f.mass;
+    r[static_cast<std::size_t>(cell)].mx += sign * f.mx;
+    r[static_cast<std::size_t>(cell)].my += sign * f.my;
+    r[static_cast<std::size_t>(cell)].mz += sign * f.mz;
+    r[static_cast<std::size_t>(cell)].energy += sign * f.energy;
+  };
+  for (const s2::FaceGeometry& face : b.view.faces) {
+    if (face.neighbour < 0) continue;
+    const s2::Flux f = hand_rusanov(states[static_cast<std::size_t>(face.owner)],
+                                    states[static_cast<std::size_t>(face.neighbour)],
+                                    face);
+    add(hand, face.owner, f, +1.0);
+    add(hand, face.neighbour, f, -1.0);
+  }
+  for (const PeriodicExchange& ex : b.bc.periodic) {
+    if (ex.cell_a == ex.cell_b) continue;  // self-pair contributes exactly zero
+    const s2::Flux f = hand_rusanov(
+        states[static_cast<std::size_t>(ex.cell_a)],
+        states[static_cast<std::size_t>(ex.cell_b)],
+        b.view.faces[static_cast<std::size_t>(ex.face_a)]);
+    add(hand, ex.cell_a, f, +1.0);
+    add(hand, ex.cell_b, f, -1.0);
+  }
+  double worst = 0.0;
+  for (long long c = 0; c < nc; ++c) {
+    CHECK(flux_near(got[static_cast<std::size_t>(c)],
+                    hand[static_cast<std::size_t>(c)], 1e-14));
+    worst = std::fmax(worst, max_abs(hand[static_cast<std::size_t>(c)]));
+  }
+  CHECK(worst > 0.0);  // the test state really is non-uniform
+  // Global conservation: every flux enters one cell with +F and one with -F.
+  s2::Flux total;
+  for (const s2::Flux& f : got) {
+    total.mass += f.mass;
+    total.mx += f.mx;
+    total.my += f.my;
+    total.mz += f.mz;
+    total.energy += f.energy;
+  }
+  const double bound = 1e-12 * worst * static_cast<double>(nc);
+  CHECK(std::fabs(total.mass) <= bound);
+  CHECK(std::fabs(total.mx) <= bound);
+  CHECK(std::fabs(total.my) <= bound);
+  CHECK(std::fabs(total.mz) <= bound);
+  CHECK(std::fabs(total.energy) <= bound);
+}
+
 void test_error_paths() {
   const s2::IdealGas gas = air();
   const s2::Conservative U = uniform(gas);
@@ -223,6 +411,8 @@ int main(int argc, char** argv) {
   test_uniform_residual_exact();
   test_quiescent_walls();
   test_stable_dt();
+  test_first_order_matches_public_flux();
+  test_hand_rusanov_flux_balance();
   test_error_paths();
   if (argc > 1) test_unit_cube(argv[1]);
   else {

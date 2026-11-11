@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "s3_euler.hpp"
+#include "s3_reconstruct.hpp"
 
 namespace s3::detail {
 
@@ -40,16 +41,11 @@ class ResidualAssembler {
                    s2::Diagnostics& diag);
 
  private:
-  struct Adj {
-    long long face;
-    long long other;
-  };
-
   void validate_geometry();
   void validate_periodic();
   void build_stencils();
   void cache_face_normals();
-  bool scan_contact(const std::vector<s2::Conservative>& states);
+  bool scan_contact(const std::vector<s2::Conservative>& states);  // initial only
 
   const s2::MeshView& view_;
   const BcPlan& bc_;
@@ -58,13 +54,14 @@ class ResidualAssembler {
   std::vector<char> consumed_;
   std::vector<long long> periodic_partner_;  // per face, -1 unless periodic
   std::vector<FaceStencil> stencil_;
-  std::vector<std::vector<Adj>> adj_;
+  std::vector<std::vector<StencilAdj>> adj_;
   std::vector<s2::Primitive> prim_;
   std::vector<s2::Flux> residual_;
   std::vector<double> face_n_;    // flat unit normals, 3 per face
   std::vector<double> speed_sum_;  // per-cell sum(area * spectral radius)
-  bool contact_mode_ = false;
-  bool contact_scanned_ = false;
+  // Evaluated once from the initial state; never re-scanned from later stages.
+  bool initial_contact_mode_ = false;
+  bool initial_contact_scanned_ = false;
 };
 
 }  // namespace s3::detail

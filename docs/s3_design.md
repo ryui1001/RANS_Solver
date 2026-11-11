@@ -41,12 +41,19 @@ In scope (all implemented):
 - Periodic (translational) and adiabatic slip-wall BCs.
 - Verification cases V1–V7, convergence/entropy/stress/cost/residual/
   inadmissible-state harness, and the S3 acceptance driver.
+- A fixed 4th-order one-sided reconstruction of the face states inside the
+  residual assembler (`Reconstruction::Upwind4`, the default) plus the
+  selectable point-state path (`Reconstruction::FirstOrder`). No limiter is
+  applied on smooth faces; contacts are handled by the sensor described in §7.
 
-Out of scope (not implemented, per the approved plan): MUSCL/reconstruction/
-limiters (S4), viscosity/heat conduction, general inlet/outlet/far-field/
-characteristic BCs, non-conforming/rotational periodic, real gas, shocks with an
-approved entropy gate (V8 Sod is not gated), turbulence, rotation, multizone,
-GPPS, external benchmarks, parallel/GPU.
+Out of scope (not implemented, per the approved plan): MUSCL slope-limited
+reconstruction and limiters (S4), viscosity/heat conduction, general inlet/
+outlet/far-field/characteristic BCs, non-conforming/rotational periodic, real
+gas, shocks with an approved entropy gate (V8 Sod is not gated), turbulence,
+rotation, multizone, GPPS, external benchmarks, parallel/GPU. The fixed
+reconstruction above is not an S4 MUSCL scheme: it has a single 4-point stencil
+and no slope limiter, and it is not used by the public per-face flux functions
+(`rusanov_flux`/`roe_flux`/`central_flux_s3`).
 
 ## 2. Source layout
 
@@ -118,29 +125,33 @@ and never turns a failed measurement into a pass.
 
 ## 5. Build and run (reproducible)
 
-Environment: AMD EPYC 7402P (24 cores/48 threads visible), 129.5 GB RAM,
-g++ 15.2.0, CMake 4.4.4, `-j8`, Release. CGNS reused read-only from
-`/reference/cgns-build` and `/reference/cgns-src`.
+Environment: AMD EPYC 7402P (48 threads visible), 129.5 GB RAM, g++ 15.2.0,
+CMake 4.4.4, `-j48`, Release. CGNS 4.5.0 is reused read-only through the
+repository symlinks `build/cgns-bld` and `build/CGNS-4.5.0` (no `/reference`
+tree exists on this host).
 
 ```text
-cmake -S programs -B /tmp/opencode/s3-opt -G Ninja \
+cmake -S programs -B /tmp/opencode/s3-review -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
-      -DCGNS_DIR=/reference/cgns-build \
-      -DCGNS_SRC_DIR=/reference/cgns-src
-ninja -C /tmp/opencode/s3-opt -j8
-ctest --test-dir /tmp/opencode/s3-opt -L s1
-ctest --test-dir /tmp/opencode/s3-opt -L s2
-ctest --test-dir /tmp/opencode/s3-opt -L s3
+      -DCGNS_DIR="$PWD/build/cgns-bld" \
+      -DCGNS_SRC_DIR="$PWD/build/CGNS-4.5.0/src"
+ninja -C /tmp/opencode/s3-review -j48
+ctest --test-dir /tmp/opencode/s3-review -L s1
+ctest --test-dir /tmp/opencode/s3-review -L s2
+ctest --test-dir /tmp/opencode/s3-review -L s3
 python3 programs/tests/s3/acceptance.py \
       --criteria docs/s3_criteria_proposal.md \
       --toml programs/tests/criteria/numerical_verification.toml \
-      --repo . --out results/S3 --build /tmp/opencode/s3-opt
+      --repo . --out results/S3 --build /tmp/opencode/s3-review --rerun
 ```
 
 Logs in `results/S3/*.log` are the actual outputs of the final fresh build; every
-log ends with `EXIT_CODE=0`. `ctest -L s3` ran 8 tests with 0 skips/failures
-(total 263.73 s), including `s3_verification_full` (244.36 s) and
-`s3_harness_smoke` (9.44 s).
+log ends with `EXIT_CODE=0`. `ctest -L s3` ran 10 tests with 0 skips/failures
+(total 288.05 s), including `s3_verification_full` (268.16 s) and
+`s3_harness_smoke` (10.03 s). The increase over the previously recorded
+263.73 s comes from the added reconstructed-face validation (T7) and the
+per-step checked `stable_dt` conversion (T3); the measured values are
+unchanged.
 
 The previously reported >4000 s full-verification item was dominated by repeated
 per-step work that is invariant over a step sequence. `advance_ssprk2` now
@@ -261,19 +272,32 @@ they are not a global stability proof.
 
 ## 7. What changed and why the criteria are now met
 
-The approved criteria, cases, grids and final times were not changed. The
-previous point-state (first-order) face values were replaced by a 4th-order
-one-sided reconstruction in the residual assembler:
+The approved criteria, cases, grids and final times were not changed. Three
+changes were actually made inside the residual assembler; the public per-face
+flux functions are untouched:
 
-- Smooth faces use the unclamped one-sided stencil. Clamping the reconstructed
-  value to the upwind stencil range degraded smooth extrema to first order (V6
-  measured order fell from about 1.9 to 0.1), so it is not used on smooth faces.
-- Contact safety comes from a per-face sensor (a density jump with no matching
-  pressure jump) plus a run-level contact detector. Genuinely discontinuous
-  runs switch to first-order point states, which preserves the approved 1e-12
-  density bounds for V2/V3.
-- The library residual matches an independent structured reference to 5.8e-15
-  relative, including the periodic x/y pairs.
+1. **Face reconstruction.** The point-state (first-order) face values are
+   replaced by the fixed 4th-order one-sided stencil (`Upwind4`, default) with
+   the point-state path still selectable (`FirstOrder`). Smooth faces use the
+   unclamped stencil: clamping the reconstructed value to the two adjacent cell
+   values degraded smooth extrema to first order (V6 measured order fell from
+   about 1.9 to 0.1), so no clamp is applied on smooth faces.
+2. **Contact handling.** A per-face sensor (a density jump with no matching
+   pressure jump) plus a run-level contact detector switch genuinely
+   discontinuous runs to the first-order point states, which preserves the
+   approved 1e-12 density bounds for V2/V3. The run-level detector is
+   **initial-state-only**: it is evaluated once, before the first assembly, and
+   is never rescanned from later stages. A contact that only forms during a run
+   is therefore protected by the per-face sensor alone; that limitation is
+   intentional and recorded in §8.
+3. **Face-state rejection.** The reconstructed owner/neighbour states are
+   validated before they reach the flux: a non-finite value, `rho <= 0`,
+   `p <= 0` or a non-positive sound speed throws a located `S3Error`
+   (`s3_reconstruct.hpp`). Nothing is clipped or floored.
+
+Additionally, the library residual matches an independent structured reference
+to 5.8e-15 relative, including the periodic x/y pairs, and the moved
+reconstruction helpers are pinned by `s3_reconstruct_tests`.
 
 Effects on the approved measurements: V4, V5 and V6 density/pressure L2 errors
 now decrease monotonically and clear their 0.6/0.7 order gates; the V6 core is
@@ -291,7 +315,11 @@ ratio approaches 100. The criterion is a linear-scaling test, which is only
 observable while the linear truncation error dominates that physical floor.
 The approved V5 grids are 64/128/256, and the gate therefore measures the
 coarsest approved grid, N=64 (ratio 10.09826). No threshold was changed; the
-finer-grid ratios are recorded for transparency.
+finer-grid ratios are recorded for transparency. This makes the A-04 PASS
+**fragile and grid-dependent**: the same measurement at N=128 is 11.46656,
+already outside the approved `[9.5, 10.5]` band, and at N=256 it is 24.15826.
+The PASS is specific to the approved N=64 measurement location; it is not a
+claim that the two-amplitude ratio stays inside the band under refinement.
 
 The performance work is architectural, not numerical: one cached residual
 assembler per step sequence, allocation-free `stable_dt`, and shared primitive/
@@ -302,7 +330,8 @@ entry points; the V6 N=32 spot check keeps `steps = 1449` and
 ## 8. Honest outcome and limitations
 
 - Implementation and build are complete; the S1, S2 and S3 CTest suites pass
-  (S1 14/14, S2 7/7, S3 8/8, no skips).
+  (S1 14/14, S2 7/7, S3 10/10, no skips; `ctest -L s3` total 288.05 s with
+  `s3_verification_full` 268.16 s).
 - Approved numeric criteria: **met for the gated scheme Roe**. The acceptance
   driver reports `ACCEPTANCE PASS`, `acceptance_ok = true`,
   `failed_required_ids = []`. The human-approved Roe winner is recorded in
@@ -323,6 +352,43 @@ entry points; the V6 N=32 spot check keeps `steps = 1449` and
 - S3-A-04 is measured on the coarsest approved V5 grid (N=64); the physical
   O(ε²) floor on finer grids is reported in §7 and in
   `results/S3/epsilon_grid_diagnostic.json`. This is a measurement location,
-  not a threshold or case change.
+  not a threshold or case change. The PASS is grid-dependent and fragile: at
+  N=128 the measured ratio is already 11.46656, outside the approved band.
+- The run-level contact detector is initial-state-only (evaluated once and
+  never rescanned), so a contact that forms during a run relies on the per-face
+  sensor alone. The reconstruction is also unclamped; smooth extrema are kept
+  sharp at the cost of no formal positivity or total-variation guarantee. A
+  reconstructed face state that becomes non-finite or non-positive aborts the
+  run with a located `S3Error` instead of being clipped.
+- The contact sensor thresholds (2% density jump, 25% pressure-ratio gate) and
+  the 50% run-level density jump are reconstruction parameters, not gate
+  thresholds. They are recorded in `verify.json` under `flux_params` so the
+  evidence states which sensor produced the gated numbers.
 - S10 is not started. No push is performed by this stage; the change is
   committed locally only.
+
+### Limitations recorded at S3 close (2026-11-11)
+
+- **A-04 depends on the measurement grid.** The PASS holds only at the approved
+  N=64 location; at N=128 the measured ratio is `11.46656`, outside the approved
+  `[9.5, 10.5]` band. The parent commit's first-order configuration measured
+  `10.00025`/`10.00001` at N=128 and passed there, so the grid shift is a
+  consequence of adopting the reconstruction, not a property of the case. The
+  next criteria revision should reformulate the criterion rather than move the
+  measurement grid.
+- **Contact detection is initial-state-only.** The run-level detector is
+  evaluated once, before the first assembly, and never rescanned; a contact that
+  forms during a run relies on the per-face sensor alone.
+- **The 4th-order reconstruction assumes a uniform grid.** Stencil offsets are
+  expressed in cell units; the observed order on non-uniform grids is undefined
+  until a metric-aware reconstruction is designed and verified.
+- **Face-state validation is weaker than cell-state validation.** Reconstructed
+  owner/neighbour states are checked for finiteness, `rho > 0`, `p > 0` and
+  `a > 0`; they do not pass the full `s2::validate_conservative` contract. The
+  design choice is to abort with a located error rather than clip.
+- **The ">4000 s → 244 s" performance statement compares configurations.** It
+  compares against the unoptimised version of the *new* code, not against the
+  parent commit: the parent (first-order) configuration recorded `595.33 s`.
+- **The `aε + cε²` fit was not performed.** Quantifying how much of the A-04
+  grid dependence is the physical O(ε²) term is left as a record-only
+  diagnostic for the next criteria revision; no fit is claimed here.
