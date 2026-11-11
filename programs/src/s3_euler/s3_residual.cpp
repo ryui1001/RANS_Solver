@@ -17,6 +17,7 @@
 // contact detector, never by clamping to the two adjacent cell values.
 #include "s3_euler.hpp"
 
+#include <array>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -100,6 +101,14 @@ ResidualAssembler::ResidualAssembler(const s2::MeshView& view,
   cache_face_normals();
   prim_.resize(static_cast<std::size_t>(view.n_cells));
   residual_.assign(static_cast<std::size_t>(view.n_cells), s2::Flux{});
+}
+
+ResidualAssembler::ResidualAssembler(const s2::MeshView& view,
+                                     const BcPlan& bc,
+                                     const s2::IdealGas& gas,
+                                     const CellGeometry& geom)
+    : ResidualAssembler(view, bc, gas) {
+  geom_ = &geom;
 }
 
 void ResidualAssembler::cache_face_normals() {
@@ -193,16 +202,18 @@ void ResidualAssembler::build_stencils() {
     const s2::FaceGeometry& f = view_.faces[fi];
     if (f.neighbour >= 0) {
       adj_[static_cast<std::size_t>(f.owner)].push_back(
-          {static_cast<long long>(fi), f.neighbour});
+          {static_cast<long long>(fi), f.neighbour,
+           static_cast<long long>(fi)});
       adj_[static_cast<std::size_t>(f.neighbour)].push_back(
-          {static_cast<long long>(fi), f.owner});
+          {static_cast<long long>(fi), f.owner,
+           static_cast<long long>(fi)});
     }
   }
   for (const PeriodicExchange& ex : bc_.periodic) {
     adj_[static_cast<std::size_t>(ex.cell_a)].push_back(
-        {ex.face_a, ex.cell_b});
+        {ex.face_a, ex.cell_b, ex.face_b});
     adj_[static_cast<std::size_t>(ex.cell_b)].push_back(
-        {ex.face_b, ex.cell_a});
+        {ex.face_b, ex.cell_a, ex.face_a});
   }
 
   for (std::size_t fi = 0; fi < view_.faces.size(); ++fi) {
@@ -238,6 +249,65 @@ void ResidualAssembler::build_stencils() {
                                         view_, st.n1, -1, b, n,
                                         /*want_min=*/false);
     stencil_[fi] = st;
+  }
+}
+
+// Least-squares stencils depend only on geometry. Periodic pairs use the face
+// incident to each cell, so the translation is (face_a - cell_a) +
+// (cell_b - face_b), matching the periodic image exactly.
+void ResidualAssembler::build_gradient_stencils() {
+  if (!geom_ || geom_->centroid.size() !=
+                    static_cast<std::size_t>(3 * view_.n_cells) ||
+      geom_->face_centroid.size() !=
+          static_cast<std::size_t>(3 * view_.faces.size()))
+    return;
+  grad_stencil_.assign(static_cast<std::size_t>(view_.n_cells), {});
+  for (long long c = 0; c < view_.n_cells; ++c) {
+    std::vector<long long> cells;
+    std::vector<std::array<double, 3>> offsets;
+    for (const StencilAdj& e : adj_[static_cast<std::size_t>(c)]) {
+      const long long other_face = e.other_face >= 0 ? e.other_face : e.face;
+      std::array<double, 3> d{};
+      for (int k = 0; k < 3; ++k) {
+        const std::size_t ic = static_cast<std::size_t>(3 * c + k);
+        const std::size_t io = static_cast<std::size_t>(3 * e.other + k);
+        const std::size_t fi = static_cast<std::size_t>(3 * e.face + k);
+        const std::size_t fo = static_cast<std::size_t>(3 * other_face + k);
+        d[static_cast<std::size_t>(k)] =
+            (geom_->face_centroid[fi] - geom_->centroid[ic]) +
+            (geom_->centroid[io] - geom_->face_centroid[fo]);
+      }
+      cells.push_back(e.other);
+      offsets.push_back(d);
+    }
+    grad_stencil_[static_cast<std::size_t>(c)] =
+        make_gradient_stencil(cells, offsets);
+  }
+}
+
+void ResidualAssembler::compute_primitive_gradients() {
+  prim_grad_.assign(static_cast<std::size_t>(view_.n_cells), {});
+  std::size_t scratch = 0;
+  for (const GradientStencil& st : grad_stencil_)
+    scratch = std::max(scratch, st.cells.size());
+  grad_scratch_.resize(scratch);
+  auto one = [&](long long c, const GradientStencil& st,
+                 auto member) -> std::array<double, 3> {
+    for (std::size_t k = 0; k < st.cells.size(); ++k)
+      grad_scratch_[k] =
+          prim_[static_cast<std::size_t>(st.cells[k])].*member;
+    return apply_gradient_stencil(
+        st, grad_scratch_.data(), prim_[static_cast<std::size_t>(c)].*member);
+  };
+  for (long long c = 0; c < view_.n_cells; ++c) {
+    const GradientStencil& st = grad_stencil_[static_cast<std::size_t>(c)];
+    if (!st.usable()) continue;
+    PrimitiveGradient& g = prim_grad_[static_cast<std::size_t>(c)];
+    g.rho = one(c, st, &s2::Primitive::rho);
+    g.u = one(c, st, &s2::Primitive::u);
+    g.v = one(c, st, &s2::Primitive::v);
+    g.w = one(c, st, &s2::Primitive::w);
+    g.p = one(c, st, &s2::Primitive::p);
   }
 }
 
@@ -344,6 +414,14 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
     initial_contact_scanned_ = true;
     initial_contact_mode_ = scan_contact(states);
   }
+  if (params.recon == Reconstruction::MUSCL2 && !gradient_stencils_built_) {
+    build_gradient_stencils();
+    gradient_stencils_built_ = true;
+  }
+  if (params.recon == Reconstruction::MUSCL2 && grad_stencil_.empty())
+    fail(S3ErrCode::InvalidParameter,
+         "MUSCL2 requires non-empty cell and face centroids in CellGeometry",
+         "reconstruction");
 
   const std::size_t nc = static_cast<std::size_t>(view_.n_cells);
   if (prim_.size() != nc) prim_.resize(nc);
@@ -354,11 +432,46 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
 
   const bool use4 =
       params.recon == Reconstruction::Upwind4 && !initial_contact_mode_;
+  const bool use_muscl2 =
+      params.recon == Reconstruction::MUSCL2 && !initial_contact_mode_;
+  if (use_muscl2) compute_primitive_gradients();
 
   auto flux_pair = [&](long long a, long long b, const s2::FaceGeometry& face,
-                       const FaceStencil& st) {
+                       const FaceStencil& st,
+                       const s2::FaceGeometry* b_face = nullptr) {
     const std::size_t ia = static_cast<std::size_t>(a);
     const std::size_t ib = static_cast<std::size_t>(b);
+    if (use_muscl2 && !grad_stencil_.empty() &&
+        grad_stencil_[ia].usable() && grad_stencil_[ib].usable()) {
+      const s2::FaceGeometry& bf = b_face ? *b_face : face;
+      const std::size_t f3 = static_cast<std::size_t>(
+          3 * static_cast<long long>(&face - view_.faces.data()));
+      const std::size_t fb3 = static_cast<std::size_t>(
+          3 * static_cast<long long>(&bf - view_.faces.data()));
+      std::array<double, 3> dx0, dxp;
+      for (int k = 0; k < 3; ++k) {
+        dx0[static_cast<std::size_t>(k)] =
+            geom_->face_centroid[f3 + static_cast<std::size_t>(k)] -
+            geom_->centroid[static_cast<std::size_t>(3 * a + k)];
+        dxp[static_cast<std::size_t>(k)] =
+            geom_->face_centroid[fb3 + static_cast<std::size_t>(k)] -
+            geom_->centroid[static_cast<std::size_t>(3 * b + k)];
+      }
+      const double n[3] = {face.s[0] / face.area, face.s[1] / face.area,
+                           face.s[2] / face.area};
+      const s2::Primitive* q0u =
+          st.o1 >= 0 ? &prim_[static_cast<std::size_t>(st.o1)] : nullptr;
+      const s2::Primitive* qpu =
+          st.n1 >= 0 ? &prim_[static_cast<std::size_t>(st.n1)] : nullptr;
+      s2::Primitive wL;
+      s2::Primitive wR;
+      reconstruct_face_muscl2(prim_[ia], prim_[ib], prim_grad_[ia],
+                              prim_grad_[ib], q0u, qpu, dx0, dxp, n, wL, wR,
+                              gas_);
+      const s2::Conservative L = detail::to_conservative_unchecked(wL, gas_);
+      const s2::Conservative R = detail::to_conservative_unchecked(wR, gas_);
+      return fast_flux(scheme, L, wL, R, wR, face, params, gas_);
+    }
     if (use4 && st.usable()) {
       s2::Primitive wL;
       s2::Primitive wR;
@@ -433,8 +546,11 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
   for (const PeriodicExchange& ex : bc_.periodic) {
     const s2::FaceGeometry& fa =
         view_.faces[static_cast<std::size_t>(ex.face_a)];
-    const s2::Flux f = flux_pair(ex.cell_a, ex.cell_b, fa,
-                                 stencil_[static_cast<std::size_t>(ex.face_a)]);
+    const s2::FaceGeometry& fb =
+        view_.faces[static_cast<std::size_t>(ex.face_b)];
+    const s2::Flux f =
+        flux_pair(ex.cell_a, ex.cell_b, fa,
+                  stencil_[static_cast<std::size_t>(ex.face_a)], &fb);
     check_finite_flux(f, "periodic face=" + std::to_string(ex.face_a));
     s2::FaceGeometry applied = fa;
     applied.owner = ex.cell_a;
@@ -478,6 +594,66 @@ CellGeometry build_cell_geometry(const s1::MeshModel& mesh,
     out.inv_volume[static_cast<std::size_t>(c)] = 1.0 / v;
     if (c == 0 || v < out.min_volume) out.min_volume = v;
   }
+
+  // Centroid geometry for MUSCL2. The cell centroid is the mean of the cell's
+  // vertices (exact for the parallelepiped cells used by the S4 verification
+  // grids). The face centroid uses the exact parallelepiped relation
+  // centre + 0.5 * (volume/area) * n. All S4 gated cases are Cartesian hexes;
+  // no other cell kind is silently assumed to be a parallelepiped.
+  bool all_hex = true;
+  long long seen = 0;
+  for (const s1::Zone& z : mesh.zones) {
+    for (const s1::Section& sec : z.sections) {
+      if (!s1::kind_is_volume(sec.kind)) continue;
+      if (sec.kind != s1::Kind::Hex) all_hex = false;
+      const int nn = s1::kind_nodes(sec.kind);
+      for (std::int64_t e = 0; e < sec.n_elem(); ++e) ++seen;
+      (void)nn;
+    }
+  }
+  if (seen != view.n_cells)
+    fail(S3ErrCode::CountMismatch,
+         "volume element count does not match MeshView cell count",
+         "centroid");
+  if (all_hex) {
+    out.centroid.assign(static_cast<std::size_t>(3 * view.n_cells), 0.0);
+    long long cell = 0;
+    for (const s1::Zone& z : mesh.zones) {
+      const std::size_t nnodes = static_cast<std::size_t>(z.n_node);
+      for (const s1::Section& sec : z.sections) {
+        if (!s1::kind_is_volume(sec.kind)) continue;
+        const int nn = s1::kind_nodes(sec.kind);
+        for (std::int64_t e = 0; e < sec.n_elem(); ++e, ++cell) {
+          const std::size_t base = static_cast<std::size_t>(e) * nn;
+          for (int k = 0; k < nn; ++k) {
+            const std::int64_t conn = sec.conn[base + static_cast<std::size_t>(k)];
+            if (conn < 1 ||
+                static_cast<std::uint64_t>(conn) > nnodes)
+              fail(S3ErrCode::InvalidMesh,
+                   "connectivity index out of range", "centroid");
+            const std::size_t id = static_cast<std::size_t>(conn - 1);
+            out.centroid[static_cast<std::size_t>(3 * cell + 0)] +=
+                z.coords[id] / static_cast<double>(nn);
+            out.centroid[static_cast<std::size_t>(3 * cell + 1)] +=
+                z.coords[nnodes + id] / static_cast<double>(nn);
+            out.centroid[static_cast<std::size_t>(3 * cell + 2)] +=
+                z.coords[2 * nnodes + id] / static_cast<double>(nn);
+          }
+        }
+      }
+    }
+    out.face_centroid.assign(
+        static_cast<std::size_t>(3 * view.faces.size()), 0.0);
+    for (std::size_t fi = 0; fi < view.faces.size(); ++fi) {
+      const s2::FaceGeometry& f = view.faces[fi];
+      const std::size_t c = static_cast<std::size_t>(f.owner);
+      const double half_h = 0.5 * out.volume[c] / f.area;
+      for (int d = 0; d < 3; ++d)
+        out.face_centroid[3 * fi + static_cast<std::size_t>(d)] =
+            out.centroid[3 * c + static_cast<std::size_t>(d)] +
+            half_h * (f.s[d] / f.area);
+    }
+  }
   (void)diag;
   return out;
 }
@@ -487,6 +663,15 @@ std::vector<s2::Flux> assemble_residual(
     const s2::IdealGas& gas, FluxScheme scheme, const FluxParams& params,
     const BcPlan& bc, s2::Diagnostics& diag) {
   detail::ResidualAssembler assembler(view, bc, gas);
+  return assembler.assemble(states, scheme, params, diag, /*states_valid=*/false);
+}
+
+std::vector<s2::Flux> assemble_residual(
+    const s2::MeshView& view, const CellGeometry& geom,
+    const std::vector<s2::Conservative>& states, const s2::IdealGas& gas,
+    FluxScheme scheme, const FluxParams& params, const BcPlan& bc,
+    s2::Diagnostics& diag) {
+  detail::ResidualAssembler assembler(view, bc, gas, geom);
   return assembler.assemble(states, scheme, params, diag, /*states_valid=*/false);
 }
 

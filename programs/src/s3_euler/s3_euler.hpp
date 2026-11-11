@@ -61,7 +61,9 @@ struct RusanovParams {
 // s3_reconstruct.hpp, and an inadmissible reconstructed face state throws
 // instead of being clipped. The direct per-face flux functions
 // (rusanov_flux/roe_flux/central_flux_s3) do not reconstruct.
-enum class Reconstruction { FirstOrder, Upwind4 };
+enum class Reconstruction { FirstOrder, Upwind4, MUSCL2 };
+const char* recon_name(Reconstruction r);
+bool parse_recon(const std::string& text, Reconstruction& out);
 
 struct FluxParams {
   RoeParams roe;
@@ -73,6 +75,10 @@ struct CellGeometry {
   std::vector<double> volume;      // per flat cell
   std::vector<double> inv_volume;  // 1/volume
   double min_volume = 0.0;
+  // Flat x|y|z centroids. They are required by MUSCL2 (least-squares gradient
+  // and face-normal extrapolation) and are ignored by FirstOrder/Upwind4.
+  std::vector<double> centroid;       // 3 per cell
+  std::vector<double> face_centroid;  // 3 per MeshView::faces entry
 };
 
 enum class BcKind { SlipWall, Periodic };
@@ -142,6 +148,15 @@ std::vector<s2::Flux> assemble_residual(
     const s2::IdealGas& gas, FluxScheme scheme, const FluxParams& params,
     const BcPlan& bc, s2::Diagnostics& diag);
 
+// Geometry-aware overload (additive): MUSCL2 needs cell/face centroids for the
+// least-squares gradient and normal face extrapolation. The 7-argument overload
+// above remains the S3 entry point and is unchanged for FirstOrder/Upwind4.
+std::vector<s2::Flux> assemble_residual(
+    const s2::MeshView& view, const CellGeometry& geom,
+    const std::vector<s2::Conservative>& states, const s2::IdealGas& gas,
+    FluxScheme scheme, const FluxParams& params, const BcPlan& bc,
+    s2::Diagnostics& diag);
+
 // Exact analytic cell volumes for the synthetic Cartesian bundle; S1 geometry
 // (analyze_geometry per_cell) for a CGNS unit-cube box.
 CellGeometry build_cell_geometry(const s1::MeshModel& mesh,
@@ -197,6 +212,8 @@ struct VerifyOptions {
   std::string unit_cube;  // optional S1 CGNS fixture for V7
   int max_grid = 0;       // 0 = full approved grid series
   bool quick = false;
+  // S3 compatibility default is Upwind4; S4 explicitly requests MUSCL2.
+  Reconstruction reconstruction = Reconstruction::Upwind4;
   // Diagnostic only: > 0 measures the A-04 epsilon scaling at that V5 grid and
   // returns just that record. It must never overwrite the gated verify.json.
   int eps_grid = 0;
@@ -204,5 +221,7 @@ struct VerifyOptions {
 
 std::string run_verification_json(const VerifyOptions& opt);
 std::string run_identity_json();
+std::string run_s4_identity_json();
+std::string run_s4_scalar_advection_json();
 
 }  // namespace s3

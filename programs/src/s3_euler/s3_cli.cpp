@@ -16,9 +16,13 @@ void usage() {
   std::fprintf(stderr,
                "usage: s3_euler_cli verify --out FILE [--unit-cube FILE]\n"
                "       [--max-grid N] [--quick] [--eps-grid N]\n"
+               "       [--recon FirstOrder|Upwind4|MUSCL2]\n"
                "       s3_euler_cli identity --out FILE\n"
-               "  --eps-grid N is a diagnostic-only A-04 measurement at V5 grid N;\n"
-               "  it never writes the gated verify.json.\n");
+               "       s3_euler_cli s4-identity --out FILE\n"
+               "       s3_euler_cli s4-scalar-advection --out FILE\n"
+               "  --recon defaults to Upwind4 (S3 compatibility); S4 explicitly\n"
+               "  requests MUSCL2. --eps-grid N is a diagnostic-only A-04\n"
+               "  measurement at V5 grid N; it never writes the gated verify.json.\n");
 }
 
 bool write_file(const std::string& path, const std::string& text) {
@@ -53,7 +57,13 @@ int main(int argc, char** argv) {
     else if (a == "--max-grid") opt.max_grid = std::atoi(need("--max-grid"));
     else if (a == "--quick") opt.quick = true;
     else if (a == "--eps-grid") opt.eps_grid = std::atoi(need("--eps-grid"));
-    else {
+    else if (a == "--recon") {
+      const char* name = need("--recon");
+      if (!s3::parse_recon(name, opt.reconstruction)) {
+        std::fprintf(stderr, "unknown reconstruction: %s\n", name);
+        return 2;
+      }
+    } else {
       std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
       usage();
       return 2;
@@ -66,6 +76,10 @@ int main(int argc, char** argv) {
       text = s3::run_verification_json(opt);
     } else if (cmd == "identity") {
       text = s3::run_identity_json();
+    } else if (cmd == "s4-identity") {
+      text = s3::run_s4_identity_json();
+    } else if (cmd == "s4-scalar-advection") {
+      text = s3::run_s4_scalar_advection_json();
     } else {
       usage();
       return 2;

@@ -5,12 +5,16 @@
 // the MeshView and BcPlan, so they are built once and reused for every stage of
 // an explicit time step. Cell validation and primitive states are still
 // recomputed per call. Numerically identical to the public assemble_residual.
+#include <array>
 #include <vector>
 
 #include "s3_euler.hpp"
 #include "s3_reconstruct.hpp"
 
 namespace s3::detail {
+
+// PrimitiveGradient is defined in s3_reconstruct.hpp (included above); the
+// assembler stores one per cell for MUSCL2.
 
 struct FaceStencil {
   long long o1 = -1;  // first cell behind the owner face (along -normal)
@@ -24,6 +28,10 @@ class ResidualAssembler {
  public:
   ResidualAssembler(const s2::MeshView& view, const BcPlan& bc,
                     const s2::IdealGas& gas);
+  // Geometry-aware construction for MUSCL2. FirstOrder/Upwind4 remain identical
+  // to the three-argument constructor.
+  ResidualAssembler(const s2::MeshView& view, const BcPlan& bc,
+                    const s2::IdealGas& gas, const CellGeometry& geom);
 
   // Returns a reference to an internally owned buffer, valid until the next
   // call. `states_valid` means the caller already validated every state; the
@@ -44,12 +52,15 @@ class ResidualAssembler {
   void validate_geometry();
   void validate_periodic();
   void build_stencils();
+  void build_gradient_stencils();
+  void compute_primitive_gradients();
   void cache_face_normals();
   bool scan_contact(const std::vector<s2::Conservative>& states);  // initial only
 
   const s2::MeshView& view_;
   const BcPlan& bc_;
   const s2::IdealGas& gas_;
+  const CellGeometry* geom_ = nullptr;
   std::vector<long long> ord_;
   std::vector<char> consumed_;
   std::vector<long long> periodic_partner_;  // per face, -1 unless periodic
@@ -57,11 +68,17 @@ class ResidualAssembler {
   std::vector<std::vector<StencilAdj>> adj_;
   std::vector<s2::Primitive> prim_;
   std::vector<s2::Flux> residual_;
+  std::vector<GradientStencil> grad_stencil_;  // per cell, built once
+  std::vector<PrimitiveGradient> prim_grad_;   // recomputed per stage
+  std::vector<double> grad_scratch_;           // reused stencil values
   std::vector<double> face_n_;    // flat unit normals, 3 per face
   std::vector<double> speed_sum_;  // per-cell sum(area * spectral radius)
   // Evaluated once from the initial state; never re-scanned from later stages.
   bool initial_contact_mode_ = false;
   bool initial_contact_scanned_ = false;
+  // Gradient stencils are built lazily on the first MUSCL2 assembly so
+  // FirstOrder/Upwind4 runs (including S3) pay no extra setup cost.
+  bool gradient_stencils_built_ = false;
 };
 
 }  // namespace s3::detail

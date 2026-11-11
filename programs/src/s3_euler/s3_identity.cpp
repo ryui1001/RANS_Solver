@@ -1,13 +1,17 @@
-// S3 strict-identity measurements (S3-I-01..08). This file records measured
-// values and pass flags; it never decides an approved threshold.
+// S3 strict-identity measurements (S3-I-01..08) and S4 strict identities plus
+// the scalar limiter-boundedness case. This file records measured values and
+// pass flags; it never decides an approved threshold.
 #include "s3_euler.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "s1_json.hpp"
+#include "s3_reconstruct.hpp"
 
 namespace s3 {
 namespace {
@@ -318,6 +322,347 @@ std::string run_identity_json() {
     j.endObj();
   }
 
+  j.endObj();
+  return j.str();
+}
+
+namespace {
+
+s2::Primitive make_prim(double rho, double u, double v, double w, double p,
+                        const s2::IdealGas& gas) {
+  s2::Primitive q;
+  q.rho = rho;
+  q.u = u;
+  q.v = v;
+  q.w = w;
+  q.p = p;
+  detail::finish_primitive(q, gas);
+  return q;
+}
+
+bool same_prim_exact(const s2::Primitive& a, const s2::Primitive& b) {
+  return a.rho == b.rho && a.u == b.u && a.v == b.v && a.w == b.w &&
+         a.p == b.p && a.T == b.T && a.a == b.a;
+}
+
+double wrap01(double x) {
+  x -= std::floor(x);
+  return x < 0.0 ? x + 1.0 : x;
+}
+
+double bump(double x) {
+  const double z = (x - 0.5) / 0.12;
+  return 0.5 + 0.5 * std::exp(-z * z);
+}
+
+double scalar_face(double qc, double qn, double qup, double g, double d) {
+  const double denom = g * d;
+  if (denom == 0.0) return qc;
+  double r = (qn - qc) / denom;
+  r = std::fmin(r, (qc - qup) / denom);
+  return qc + detail::venkatakrishnan_limiter(r) * denom;
+}
+
+struct ScalarBounds {
+  int n = 0;
+  double min0 = 0.0, max0 = 0.0, min1 = 0.0, max1 = 0.0;
+  double min_ratio = 1.0, max_ratio = 1.0;
+  bool new_extremum = false;
+};
+
+ScalarBounds run_scalar_case(int n, double t_final) {
+  const double dx = 1.0 / static_cast<double>(n);
+  std::vector<double> q(static_cast<std::size_t>(n));
+  for (int i = 0; i < n; ++i)
+    q[static_cast<std::size_t>(i)] =
+        bump((static_cast<double>(i) + 0.5) * dx);
+  ScalarBounds b;
+  b.n = n;
+  b.min0 = b.max0 = q[0];
+  for (double x : q) {
+    b.min0 = std::fmin(b.min0, x);
+    b.max0 = std::fmax(b.max0, x);
+  }
+  auto residual = [&](const std::vector<double>& s) {
+    std::vector<double> g(static_cast<std::size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+      const int im = (i + n - 1) % n;
+      const int ip = (i + 1) % n;
+      g[static_cast<std::size_t>(i)] =
+          (s[static_cast<std::size_t>(ip)] -
+           s[static_cast<std::size_t>(im)]) / (2.0 * dx);
+    }
+    std::vector<double> flux(static_cast<std::size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+      const int im = (i + n - 1) % n;
+      const int ip = (i + 1) % n;
+      const double qc = s[static_cast<std::size_t>(i)];
+      const double qn = s[static_cast<std::size_t>(ip)];
+      const double qup = s[static_cast<std::size_t>(im)];
+      flux[static_cast<std::size_t>(i)] =
+          scalar_face(qc, qn, qup, g[static_cast<std::size_t>(i)], 0.5 * dx);
+    }
+    std::vector<double> r(static_cast<std::size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+      const int im = (i + n - 1) % n;
+      r[static_cast<std::size_t>(i)] =
+          -(flux[static_cast<std::size_t>(i)] -
+            flux[static_cast<std::size_t>(im)]) / dx;
+    }
+    return r;
+  };
+  const double cfl = 0.4;
+  const double dt0 = cfl * dx;
+  double t = 0.0;
+  while (t < t_final) {
+    double dt = dt0;
+    if (t + dt > t_final) dt = t_final - t;
+    const std::vector<double> r0 = residual(q);
+    std::vector<double> u1(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i)
+      u1[static_cast<std::size_t>(i)] =
+          q[static_cast<std::size_t>(i)] + dt * r0[static_cast<std::size_t>(i)];
+    const std::vector<double> r1 = residual(u1);
+    for (int i = 0; i < n; ++i)
+      q[static_cast<std::size_t>(i)] =
+          0.5 * q[static_cast<std::size_t>(i)] +
+          0.5 * (u1[static_cast<std::size_t>(i)] +
+                 dt * r1[static_cast<std::size_t>(i)]);
+    t += dt;
+  }
+  b.min1 = b.max1 = q[0];
+  for (double x : q) {
+    b.min1 = std::fmin(b.min1, x);
+    b.max1 = std::fmax(b.max1, x);
+  }
+  b.min_ratio = b.min1 / b.min0;
+  b.max_ratio = b.max1 / b.max0;
+  b.new_extremum = (b.min_ratio < 1.0 - 1e-12) ||
+                   (b.max_ratio > 1.0 + 1e-12);
+  return b;
+}
+
+}  // namespace
+
+std::string run_s4_identity_json() {
+  const s2::IdealGas gas = air();
+  s2::Diagnostics diag;
+  FluxParams muscl;
+  muscl.recon = Reconstruction::MUSCL2;
+  validate_flux_params(muscl);
+
+  s1::Json j;
+  j.obj();
+  j.key("stage"); j.value("S4-IDENTITY");
+  j.key("recon"); j.value(recon_name(muscl.recon));
+
+  // S4-I-01: uniform field reconstructs bitwise exactly.
+  {
+    const s2::Primitive q =
+        make_prim(1.225, 30.0, -5.0, 3.0, 101325.0, gas);
+    const detail::PrimitiveGradient zero;
+    const std::array<double, 3> dL = {0.125, 0.0, 0.0};
+    const std::array<double, 3> dR = {-0.125, 0.0, 0.0};
+    const double n[3] = {1.0, 0.0, 0.0};
+    s2::Primitive wL, wR;
+    detail::reconstruct_face_muscl2(q, q, zero, zero, nullptr, nullptr, dL, dR,
+                                    n, wL, wR, gas);
+    const bool ok = same_prim_exact(wL, q) && same_prim_exact(wR, q);
+    j.key("S4-I-01"); j.obj();
+    j.key("pass"); j.value(ok);
+    j.key("components_exact"); j.value(ok);
+    j.key("states"); j.value(1);
+    j.endObj();
+  }
+
+  // S4-I-02: least-squares gradient and face value are exact for a linear field.
+  {
+    const double h = 0.25;
+    const std::vector<std::array<double, 3>> offsets = {
+        {h, 0, 0}, {-h, 0, 0}, {0, h, 0}, {0, -h, 0}, {0, 0, h}, {0, 0, -h}};
+    const double a = 2.0, b = -3.0, c = 0.5;
+    std::vector<double> dq;
+    for (const auto& d : offsets) dq.push_back(a * d[0] + b * d[1] + c * d[2]);
+    int rank = 0;
+    const std::array<double, 3> g =
+        detail::least_squares_gradient(offsets, dq, &rank);
+    const bool g_ok = rank == 3 && g[0] == a && g[1] == b && g[2] == c;
+    detail::PrimitiveGradient gl;
+    detail::PrimitiveGradient gr;
+    gl.rho = {1.0, 0.0, 0.0};
+    gr.rho = {1.0, 0.0, 0.0};
+    gl.p = gr.p = {1.0, 0.0, 0.0};
+    const s2::Primitive qL = make_prim(1.125, 0.0, 0.0, 0.0, 1.125, gas);
+    const s2::Primitive qR = make_prim(1.375, 0.0, 0.0, 0.0, 1.375, gas);
+    const s2::Primitive qLu = make_prim(0.875, 0.0, 0.0, 0.0, 0.875, gas);
+    const s2::Primitive qRu = make_prim(1.625, 0.0, 0.0, 0.0, 1.625, gas);
+    const std::array<double, 3> dL = {0.125, 0.0, 0.0};
+    const std::array<double, 3> dR = {-0.125, 0.0, 0.0};
+    const double n[3] = {1.0, 0.0, 0.0};
+    s2::Primitive wL, wR;
+    detail::reconstruct_face_muscl2(qL, qR, gl, gr, &qLu, &qRu, dL, dR, n,
+                                    wL, wR, gas);
+    const bool f_ok = wL.rho == 1.25 && wR.rho == 1.25 && wL.p == 1.25 &&
+                      wR.p == 1.25;
+    j.key("S4-I-02"); j.obj();
+    j.key("pass"); j.value(g_ok && f_ok);
+    j.key("gradient_rank"); j.value(rank);
+    j.key("gradient_exact"); j.value(g_ok);
+    j.key("face_exact"); j.value(f_ok);
+    j.key("g_x"); j.value(g[0]);
+    j.key("g_y"); j.value(g[1]);
+    j.key("g_z"); j.value(g[2]);
+    j.endObj();
+  }
+
+  // S4-I-03: reconstructed face states stay finite and admissible; no clipping.
+  {
+    const s2::Primitive q0 =
+        make_prim(1.225, 30.0, -5.0, 3.0, 101325.0, gas);
+    const s2::Primitive qp =
+        make_prim(0.9, -10.0, 7.0, -2.0, 85000.0, gas);
+    detail::PrimitiveGradient g0;
+    detail::PrimitiveGradient gp;
+    g0.rho = {0.5, 0.1, -0.2};
+    g0.u = {-2.0, 1.0, 0.3};
+    g0.v = {0.4, -0.7, 0.2};
+    g0.w = {0.1, 0.2, -0.3};
+    g0.p = {1000.0, -500.0, 250.0};
+    gp.rho = {-0.3, 0.2, 0.1};
+    gp.u = {1.0, -0.5, 0.2};
+    gp.v = {-0.2, 0.6, -0.1};
+    gp.w = {0.2, -0.1, 0.3};
+    gp.p = {-800.0, 400.0, -200.0};
+    const std::array<double, 3> dL = {0.05, 0.0, 0.0};
+    const std::array<double, 3> dR = {-0.05, 0.0, 0.0};
+    const double n[3] = {1.0, 0.0, 0.0};
+    s2::Primitive wL, wR;
+    bool ok = true;
+    try {
+      detail::reconstruct_face_muscl2(q0, qp, g0, gp, nullptr, nullptr, dL, dR,
+                                      n, wL, wR, gas);
+      const double vals[10] = {wL.rho, wL.u, wL.v, wL.w, wL.p,
+                               wR.rho, wR.u, wR.v, wR.w, wR.p};
+      for (double x : vals) ok = ok && std::isfinite(x);
+      ok = ok && wL.rho > 0.0 && wL.p > 0.0 && wR.rho > 0.0 && wR.p > 0.0;
+    } catch (const std::exception&) {
+      ok = false;
+    }
+    j.key("S4-I-03"); j.obj();
+    j.key("pass"); j.value(ok);
+    j.key("finite"); j.value(ok);
+    j.key("positive"); j.value(ok);
+    j.key("clipping"); j.value(false);
+    j.endObj();
+  }
+
+  // S4-I-04: invalid geometry/state -> located error, no substitute state.
+  {
+    MeshBundle mb = make_cartesian_bundle(
+        CartesianSpec{2, 1, 1, 1.0, 1.0, 1.0, false, false, false});
+    const s2::Conservative U0 =
+        make_state(1.225, 0.0, 0.0, 0.0, 101325.0, gas);
+    bool geometry_ok = false, volume_ok = false, no_clip_ok = false;
+    std::string geometry_code, volume_code;
+    CellGeometry bad_geom = mb.geom;
+    bad_geom.centroid.clear();
+    try {
+      (void)assemble_residual(mb.view, bad_geom, {U0, U0}, gas,
+                              FluxScheme::Roe, muscl, mb.bc, diag);
+    } catch (const S3Error& e) {
+      geometry_ok = (e.code == S3ErrCode::InvalidParameter);
+      geometry_code = s3_err_name(e.code);
+    }
+    diag.reset();
+    CellGeometry bad_volume = mb.geom;
+    bad_volume.volume[0] = 0.0;
+    try {
+      (void)stable_dt(mb.view, {U0, U0}, gas, bad_volume, mb.bc,
+                      FluxScheme::Roe, 0.5, diag);
+    } catch (const S3Error& e) {
+      volume_ok = (e.code == S3ErrCode::InvalidParameter);
+      volume_code = s3_err_name(e.code);
+    }
+    diag.reset();
+    {
+      std::vector<s2::Conservative> bad{U0, U0};
+      bad[0].rho = -1.0;
+      const s2::Conservative before = bad[0];
+      s2::Diagnostics d2;
+      StepControl control;
+      control.t_final = 0.001;
+      control.fixed_dt = 1e-6;
+      StepReport rep = advance_ssprk2(bad, mb.view, gas, mb.geom, mb.bc,
+                                      FluxScheme::Roe, muscl, control, d2);
+      no_clip_ok = rep.aborted && before.rho == bad[0].rho &&
+                   before.rho_u == bad[0].rho_u &&
+                   before.rho_v == bad[0].rho_v &&
+                   before.rho_w == bad[0].rho_w &&
+                   before.rho_E == bad[0].rho_E;
+    }
+    j.key("S4-I-04"); j.obj();
+    j.key("pass");
+    j.value(geometry_ok && volume_ok && no_clip_ok);
+    j.key("geometry_code"); j.value(geometry_code);
+    j.key("volume_code"); j.value(volume_code);
+    j.key("abort_recorded"); j.value(no_clip_ok);
+    j.key("clipping"); j.value(false);
+    j.endObj();
+  }
+
+  // S4-I-05: limiter range and negative-input behavior.
+  {
+    bool range_ok = true;
+    for (double r : {1e-8, 0.25, 1.0, 2.0, 10.0, 1e6}) {
+      const double phi = detail::venkatakrishnan_limiter(r);
+      range_ok = range_ok && std::isfinite(phi) && phi >= 0.0;
+    }
+    const bool neg_ok = detail::venkatakrishnan_limiter(-1.0) == 0.0 &&
+                        detail::venkatakrishnan_limiter(-1e-12) == 0.0 &&
+                        detail::venkatakrishnan_limiter(
+                            -std::numeric_limits<double>::infinity()) == 0.0;
+    const bool linear_ok = detail::venkatakrishnan_limiter(2.0) == 1.0;
+    j.key("S4-I-05"); j.obj();
+    j.key("pass"); j.value(range_ok && neg_ok && linear_ok);
+    j.key("nonnegative_finite"); j.value(range_ok);
+    j.key("negative_maps_to_zero"); j.value(neg_ok);
+    j.key("phi_at_2_is_1"); j.value(linear_ok);
+    j.endObj();
+  }
+
+  j.endObj();
+  return j.str();
+}
+
+std::string run_s4_scalar_advection_json() {
+  s1::Json j;
+  j.obj();
+  j.key("stage"); j.value("S4-C-01");
+  j.key("recon"); j.value("MUSCL2");
+  j.key("limiter"); j.value("Venkatakrishnan face-normal only");
+  j.key("case"); j.value("1D periodic smooth bump, SSP-RK2, T=1 period");
+  j.key("cfl"); j.value(0.4);
+  bool pass = true;
+  j.key("runs"); j.arr();
+  for (int n : {64, 128}) {
+    const ScalarBounds b = run_scalar_case(n, 1.0);
+    const bool ok = b.min_ratio >= 1.0 - 1e-12 &&
+                    b.max_ratio <= 1.0 + 1e-12 && !b.new_extremum;
+    pass = pass && ok;
+    j.obj();
+    j.key("n"); j.value(b.n);
+    j.key("min0"); j.value(b.min0);
+    j.key("max0"); j.value(b.max0);
+    j.key("min1"); j.value(b.min1);
+    j.key("max1"); j.value(b.max1);
+    j.key("min_ratio"); j.value(b.min_ratio);
+    j.key("max_ratio"); j.value(b.max_ratio);
+    j.key("new_extremum"); j.value(b.new_extremum);
+    j.key("pass"); j.value(ok);
+    j.endObj();
+  }
+  j.endArr();
+  j.key("pass"); j.value(pass);
   j.endObj();
   return j.str();
 }

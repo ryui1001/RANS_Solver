@@ -9,6 +9,7 @@
 // from a per-face contact sensor (a density jump with no matching pressure jump)
 // plus the run-level initial-state contact detector, which switch a genuinely
 // discontinuous run to the monotone first-order point states.
+#include <array>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -43,6 +44,255 @@ inline void validate_face_state(const s2::Primitive& w, const char* side) {
                       std::to_string(w.rho) + " p=" + std::to_string(w.p) +
                       "); no clipping is applied",
                   std::string("side=") + side);
+}
+
+// ---------------------------------------------------------------------------
+// S4 least-squares gradient + MUSCL2 + Venkatakrishnan limiter.
+// ---------------------------------------------------------------------------
+
+// Pseudoinverse of a symmetric 3x3 matrix by Jacobi eigendecomposition.
+// Eigenvalues at or below 1e-12 of the largest value are treated as null
+// directions: the minimum-norm least-squares solution is returned, never a
+// regularised/fitted value. Returns the numerical rank (0..3).
+inline int sym3_pseudoinverse(const double a[3][3], double inv[3][3]) {
+  double m[3][3];
+  double v[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) m[i][j] = a[i][j];
+  for (int sweep = 0; sweep < 24; ++sweep) {
+    int p = 0, q = 1;
+    double best = std::fabs(m[0][1]);
+    for (int i = 0; i < 3; ++i)
+      for (int j = i + 1; j < 3; ++j)
+        if (std::fabs(m[i][j]) > best) {
+          best = std::fabs(m[i][j]);
+          p = i;
+          q = j;
+        }
+    if (best == 0.0) break;
+    const double apq = m[p][q];
+    const double theta = (m[q][q] - m[p][p]) / (2.0 * apq);
+    const double t = (theta >= 0.0 ? 1.0 : -1.0) /
+                     (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+    const double c = 1.0 / std::sqrt(t * t + 1.0);
+    const double s = t * c;
+    for (int k = 0; k < 3; ++k) {
+      if (k == p || k == q) continue;
+      const double mkp = m[k][p], mkq = m[k][q];
+      m[k][p] = c * mkp - s * mkq;
+      m[p][k] = m[k][p];
+      m[k][q] = s * mkp + c * mkq;
+      m[q][k] = m[k][q];
+    }
+    const double app = m[p][p], aqq = m[q][q];
+    m[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+    m[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+    m[p][q] = m[q][p] = 0.0;
+    for (int k = 0; k < 3; ++k) {
+      const double vkp = v[k][p], vkq = v[k][q];
+      v[k][p] = c * vkp - s * vkq;
+      v[k][q] = s * vkp + c * vkq;
+    }
+  }
+  const double evals[3] = {m[0][0], m[1][1], m[2][2]};
+  double max_eval = 0.0;
+  for (double x : evals) max_eval = std::fmax(max_eval, std::fabs(x));
+  const double tol = 1e-12 * max_eval;
+  int rank = 0;
+  double keep[3] = {0.0, 0.0, 0.0};
+  for (int k = 0; k < 3; ++k) {
+    if (evals[k] > tol) {
+      keep[k] = 1.0 / evals[k];
+      ++rank;
+    }
+  }
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      double x = 0.0;
+      for (int k = 0; k < 3; ++k) x += v[i][k] * keep[k] * v[j][k];
+      inv[i][j] = x;
+    }
+  return rank;
+}
+
+// Direct least-squares gradient of a scalar sampled at `offsets` relative to
+// the cell centroid. `dq[i]` is q_neighbour - q_center. For a linear field the
+// minimum-norm solution is the exact gradient.
+inline std::array<double, 3> least_squares_gradient(
+    const std::vector<std::array<double, 3>>& offsets,
+    const std::vector<double>& dq, int* rank_out = nullptr) {
+  if (offsets.size() != dq.size())
+    throw S3Error(S3ErrCode::InvalidParameter,
+                  "least-squares stencil size mismatch", "gradient");
+  double ata[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+  double b[3] = {0.0, 0.0, 0.0};
+  for (std::size_t k = 0; k < offsets.size(); ++k) {
+    const std::array<double, 3>& d = offsets[k];
+    for (int i = 0; i < 3; ++i) {
+      b[i] += d[i] * dq[k];
+      for (int j = 0; j < 3; ++j) ata[i][j] += d[i] * d[j];
+    }
+  }
+  double inv[3][3];
+  const int rank = sym3_pseudoinverse(ata, inv);
+  if (rank_out) *rank_out = rank;
+  std::array<double, 3> g = {0.0, 0.0, 0.0};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) g[i] += inv[i][j] * b[j];
+  return g;
+}
+
+// One primitive-variable gradient set for a cell. Component order matches the
+// S2 primitive: rho, u, v, w, p. Defined here because both the least-squares
+// stencil and the MUSCL2 face reconstruction consume it.
+struct PrimitiveGradient {
+  std::array<double, 3> rho{};
+  std::array<double, 3> u{};
+  std::array<double, 3> v{};
+  std::array<double, 3> w{};
+  std::array<double, 3> p{};
+};
+
+// Precomputed cell gradient stencil used by the residual assembler. The
+// pseudoinverse is built once per cell from geometry; each residual stage only
+// performs the neighbour-value accumulation.
+struct GradientStencil {
+  std::vector<long long> cells;
+  std::vector<std::array<double, 3>> offsets;
+  std::array<double, 9> inv{};  // row-major pseudoinverse of A^T A
+  int rank = 0;
+  bool usable() const { return rank > 0; }
+};
+
+inline GradientStencil make_gradient_stencil(
+    const std::vector<long long>& cells,
+    const std::vector<std::array<double, 3>>& offsets) {
+  if (cells.size() != offsets.size())
+    throw S3Error(S3ErrCode::InvalidParameter,
+                  "gradient stencil cell/offset size mismatch", "gradient");
+  GradientStencil out;
+  out.cells = cells;
+  out.offsets = offsets;
+  double ata[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+  for (const std::array<double, 3>& d : offsets)
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) ata[i][j] += d[i] * d[j];
+  double inv[3][3];
+  out.rank = sym3_pseudoinverse(ata, inv);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      out.inv[static_cast<std::size_t>(3 * i + j)] = inv[i][j];
+  return out;
+}
+
+inline std::array<double, 3> apply_gradient_stencil(
+    const GradientStencil& stencil, const double* neighbour_values,
+    double center) {
+  double b[3] = {0.0, 0.0, 0.0};
+  for (std::size_t k = 0; k < stencil.offsets.size(); ++k) {
+    const std::array<double, 3>& d = stencil.offsets[k];
+    const double dq = neighbour_values[k] - center;
+    for (int i = 0; i < 3; ++i) b[i] += d[i] * dq;
+  }
+  std::array<double, 3> g = {0.0, 0.0, 0.0};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      g[i] += stencil.inv[static_cast<std::size_t>(3 * i + j)] * b[j];
+  return g;
+}
+
+inline std::array<double, 3> apply_gradient_stencil(
+    const GradientStencil& stencil, const std::vector<double>& neighbour_values,
+    double center) {
+  if (stencil.cells.size() != neighbour_values.size())
+    throw S3Error(S3ErrCode::InvalidParameter,
+                  "gradient stencil value count mismatch", "gradient");
+  return apply_gradient_stencil(stencil, neighbour_values.data(), center);
+}
+
+// Venkatakrishnan (1995, JCP 118) smooth limiter on the face-normal gradient:
+//   phi(r) = (r^2 + 2r) / (r^2 + r + 2),  phi(r<=0) = 0.
+// phi(2)=1, so a uniform linear field keeps its exact face value. There is no
+// hard clamp. Non-finite inputs are mapped to their limiting values (1 for
+// +inf, 0 otherwise), keeping the result finite and in [0,1].
+inline double venkatakrishnan_limiter(double r) {
+  if (!(r > 0.0)) return 0.0;
+  if (!std::isfinite(r)) return 1.0;
+  const double r2 = r * r;
+  return (r2 + 2.0 * r) / (r2 + r + 2.0);
+}
+
+// One component of MUSCL2 extrapolated to a face. `d` is the signed centroid
+// distance to that face measured along the owner-outward normal `n`; only the
+// face-normal gradient component is limited. `qup` (when non-null) is the cell
+// behind the extrapolated side along the normal: the ratio is additionally
+// bounded by that upwind difference, so a local extremum gets zero slope and
+// the scalar max principle is preserved. A zero normal increment returns the
+// cell value bitwise (uniform-flow identity).
+inline double muscl2_component(double qc, double qn, const double* qup,
+                               double g_dot_n, double d) {
+  const double denom = g_dot_n * d;
+  if (denom == 0.0 || !std::isfinite(denom)) return qc;
+  double r = (qn - qc) / denom;
+  if (qup) r = std::fmin(r, (qc - *qup) / denom);
+  return qc + venkatakrishnan_limiter(r) * denom;
+}
+
+// MUSCL2 face reconstruction with the same contact sensor as S3. `grad0` and
+// `gradp0` are full primitive gradients; `dx0 = x_face - x_cell0` and
+// `dxp = x_face - x_cellp` where the second face is the one incident to the
+// neighbour (important for periodic pairs). Only the normal components are
+// extrapolated and limited; tangential components are not used at a face
+// centroid that shares the cell's tangential coordinate (S4 scope). `q0u` and
+// `qp0u` are optional upwind cell states along -n and +n; when present they
+// bound the limiter ratio against a local extremum (max-principle form).
+inline void reconstruct_face_muscl2(
+    const s2::Primitive& q0, const s2::Primitive& qp0,
+    const PrimitiveGradient& grad0, const PrimitiveGradient& gradp0,
+    const s2::Primitive* q0u, const s2::Primitive* qp0u,
+    const std::array<double, 3>& dx0, const std::array<double, 3>& dxp,
+    const double n[3], s2::Primitive& wL, s2::Primitive& wR,
+    const s2::IdealGas& gas) {
+  {
+    const double drho =
+        std::fabs(qp0.rho - q0.rho) / std::fmax(q0.rho, qp0.rho);
+    const double dp = std::fabs(qp0.p - q0.p) / std::fmax(q0.p, qp0.p);
+    if (drho > kContactDensityJump && dp < kContactPressureRatio * drho) {
+      wL = q0;
+      wR = qp0;
+      return;
+    }
+  }
+  const double d0 = dx0[0] * n[0] + dx0[1] * n[1] + dx0[2] * n[2];
+  const double dp = dxp[0] * n[0] + dxp[1] * n[1] + dxp[2] * n[2];
+  const std::array<double, 3>* gl0[5] = {&grad0.rho, &grad0.u, &grad0.v,
+                                         &grad0.w, &grad0.p};
+  const std::array<double, 3>* glp[5] = {&gradp0.rho, &gradp0.u, &gradp0.v,
+                                         &gradp0.w, &gradp0.p};
+  const double* q0v[5] = {&q0.rho, &q0.u, &q0.v, &q0.w, &q0.p};
+  const double* qpv[5] = {&qp0.rho, &qp0.u, &qp0.v, &qp0.w, &qp0.p};
+  const double* q0uv[5] = {
+      q0u ? &q0u->rho : nullptr, q0u ? &q0u->u : nullptr,
+      q0u ? &q0u->v : nullptr, q0u ? &q0u->w : nullptr,
+      q0u ? &q0u->p : nullptr};
+  const double* qpuv[5] = {
+      qp0u ? &qp0u->rho : nullptr, qp0u ? &qp0u->u : nullptr,
+      qp0u ? &qp0u->v : nullptr, qp0u ? &qp0u->w : nullptr,
+      qp0u ? &qp0u->p : nullptr};
+  double* wlv[5] = {&wL.rho, &wL.u, &wL.v, &wL.w, &wL.p};
+  double* wrv[5] = {&wR.rho, &wR.u, &wR.v, &wR.w, &wR.p};
+  for (int k = 0; k < 5; ++k) {
+    const std::array<double, 3>& g0 = *gl0[k];
+    const std::array<double, 3>& gp = *glp[k];
+    const double g0n = g0[0] * n[0] + g0[1] * n[1] + g0[2] * n[2];
+    const double gpn = gp[0] * n[0] + gp[1] * n[1] + gp[2] * n[2];
+    *wlv[k] = muscl2_component(*q0v[k], *qpv[k], q0uv[k], g0n, d0);
+    *wrv[k] = muscl2_component(*qpv[k], *q0v[k], qpuv[k], gpn, dp);
+  }
+  finish_primitive(wL, gas);
+  finish_primitive(wR, gas);
+  validate_face_state(wL, "owner");
+  validate_face_state(wR, "neighbour");
 }
 
 // Face values at the owner/neighbour interface. `q0/qm1/qm2` are the owner and
@@ -103,8 +353,9 @@ inline void reconstruct_face(const s2::Primitive& q0, const s2::Primitive& qm1,
 }
 
 struct StencilAdj {
-  long long face;
-  long long other;
+  long long face = -1;        // face incident to the cell
+  long long other = -1;       // adjacent cell
+  long long other_face = -1;  // same face, or the periodic partner face
 };
 
 // Stencil helper: choose the cell whose outward normal is most aligned with

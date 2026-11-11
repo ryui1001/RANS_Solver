@@ -77,8 +77,10 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
   }
 
   // Geometry, boundary tables and reconstruction stencils are invariant over
-  // the whole step sequence; build them once and reuse across stages.
-  detail::ResidualAssembler assembler(view, bc, gas);
+  // the whole step sequence; build them once and reuse across stages. The
+  // geometry-aware constructor additionally precomputes the MUSCL2 gradient
+  // stencils; FirstOrder/Upwind4 arithmetic is unchanged.
+  detail::ResidualAssembler assembler(view, bc, gas, geom);
 
   while (true) {
     double dt = control.fixed_dt > 0.0

@@ -76,6 +76,22 @@ bool parse_scheme(const std::string& text, FluxScheme& out) {
   return false;
 }
 
+const char* recon_name(Reconstruction r) {
+  switch (r) {
+    case Reconstruction::FirstOrder: return "FirstOrder";
+    case Reconstruction::Upwind4: return "Upwind4";
+    case Reconstruction::MUSCL2: return "MUSCL2";
+  }
+  return "Unknown";
+}
+
+bool parse_recon(const std::string& text, Reconstruction& out) {
+  if (text == "FirstOrder") { out = Reconstruction::FirstOrder; return true; }
+  if (text == "Upwind4") { out = Reconstruction::Upwind4; return true; }
+  if (text == "MUSCL2") { out = Reconstruction::MUSCL2; return true; }
+  return false;
+}
+
 const char* s3_err_name(S3ErrCode c) {
   switch (c) {
     case S3ErrCode::InvalidParameter: return "InvalidParameter";
@@ -98,6 +114,14 @@ void validate_flux_params(const FluxParams& params) {
   const RusanovParams& u = params.rusanov;
   if (!std::isfinite(u.speed_safety) || !(u.speed_safety >= 1.0))
     fail_params("Rusanov speed_safety must be finite and >= 1");
+  switch (params.recon) {
+    case Reconstruction::FirstOrder:
+    case Reconstruction::Upwind4:
+    case Reconstruction::MUSCL2:
+      break;
+    default:
+      fail_params("unknown reconstruction enum value");
+  }
 }
 
 void validate_step_control(const StepControl& control) {

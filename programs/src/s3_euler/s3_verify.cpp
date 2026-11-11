@@ -343,7 +343,8 @@ void accumulate_error(double q, double qe, double V, double& l1, double& l2,
 }
 
 Metrics evaluate_case(const Cfg& cfg_in, FluxScheme scheme,
-                      const std::string& unit_cube) {
+                      const std::string& unit_cube,
+                      Reconstruction recon = Reconstruction::Upwind4) {
   Cfg cfg = cfg_in;
   if (cfg.T <= 0.0) cfg.T = default_T(cfg);
   const s2::IdealGas gas{kGamma, 287.05};
@@ -352,6 +353,7 @@ Metrics evaluate_case(const Cfg& cfg_in, FluxScheme scheme,
   std::vector<s2::Conservative> states = data.initial;
 
   FluxParams params;
+  params.recon = recon;
   s2::Diagnostics diag;
   Metrics m;
 
@@ -621,13 +623,16 @@ struct ResidSummary {
   double total_area = 0.0;
 };
 
-ResidSummary residual_summary(const CaseData& data, FluxScheme scheme) {
+ResidSummary residual_summary(const CaseData& data, FluxScheme scheme,
+                              Reconstruction recon) {
   const s2::IdealGas gas{kGamma, 287.05};
   FluxParams params;
+  params.recon = recon;
   s2::Diagnostics diag;
   ResidSummary r;
-  std::vector<s2::Flux> res = assemble_residual(
-      data.bundle.view, data.initial, gas, scheme, params, data.bundle.bc, diag);
+  std::vector<s2::Flux> res =
+      assemble_residual(data.bundle.view, data.bundle.geom, data.initial, gas,
+                        scheme, params, data.bundle.bc, diag);
   double mm[3] = {0, 0, 0};
   double p0 = kP0;
   for (const s2::Flux& f : res) {
@@ -666,12 +671,14 @@ double median(std::vector<double> v) {
 }
 
 double measure_step_time(const Cfg& cfg_in, FluxScheme scheme,
-                         long long* faces_per_step) {
+                         long long* faces_per_step,
+                         Reconstruction recon = Reconstruction::Upwind4) {
   Cfg cfg = cfg_in;
   const s2::IdealGas gas{kGamma, 287.05};
   const CaseData data = prepare_case(cfg, "");
   std::vector<double> samples;
   FluxParams params;
+  params.recon = recon;
   for (int rep = 0; rep < 5; ++rep) {
     std::vector<s2::Conservative> states = data.initial;
     s2::Diagnostics diag;
@@ -805,10 +812,6 @@ void emit_series(s1::Json& j, const Series& s) {
 
 namespace {
 
-const char* recon_name(Reconstruction r) {
-  return r == Reconstruction::Upwind4 ? "Upwind4" : "FirstOrder";
-}
-
 // Record-only fit of the amplitude exponent p in e ~ eps^p, from the two
 // measured L2 errors (1e-4, 1e-5): p = log(e1/e2) / log(eps1/eps2).
 // acceptance.py does not read this; the gate reads rho_ratio only.
@@ -847,7 +850,7 @@ std::string run_epsilon_grid_json(const VerifyOptions& opt) {
     cfg.id = "V5";
     cfg.n = n;
     cfg.eps = eps;
-    return evaluate_case(cfg, scheme, std::string());
+    return evaluate_case(cfg, scheme, std::string(), opt.reconstruction);
   };
 
   s1::Json j;
@@ -863,7 +866,7 @@ std::string run_epsilon_grid_json(const VerifyOptions& opt) {
   j.endArr();
   j.key("cfl"); j.value(0.5);
   j.key("flux_params"); j.obj();
-  j.key("recon"); j.value(recon_name(params.recon));
+  j.key("recon"); j.value(recon_name(opt.reconstruction));
   j.key("roe_entropy_fix_coeff"); j.value(params.roe.entropy_fix_coeff);
   j.key("roe_fix_acoustic_only"); j.value(params.roe.fix_acoustic_only);
   j.key("rusanov_speed_safety"); j.value(params.rusanov.speed_safety);
@@ -944,7 +947,8 @@ std::string run_verification_json(const VerifyOptions& opt) {
                  double cfl = 0.5) {
     std::ostringstream key;
     key << id << ":" << n << ":" << scheme_name(scheme) << ":" << eps << ":"
-        << beta << ":" << rho_base << ":" << T << ":" << cfl;
+        << beta << ":" << rho_base << ":" << T << ":" << cfl << ":"
+        << recon_name(opt.reconstruction);
     auto it = cache.find(key.str());
     if (it != cache.end()) return it->second;
     Cfg cfg;
@@ -956,7 +960,8 @@ std::string run_verification_json(const VerifyOptions& opt) {
     cfg.T = T;
     cfg.cfl = cfl;
     Metrics m = evaluate_case(cfg, scheme,
-                              id == "V7" ? opt.unit_cube : std::string());
+                              id == "V7" ? opt.unit_cube : std::string(),
+                              opt.reconstruction);
     cache.emplace(key.str(), m);
     return m;
   };
@@ -964,13 +969,18 @@ std::string run_verification_json(const VerifyOptions& opt) {
   s1::Json j;
   j.obj();
   j.key("tool"); j.value("s3_euler_cli");
-  j.key("stage"); j.value("S3-IMPLEMENT");
+  // S3 (Upwind4) and S4 (MUSCL2) share this harness. The metadata names the
+  // criteria document actually exercised; S3 output stays byte-identical.
+  const bool s4_run = opt.reconstruction == Reconstruction::MUSCL2;
+  j.key("stage"); j.value(s4_run ? "S4-IMPLEMENT" : "S3-IMPLEMENT");
   j.key("criteria_status"); j.value("human_approved");
-  j.key("criteria_document"); j.value("docs/s3_criteria_proposal.md");
+  j.key("criteria_document");
+  j.value(s4_run ? "docs/s4_criteria_proposal.md"
+                 : "docs/s3_criteria_proposal.md");
   j.key("scheme_default"); j.value("none");
   j.key("central_flux_scope"); j.value("diagnostic_only");
   j.key("flux_params"); j.obj();
-  j.key("recon"); j.value(recon_name(params.recon));
+  j.key("recon"); j.value(recon_name(opt.reconstruction));
   j.key("roe_entropy_fix_coeff"); j.value(params.roe.entropy_fix_coeff);
   j.key("roe_fix_acoustic_only"); j.value(params.roe.fix_acoustic_only);
   j.key("rusanov_speed_safety"); j.value(params.rusanov.speed_safety);
@@ -1158,7 +1168,7 @@ std::string run_verification_json(const VerifyOptions& opt) {
     const std::string key = rc.id + "_n" + std::to_string(cfg.n);
     j.key(key); j.obj();
     for (FluxScheme s : diss) {
-      ResidSummary r = residual_summary(data, s);
+      ResidSummary r = residual_summary(data, s, opt.reconstruction);
       j.key(scheme_name(s)); j.obj();
       j.key("max_abs_component"); j.value(r.max_abs_component);
       j.key("max_over_flux"); j.value(r.max_over_flux);
@@ -1233,7 +1243,8 @@ std::string run_verification_json(const VerifyOptions& opt) {
     j.key("schemes"); j.obj();
     for (FluxScheme s : diss) {
       long long faces = 0;
-      const double tstep = measure_step_time(cfg, s, &faces);
+      const double tstep =
+          measure_step_time(cfg, s, &faces, opt.reconstruction);
       j.key(scheme_name(s)); j.obj();
       j.key("t_step_median"); j.value(tstep);
       j.key("n_flux_faces_per_step"); j.value(faces);

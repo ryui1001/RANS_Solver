@@ -144,3 +144,29 @@ S10は未着手。ローカルコミットのみで、pushは行っていない�
   S3 criteriaは`docs/s3_criteria_proposal.md`のSHA256で承認し、
   `numerical_verification.toml`はdraft/uneditedのまま（S3-P-03）。
   本番デフォルトは別途人間判断（`pending_human_decision`）。S10未着手、pushなし。
+
+## S4 implementation（2026-11-12）
+
+S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal のみ）
+を実装した。`Reconstruction::MUSCL2`はselectableで、S3のUpwind4と公開APIは
+維持する。本番デフォルトは未設定（`production_default = pending_human_decision`）。
+詳細は`docs/s4_implementation.md`。
+
+- 実行: configure/build exit 0。`ctest -L s1` 14/14、`-L s2` 7/7、
+  `-L s3` 10/10、`-L s4` 6/6（S4 5件＋fixture）pass、skipなし。
+  S3 acceptance再確認は`ACCEPTANCE PASS`（S3の閾値・ケースは不変）。
+- S4 acceptanceは**BLOCKED**。`failed_required_ids = ["S4-A-02","S4-A-03"]`。
+  A-02 V5の`p_obs_min`はrho/pressureとも1.71210（閾値1.9）、
+  A-03 V6はrho 1.77519 / pressure 1.71194（閾値1.8）。A-01/A-04/A-05、
+  I/R/C/Eはpass。E-02とK-01はrecord only。
+- 原因: 承認済みstrict VK（ε=0）は滑らかな極値で勾配を0にして次数を落とす。
+  精度保持VK（ε>0）は次数を回復するが、S4-C-01のstrict scalar max principle
+  （1e-12）に反する新極値（~1e-6）を作る。承認済み範囲で両立する実装はない。
+  閾値・ケース・格子・最終時刻は変更せず、出力に合わせた補正もしない。
+- 裁定: S4-P-02の「S1/S2/S3 tracked source変更0」は実装プロンプト§2
+  （MUSCL2を`s3_euler`内に追加）と矛盾するため、S1/S2不変・S3 unit test不変・
+  S3 gate PASS・CMake additiveの読みで評価した。S4-P-04の「default reconなし」
+  はS3互換のUpwind4 defaultを維持し、MUSCL2を明示指定・記録する読みで評価した。
+  両裁定は`results/S4/acceptance.json`にも記録する。
+- S4 criteriaのSHA256は`6046...`、TOMLはdraft/未編集。ローカルコミットのみ、
+  pushなし。S10/GPPSは未着手。A-02/A-03とC-01のtradeoffは人間の判断を要する。

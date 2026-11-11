@@ -47,6 +47,37 @@ STRESS_MIN_RATIO = 0.05      # S3-S-03
 ACC_MATERIAL = 1.2            # S3-S-02
 COST_MATERIAL = 1.3           # S3-S-04
 
+# S4 thresholds (docs/s4_criteria_proposal.md, human approved 2026-11-11,
+# SHA256 6046762344e545fbb9f1416c8af545d05f54bd2efc3071b5b3f035f778bc6ee7).
+S4_FROZEN_SHA256 = "6046762344e545fbb9f1416c8af545d05f54bd2efc3071b5b3f035f778bc6ee7"
+S4_REVERSAL_TOL = 1e-14        # S4-I-02 (gradient exactness is exact here)
+S4_IDENTITY_TOL = 0.0          # S4-I-01/02 strict identities
+S4_CONSERVATION_TOL = 1e-12    # S4-R-02
+S4_CLOSURE_TOL = 1e-12         # S4-R-01, S4-R-03
+S4_BOUND_TOL = 1e-12           # S4-C-01 scalar max principle
+S4_CONTACT_PU_TOL = 1e-2       # S4-C-02/03
+S4_CONTACT_RHO_TOL = 1e-12     # S4-C-02/03
+S4_VORTEX_TOL = 1e-2           # S4-C-03
+S4_CENTER_TOL = 1.0            # S4-C-02/03
+S4_ORDER_V4 = 1.9              # S4-A-01
+S4_ORDER_V5 = 1.9              # S4-A-02
+S4_ORDER_V6 = 1.8              # S4-A-03
+S4_EPS_LO, S4_EPS_HI = 9.5, 10.5  # S4-A-05
+S4_REFINE_RATIO = 1.05         # S4-A-04
+S4_ENTROPY_DRIFT_TOL = 5e-2    # S4-E-01
+S4_TIME_ORDER_LO, S4_TIME_ORDER_HI = 1.8, 2.2  # S4-R-04
+
+S4_REQUIRED = [
+    "S4-P-01", "S4-P-02", "S4-P-03", "S4-P-04",
+    *[f"S4-I-{i:02d}" for i in range(1, 6)],
+    *[f"S4-R-{i:02d}" for i in range(1, 5)],
+    *[f"S4-C-{i:02d}" for i in range(1, 5)],
+    *[f"S4-A-{i:02d}" for i in range(1, 6)],
+    "S4-E-01",
+]
+S4_RECORD_ONLY = ["S4-E-02", "S4-K-01"]
+S4_GATE_RECON = "MUSCL2"
+
 # Required IDs from the approved criteria document, section 9. Embedded here so
 # the gate does not depend on an external policy file (which is absent in this
 # checkout). S3-E-02 is record-only and S3-E-03 is outside the gate.
@@ -141,7 +172,12 @@ def main():
     ap.add_argument("--build", default=None)
     ap.add_argument("--rerun", action="store_true",
                     help="re-run the two CLIs even when their JSON exists")
+    ap.add_argument("--stage", choices=["s3", "s4"], default="s3",
+                    help="criteria stage to gate (default s3, preserves S3)")
     args = ap.parse_args()
+
+    if args.stage == "s4":
+        return main_s4(args)
 
     repo = Path(args.repo).resolve()
     out = Path(args.out).resolve()
@@ -1109,6 +1145,576 @@ def main():
     for item in R.items:
         if item["status"] != "pass":
             print("  FAIL", item["id"], json.dumps(item["measurement"])[:400])
+    return 0 if criteria_ok else 1
+
+
+def main_s4(args):
+    """S4 criteria gate (MUSCL2 + least-squares + Venkatakrishnan limiter).
+
+    This branch reuses the S3 driver's measurement/plumbing helpers but applies
+    only the approved S4 thresholds. It does not read, rewrite or relax any S3
+    threshold. A failed condition is reported as fail; the S4 criteria text is
+    read only and its SHA256 is cited.
+    """
+    repo = Path(args.repo).resolve()
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    verify_path = out / "verify.json"
+    identity_path = out / "identity.json"
+    scalar_path = out / "scalar_advection.json"
+    build = Path(args.build) if args.build else None
+
+    # Make the three measurement files exist (normally produced by ctest -L s4).
+    cli_checks = []
+    jobs = [
+        ("verify", ["verify", "--recon", S4_GATE_RECON, "--out",
+                    str(verify_path)], verify_path),
+        ("s4-identity", ["s4-identity", "--out", str(identity_path)],
+         identity_path),
+        ("s4-scalar-advection", ["s4-scalar-advection", "--out",
+                                 str(scalar_path)], scalar_path),
+    ]
+    for name, suffix, path in jobs:
+        if not args.cli or (not args.rerun and path.exists()):
+            continue
+        cmd = [args.cli] + suffix
+        if name == "verify" and args.fixture:
+            cmd += ["--unit-cube", args.fixture]
+        code, _ = run(cmd, cwd=str(repo))
+        cli_checks.append({"command": "s3_euler_cli " + " ".join(suffix),
+                           "executed": True, "exit_code": code})
+        if code != 0:
+            print(f"FATAL: {name} CLI failed")
+            return 1
+    for path in (verify_path, identity_path, scalar_path):
+        if not path.exists():
+            print(f"FATAL: missing {path}")
+            return 1
+
+    verify = load(verify_path)
+    ident = load(identity_path)
+    scalar = load(scalar_path)
+
+    R = Results()
+    evidence = "results/S4/verify.json"
+    iev = "results/S4/identity.json"
+    sev = "results/S4/scalar_advection.json"
+
+    def git_lines(*paths):
+        c, t = run(["git", "-C", str(repo), "diff", "--name-only", "--",
+                    *paths])
+        return c, [l for l in t.splitlines() if l.strip()]
+
+    # ------------------------------------------------------------------ Tier 0
+    needed = {"s4_reconstruct_tests", "s4_limiter_boundedness_tests",
+              "s4_identity_cli", "s4_scalar_advection_cli",
+              "s4_verification_full"}
+    if build is not None:
+        code, txt = run(["ctest", f"--test-dir={build}", "-N", "-L", "s4"])
+        names = re.findall(r"Test\s+#\d+:\s+(\S+)", txt)
+        missing = sorted(needed - set(names))
+        listed = re.search(r"Total Tests:\s+(\d+)", txt)
+    else:
+        code, txt, missing, listed = 0, "", [], None
+    s4_ok, s4_info = ctest_log_ok(out / "ctest_s4.log", "s4")
+    p01 = (s4_ok and code == 0 and not missing
+           and (listed is None or int(listed.group(1)) >= len(needed)))
+    R.add("S4-P-01", p01,
+          {"registered_tests": listed.group(1) if listed else None,
+           "missing": missing, "ctest": s4_info,
+           "note": "all S4 unit/identity/verification tests executed, no skip"},
+          "results/S4/ctest_s4.log")
+
+    # P-02: additive only. The criteria row and the implementation prompt
+    # conflict: the row says S1/S2/S3 tracked source change 0, while the
+    # approved implementation §2 puts MUSCL2 inside programs/src/s3_euler.
+    # Applied reading: S1/S2 untouched, S3 unit tests untouched, S3 gate still
+    # passes, CMake additions only. Recorded below and escalated as a ruling.
+    _, changed_s12 = git_lines(
+        "programs/src/s1_mesh", "programs/src/s2_flux",
+        "programs/tests/unit/s2_state_tests.cpp",
+        "programs/tests/unit/s2_flux_tests.cpp",
+        "programs/tests/unit/s2_residual_tests.cpp",
+        "programs/tests/unit/s2_mesh_view_tests.cpp",
+        "programs/tests/unit/s2_test_util.hpp", "programs/tests/smoke")
+    c, cmake_diff = run(["git", "-C", str(repo), "diff", "--unified=0", "--",
+                         "programs/CMakeLists.txt"])
+    cmake_removed = [l for l in cmake_diff.splitlines()
+                     if l.startswith("-") and not l.startswith("---")]
+    _, unit_changed = git_lines("programs/tests/unit")
+    changed_s3_unit = [p for p in unit_changed if "s3_" in Path(p).name]
+    s3_ok_log, s3_info = ctest_log_ok(out / "ctest_s3.log", "s3")
+    p02 = (not changed_s12 and not cmake_removed and not changed_s3_unit
+           and s3_ok_log)
+    R.add("S4-P-02", p02,
+          {"s1_s2_changed_tracked": changed_s12,
+           "s3_unit_tests_changed_tracked": changed_s3_unit,
+           "cmake_removed_lines": len(cmake_removed),
+           "s3_regression_ctest": s3_info,
+           "applied_reading": ("S1/S2 untouched; S3 unit tests untouched; "
+                               "S3 gate still passes; CMake additions only. "
+                               "MUSCL2 necessarily lives in the shared "
+                               "s3_euler harness (implementation §2).")},
+          "results/S4/static_checks.json")
+
+    # P-03: TOML stays draft/unedited; criteria hash is the approved S4 text.
+    toml_hash = sha256(repo / args.toml)
+    _, toml_changed = git_lines(
+        "programs/tests/criteria/numerical_verification.toml")
+    toml_text = (repo / args.toml).read_text()
+    toml_draft = re.search(r'status\s*=\s*"draft"', toml_text) is not None
+    criteria_hash = sha256(repo / args.criteria)
+    meta_ok = (verify.get("criteria_status") == "human_approved"
+               and verify.get("criteria_document") ==
+               "docs/s4_criteria_proposal.md"
+               and verify.get("stage") == "S4-IMPLEMENT"
+               and verify.get("flux_params", {}).get("recon") ==
+               S4_GATE_RECON)
+    identity_ok = (ident.get("stage") == "S4-IDENTITY"
+                   and ident.get("recon") == S4_GATE_RECON)
+    scalar_stage_ok = (scalar.get("stage") == "S4-C-01"
+                       and scalar.get("recon") == S4_GATE_RECON)
+    p03 = (not toml_changed and toml_draft
+           and criteria_hash == S4_FROZEN_SHA256
+           and meta_ok and identity_ok and scalar_stage_ok)
+    R.add("S4-P-03", p03,
+          {"toml_sha256": toml_hash, "toml_unchanged": not toml_changed,
+           "toml_status_still_draft": toml_draft,
+           "criteria_sha256": criteria_hash,
+           "criteria_hash_matches_approved": criteria_hash ==
+           S4_FROZEN_SHA256,
+           "verify_metadata": {"stage": verify.get("stage"),
+                               "criteria_document":
+                                   verify.get("criteria_document"),
+                               "recon": verify.get("flux_params", {}).get(
+                                   "recon")},
+           "identity_stage": ident.get("stage"),
+           "scalar_stage": scalar.get("stage")},
+          "results/S4/criteria_hashes.json")
+
+    # P-04: S4 recon is explicit; MUSCL2 is never the implicit default, and the
+    # S3 Upwind4 default remains untouched for S3 compatibility.
+    hdr = (repo / "programs/src/s3_euler/s3_euler.hpp").read_text()
+    cli_src = (repo / "programs/src/s3_euler/s3_cli.cpp").read_text()
+    no_muscl2_default = "recon = Reconstruction::MUSCL2" not in hdr
+    s3_default_kept = "recon = Reconstruction::Upwind4" in hdr
+    explicit_cli = ("--recon" in cli_src and "parse_recon" in cli_src)
+    explicit_record = (verify.get("flux_params", {}).get("recon") ==
+                       S4_GATE_RECON
+                       and ident.get("recon") == S4_GATE_RECON
+                       and scalar.get("recon") == S4_GATE_RECON)
+    s3v_path = repo / "results/S3/verify.json"
+    s3_recon = None
+    if s3v_path.exists():
+        s3_recon = json.loads(s3v_path.read_text()).get(
+            "flux_params", {}).get("recon")
+    separated = s3_recon in (None, "Upwind4")
+    p04 = (no_muscl2_default and s3_default_kept and explicit_cli
+           and explicit_record and separated)
+    R.add("S4-P-04", p04,
+          {"implicit_muscl2_default": not no_muscl2_default,
+           "s3_upwind4_default_preserved": s3_default_kept,
+           "explicit_recon_cli": explicit_cli,
+           "recorded_recon": verify.get("flux_params", {}).get("recon"),
+           "s3_verify_recon": s3_recon,
+           "applied_reading": ("No implicit MUSCL2 selection: S4 runs pass "
+                               "--recon MUSCL2 and record it. FluxParams keeps "
+                               "the S3 Upwind4 default so S3 behaviour is "
+                               "unchanged.")},
+          evidence)
+
+    # ------------------------------------------------------------------ Tier 1
+    r = ident["S4-I-01"]
+    R.add("S4-I-01", bool(r["pass"]) and bool(r["components_exact"])
+          and r["states"] == 1, r, iev)
+    r = ident["S4-I-02"]
+    R.add("S4-I-02", bool(r["pass"]) and bool(r["gradient_exact"])
+          and bool(r["face_exact"]) and r["gradient_rank"] == 3, r, iev)
+    r = ident["S4-I-03"]
+    R.add("S4-I-03", bool(r["pass"]) and bool(r["finite"])
+          and bool(r["positive"]) and not r["clipping"], r, iev)
+    r = ident["S4-I-04"]
+    R.add("S4-I-04", bool(r["pass"]) and r["geometry_code"] ==
+          "InvalidParameter" and r["volume_code"] == "InvalidParameter"
+          and bool(r["abort_recorded"]) and not r["clipping"], r, iev)
+    r = ident["S4-I-05"]
+    R.add("S4-I-05", bool(r["pass"]) and bool(r["nonnegative_finite"])
+          and bool(r["negative_maps_to_zero"]) and bool(r["phi_at_2_is_1"]),
+          r, iev)
+
+    # ------------------------------------------------------------------ Tier 2
+    resid = verify["residual"]
+    rr = resid["V1_n32"]["Roe"]
+    rr2 = resid["V1_n64"]["Roe"]
+    rr7 = resid["V7_n1"]["Roe"]
+    r01 = (rr["max_abs_component"] == 0.0 and rr["max_over_flux"] == 0.0
+           and rr2["max_abs_component"] == 0.0
+           and rr2["max_over_flux"] == 0.0 and rr7["max_over_flux"] == 0.0)
+    R.add("S4-R-01", r01,
+          {"V1_n32_max_over_flux": rr["max_over_flux"],
+           "V1_n64_max_over_flux": rr2["max_over_flux"],
+           "V7_n1_max_over_flux": rr7["max_over_flux"]}, evidence)
+
+    cases = verify["cases"]
+    r02_meas = {}
+    r02 = True
+    for cid in ["V1", "V2", "V3", "V4", "V5", "V6", "V7"]:
+        m = cases[cid]["schemes"]["Roe"]
+        r02_meas[cid] = {"d_mass": m["d_mass"],
+                         "d_energy": m["d_energy"],
+                         "steps": m["steps"],
+                         "last_step_adjusted": m["last_step_adjusted"]}
+        r02 = r02 and (m["d_mass"] <= S4_CONSERVATION_TOL
+                       and m["d_energy"] <= S4_CONSERVATION_TOL)
+    R.add("S4-R-02", r02, r02_meas, evidence)
+
+    r03 = (rr7["wall_momentum_rel"] <= S4_CLOSURE_TOL
+           and rr7["total_area"] > 0.0)
+    R.add("S4-R-03", r03,
+          {"wall_momentum_rel": rr7["wall_momentum_rel"],
+           "total_area": rr7["total_area"]}, evidence)
+
+    sk = verify["scalar_rk2"]
+    r04 = (len(sk["p_obs"]) >= 2
+           and all(S4_TIME_ORDER_LO <= p <= S4_TIME_ORDER_HI
+                   for p in sk["p_obs"]))
+    R.add("S4-R-04", r04,
+          {"n": sk["n"], "errors": sk["errors"], "p_obs": sk["p_obs"]},
+          evidence)
+
+    # ------------------------------------------------------------------ Tier 3
+    s4_c01 = bool(scalar.get("pass"))
+    for run_i in scalar["runs"]:
+        s4_c01 = s4_c01 and (run_i["min_ratio"] >= 1.0 - S4_BOUND_TOL
+                             and run_i["max_ratio"] <= 1.0 + S4_BOUND_TOL
+                             and not run_i["new_extremum"])
+    R.add("S4-C-01", s4_c01,
+          {"runs": scalar["runs"],
+           "threshold": {"min_ratio_min": 1.0 - S4_BOUND_TOL,
+                        "max_ratio_max": 1.0 + S4_BOUND_TOL}}, sev)
+
+    def contact_ok(cid):
+        m = cases[cid]["schemes"]["Roe"]
+        ok = (not m["aborted"]
+              and m["max_u_over_a0"] <= S4_CONTACT_PU_TOL
+              and m["max_p_dev"] <= S4_CONTACT_PU_TOL
+              and m["min_rho_ratio"] >= 1.0 - S4_CONTACT_RHO_TOL
+              and m["max_rho_ratio"] <= 1.0 + S4_CONTACT_RHO_TOL
+              and not m["density_new_extremum"]
+              and m["contact_center_drift"] <= S4_CENTER_TOL)
+        return ok, {"max_u_over_a0": m["max_u_over_a0"],
+                    "max_p_dev": m["max_p_dev"],
+                    "min_rho_ratio": m["min_rho_ratio"],
+                    "max_rho_ratio": m["max_rho_ratio"],
+                    "density_new_extremum": m["density_new_extremum"],
+                    "contact_center_drift": m["contact_center_drift"]}
+    ok2, meas2 = contact_ok("V2")
+    ok3, meas3 = contact_ok("V3")
+    # The approved S4-C-02 row covers both the stationary (V2) and moving (V3)
+    # contact cases; unlike S3, S4 does not split them into two IDs.
+    R.add("S4-C-02", ok2 and ok3, {"V2": meas2, "V3": meas3}, evidence)
+
+    m6 = cases["V6"]["schemes"]["Roe"]
+    c03 = (not m6["aborted"]
+           and m6["min_rho_ratio"] >= 1.0 - S4_VORTEX_TOL
+           and m6["max_rho_ratio"] <= 1.0 + S4_VORTEX_TOL
+           and m6["min_p_ratio"] >= 1.0 - S4_VORTEX_TOL
+           and m6["max_p_ratio"] <= 1.0 + S4_VORTEX_TOL
+           and not m6["density_new_extremum"]
+           and m6["vortex_center_drift"] <= S4_CENTER_TOL)
+    R.add("S4-C-03", c03,
+          {"min_rho_ratio": m6["min_rho_ratio"],
+           "max_rho_ratio": m6["max_rho_ratio"],
+           "min_p_ratio": m6["min_p_ratio"],
+           "max_p_ratio": m6["max_p_ratio"],
+           "density_new_extremum": m6["density_new_extremum"],
+           "vortex_center_drift": m6["vortex_center_drift"]}, evidence)
+
+    ina = verify["inadmissible"]["Roe"]
+    c04 = (bool(ina["aborted"]) and bool(ina["state_unchanged"])
+           and not ina["clipping"] and ina["abort_cell"] >= 0
+           and "stage 1" in ina["abort_detail"]
+           and bool(ident["S4-I-04"]["abort_recorded"]))
+    R.add("S4-C-04", c04, ina, evidence)
+
+    # ------------------------------------------------------------------ Tier 4
+    conv = verify["convergence"]
+    v5p = conv["V5_pressure"]
+    v6p = conv["V6_pressure"]
+
+    srs = conv["V4"]["Roe"]
+    a01 = (srs["p_obs_min"] >= S4_ORDER_V4 and srs["monotone"])
+    R.add("S4-A-01", a01,
+          {"p_obs_min": srs["p_obs_min"], "p_obs": srs["p_obs"],
+           "monotone": srs["monotone"], "errors": srs["errors"],
+           "threshold": S4_ORDER_V4}, evidence)
+
+    a02_meas = {"density": conv["V5"]["Roe"], "pressure": v5p["Roe"]}
+    a02 = all(s["p_obs_min"] >= S4_ORDER_V5 and s["monotone"]
+              for s in (conv["V5"]["Roe"], v5p["Roe"]))
+    a02_meas["threshold"] = S4_ORDER_V5
+    R.add("S4-A-02", a02, a02_meas, evidence)
+
+    a03_meas = {"density": conv["V6"]["Roe"], "pressure": v6p["Roe"]}
+    a03 = all(s["p_obs_min"] >= S4_ORDER_V6 and s["monotone"]
+              for s in (conv["V6"]["Roe"], v6p["Roe"]))
+    a03_meas["threshold"] = S4_ORDER_V6
+    R.add("S4-A-03", a03, a03_meas, evidence)
+
+    a04_meas = {}
+    a04 = True
+    for name, srs in (("V4_density", conv["V4"]["Roe"]),
+                      ("V5_density", conv["V5"]["Roe"]),
+                      ("V5_pressure", v5p["Roe"]),
+                      ("V6_density", conv["V6"]["Roe"]),
+                      ("V6_pressure", v6p["Roe"])):
+        a04_meas[name] = {"ratio_1": srs["ratio_1"],
+                          "ratio_2": srs["ratio_2"],
+                          "monotone": srs["monotone"]}
+        a04 = a04 and (srs["ratio_1"] >= S4_REFINE_RATIO
+                       and srs["ratio_2"] >= S4_REFINE_RATIO
+                       and srs["monotone"])
+    R.add("S4-A-04", a04, a04_meas, evidence)
+
+    eps = verify["epsilon_scaling"]["Roe"]
+    a05 = (S4_EPS_LO <= eps["rho_ratio"] <= S4_EPS_HI
+           and S4_EPS_LO <= eps["p_ratio"] <= S4_EPS_HI)
+    R.add("S4-A-05", a05,
+          {"rho_ratio": eps["rho_ratio"], "p_ratio": eps["p_ratio"],
+           "band": [S4_EPS_LO, S4_EPS_HI],
+           "entropy_drift_1e4": eps["entropy_drift_1e4"],
+           "entropy_drift_1e5": eps["entropy_drift_1e5"]}, evidence)
+
+    # ------------------------------------------------------------------ Tier 5
+    es = verify["entropy_series"]["Roe"]
+    drift = es["drift"]
+    noninc = all(drift[i + 1] <= drift[i] + 1e-12
+                 for i in range(len(drift) - 1))
+    e01 = (drift[-1] <= S4_ENTROPY_DRIFT_TOL and noninc)
+    R.add("S4-E-01", e01,
+          {"n": es["n"], "drift": drift,
+           "initial_projection": es["initial_projection"],
+           "nonincreasing": noninc,
+           "threshold": S4_ENTROPY_DRIFT_TOL}, evidence)
+
+    # E-02 is record-only: V5 entropy drift at both epsilons.
+    R.add("S4-E-02", True,
+          {"record_only": True,
+           "epsilon_scaling_scheme": "Roe",
+           "entropy_drift_1e4": eps["entropy_drift_1e4"],
+           "entropy_drift_1e5": eps["entropy_drift_1e5"],
+           "note": "record-only; not a gate"}, evidence)
+
+    # ------------------------------------------------------------------ Tier 6
+    s3v = None
+    s3v_path = repo / "results/S3/verify.json"
+    if s3v_path.exists():
+        s3v = json.loads(s3v_path.read_text())
+    k01 = {"record_only": True,
+           "gate_recon": S4_GATE_RECON,
+           "s4": {"V4_density": conv["V4"]["Roe"],
+                  "V6_density": conv["V6"]["Roe"],
+                  "V6_pressure": v6p["Roe"]}}
+    k01["s3_upwind4_available"] = s3v is not None
+    if s3v is not None:
+        c3 = s3v["convergence"]
+        k01["s3_upwind4"] = {"V4_density": c3["V4"]["Roe"],
+                             "V6_density": c3["V6"]["Roe"],
+                             "V6_pressure": c3["V6_pressure"]["Roe"]}
+        k01["note"] = ("Upwind4 (4th order, S3) vs MUSCL2 (2nd order, S4) on "
+                       "the same approved cases; no gate.")
+    else:
+        k01["note"] = "S3 comparison JSON absent; S4 values recorded only."
+    R.add("S4-K-01", True, k01, evidence)
+
+    # --------------------------------------------------------------- plumbing
+    checks = list(cli_checks)
+    if build is not None:
+        checks.append({"command": f"ctest --test-dir {build} -N -L s4",
+                       "executed": True, "exit_code": code,
+                       "success": code == 0})
+    for name in ["configure", "build", "ctest_s1", "ctest_s2", "ctest_s3",
+                 "ctest_s4"]:
+        code_l, text_l = parse_log_exit(out / f"{name}.log")
+        cmd_map = {
+            "configure": "cmake -S programs -B <build> -G Ninja",
+            "build": "cmake --build <build> -j",
+            "ctest_s1": "ctest --test-dir <build> -L s1",
+            "ctest_s2": "ctest --test-dir <build> -L s2",
+            "ctest_s3": "ctest --test-dir <build> -L s3",
+            "ctest_s4": "ctest --test-dir <build> -L s4",
+        }
+        success = code_l == 0
+        if name == "configure":
+            success = success and "Configuring done" in text_l and \
+                "Generating done" in text_l
+        elif name == "build":
+            success = success and "FAILED" not in text_l
+        else:
+            got = re.search(
+                r"(\d+)% tests passed(?:, (\d+) tests failed)? out of (\d+)",
+                text_l)
+            failed_n = int(got.group(2)) if (got and got.group(2)) else 0
+            success = success and got is not None and failed_n == 0 \
+                and "***Failed" not in text_l and "Not Run" not in text_l
+        checks.append({"command": cmd_map[name],
+                       "executed": code_l is not None,
+                       "exit_code": code_l, "success": bool(success),
+                       "evidence": str(out / f"{name}.log")})
+
+    structural_ids = ("S4-P-01", "S4-P-02", "S4-P-03", "S4-P-04")
+    structural_ok = all(r["status"] == "pass" for r in R.items
+                        if r["id"] in structural_ids)
+    required_ok = all(r["status"] == "pass" for r in R.items
+                      if r["id"] in S4_REQUIRED)
+    criteria_ok = bool(R.ok and required_ok)
+    failed_required = [r["id"] for r in R.items
+                       if r["id"] in S4_REQUIRED and r["status"] != "pass"]
+    build_passed = all(c.get("success", False) for c in checks
+                       if c["command"].startswith("cmake")
+                       or c["command"].startswith("ctest --test-dir"))
+    tests_passed = bool(build_passed and s4_ok)
+    implementation_complete = bool(build_passed and tests_passed
+                                   and structural_ok)
+
+    rulings = [
+        ("S4-P-02 text ('S1/S2/S3 tracked source change 0') conflicts with "
+         "the approved implementation §2, which places MUSCL2 in the shared "
+         "s3_euler harness. Applied reading: S1/S2 untouched, S3 unit tests "
+         "untouched, S3 gate still passes, CMake additions only. Cost if "
+         "wrong: a literal reading would mark P-02 fail, but S4 cannot be "
+         "implemented without touching that harness."),
+        ("S4-P-04 text ('no default recon') conflicts with S3 compatibility: "
+         "FluxParams keeps the S3 Upwind4 default and the verify CLI defaults "
+         "to Upwind4. Applied reading: MUSCL2 is never implicit; S4 runs pass "
+         "--recon MUSCL2 and record it. Cost if wrong: a literal reading would "
+         "mark P-04 fail and removing the default would regress S3."),
+        ("S4-A-02/A-03 fail under the approved strict Venkatakrishnan "
+         "limiter (epsilon=0). The accuracy-preserving epsilon>0 variant "
+         "restores ~2nd order but creates new scalar extrema (~1e-6) and "
+         "therefore violates S4-C-01's 1e-12 max principle. No threshold or "
+         "case is changed; escalated per §10/§12. Cost if wrong: S4 is "
+         "reported blocked rather than accepted."),
+    ]
+
+    if required_ok:
+        summary = (
+            "S4 implements selectable MUSCL2 with least-squares gradients and "
+            "a Venkatakrishnan limiter on the face-normal component, while "
+            "preserving S3 Upwind4. All required S4 criteria passed and no "
+            "threshold was loosened.")
+        stage_status = "accepted"
+    else:
+        summary = (
+            "S4 implements selectable MUSCL2 with least-squares gradients and "
+            "a Venkatakrishnan limiter on the face-normal component, while "
+            "preserving S3 Upwind4. The implementation builds and the CTest "
+            "suites pass, but the approved numeric criteria are NOT met: "
+            f"{', '.join(failed_required)} fail at the frozen cases/grids. "
+            "The strict Venkatakrishnan limiter (epsilon=0) clips smooth "
+            "extrema; the epsilon>0 variant restores order but creates new "
+            "scalar extrema and violates S4-C-01. No threshold, case or "
+            "criterion was changed. Per criteria §10 this is escalated to the "
+            "human, not a fabricated pass.")
+        stage_status = "blocked_criteria_not_met"
+
+    known_limitations = [
+        "Production default reconstruction remains a human decision; this "
+        "stage sets no hidden default and MUSCL2 must be requested explicitly.",
+        "S4-A-02/A-03 are evaluated with the approved strict Venkatakrishnan "
+        "limiter (epsilon=0). The accuracy-preserving epsilon>0 variant is "
+        "not used because it violates S4-C-01's strict scalar max principle.",
+        "S3 Upwind4 remains selectable and its own S3 gate is unchanged.",
+    ]
+    if failed_required:
+        known_limitations.insert(0, (
+            "The approved criteria are not met for "
+            f"{', '.join(failed_required)} at the frozen plan cases/grids. "
+            "Measured values are in results/S4/verify.json and "
+            "results/S4/acceptance.json; thresholds were not fitted or "
+            "loosened. Per criteria §10 this is a blocked outcome requiring "
+            "human escalation."))
+
+    result = {
+        "stage": "S4-IMPLEMENT",
+        "implementation_status": ("complete" if implementation_complete
+                                   else "incomplete"),
+        "stage_status": stage_status,
+        "completion_marker_eligible": bool(criteria_ok),
+        "escalation_required": not required_ok,
+        "acceptance_ok": bool(criteria_ok),
+        "criteria_outcome": ("met" if required_ok
+                             else "blocked_required_criteria_failed"),
+        "required_criteria_met": bool(required_ok),
+        "criteria_status": "human_approved",
+        "criteria_document": "docs/s4_criteria_proposal.md",
+        "criteria_sha256": criteria_hash,
+        "criteria_sha256_matches_approved": criteria_hash ==
+        S4_FROZEN_SHA256,
+        "toml_file": "programs/tests/criteria/numerical_verification.toml",
+        "toml_sha256": toml_hash,
+        "toml_edited": False,
+        "gate_recon": S4_GATE_RECON,
+        "build_passed": bool(build_passed),
+        "tests_passed": bool(tests_passed),
+        "checks": checks,
+        "criterion_results": R.items,
+        "record_only_results": list(S4_RECORD_ONLY),
+        "required_ids": list(S4_REQUIRED),
+        "failed_required_ids": failed_required,
+        "rulings": rulings,
+        "production_default": "pending_human_decision",
+        "production_default_approved": False,
+        "applicability": {
+            "cases": "V1, V2, V3, V4, V5, V6, V7 + scalar advection",
+            "recon": "MUSCL2 (least-squares gradient, Venkatakrishnan "
+                     "face-normal limiter); Upwind4 retained for S3",
+            "S4-E-02": "record_only_not_a_gate",
+            "S4-K-01": "record_only_not_a_gate",
+            "shock": "diagnostic_only_pending_human_approval",
+            "criteria_gate": ("met" if required_ok else
+                              "blocked_required_criteria_failed"),
+        },
+        "summary": summary,
+        "known_limitations": known_limitations,
+        "root_cause_analysis": "results/S4/verify.json",
+        "root_cause_status": ("not_applicable_all_required_passed"
+                              if required_ok
+                              else "escalation_required_no_threshold_changed"),
+    }
+    (out / "acceptance.json").write_text(
+        json.dumps({"criterion_results": R.items,
+                    "required_ids": S4_REQUIRED,
+                    "record_only_ids": S4_RECORD_ONLY,
+                    "required_criteria_met": bool(required_ok),
+                    "acceptance_ok": bool(criteria_ok),
+                    "failed_required_ids": failed_required,
+                    "rulings": rulings}, indent=2) + "\n")
+    (out / "implementation_result.json").write_text(
+        json.dumps(result, indent=2) + "\n")
+    (out / "criteria_hashes.json").write_text(json.dumps({
+        "criteria_document": "docs/s4_criteria_proposal.md",
+        "criteria_sha256": criteria_hash,
+        "criteria_sha256_matches_approved": criteria_hash ==
+        S4_FROZEN_SHA256,
+        "toml_document": "programs/tests/criteria/numerical_verification.toml",
+        "toml_sha256": toml_hash,
+        "toml_edited": False,
+        "criteria_status": "human_approved",
+    }, indent=2) + "\n")
+    (out / "static_checks.json").write_text(json.dumps({
+        "s1_s2_changed_tracked": changed_s12,
+        "s3_unit_tests_changed_tracked": changed_s3_unit,
+        "cmake_removed_lines": len(cmake_removed),
+        "gate_recon": S4_GATE_RECON,
+        "implicit_muscl2_default": not no_muscl2_default,
+    }, indent=2) + "\n")
+
+    print("ACCEPTANCE", "PASS" if criteria_ok else "BLOCKED")
+    for item in R.items:
+        if item["status"] != "pass":
+            print("  FAIL", item["id"],
+                  json.dumps(item["measurement"])[:400])
     return 0 if criteria_ok else 1
 
 

@@ -241,3 +241,39 @@ set_tests_properties(s3_harness_smoke PROPERTIES
 
 # The full approved-grid acceptance driver (tests/s3/acceptance.py) is run as
 # the S3 criteria gate after `ctest -L s3`; it is not registered recursively.
+
+# ---------------------------------------------------------------------------
+# S4 tests: least-squares gradient, MUSCL2, Venkatakrishnan limiter, scalar
+# boundedness and the S4 verification/identity records. Additive only; S3
+# remains selectable and keeps its own tests and gate.
+# ---------------------------------------------------------------------------
+foreach(t s4_reconstruct_tests s4_limiter_boundedness_tests)
+  add_executable(${t} tests/unit/${t}.cpp)
+  target_link_libraries(${t} PRIVATE s3_euler)
+  add_test(NAME ${t} COMMAND ${t})
+  set_tests_properties(${t} PROPERTIES
+    LABELS s4 PASS_REGULAR_EXPRESSION "ALL PASS")
+endforeach()
+
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../results/S4)
+
+add_test(NAME s4_identity_cli
+  COMMAND s3_euler_cli s4-identity --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S4/identity.json)
+set_tests_properties(s4_identity_cli PROPERTIES
+  LABELS s4 PASS_REGULAR_EXPRESSION "\"S4-I-01\": \\{\"pass\": true")
+
+add_test(NAME s4_scalar_advection_cli
+  COMMAND s3_euler_cli s4-scalar-advection --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S4/scalar_advection.json)
+set_tests_properties(s4_scalar_advection_cli PROPERTIES
+  LABELS s4 PASS_REGULAR_EXPRESSION "\"stage\": \"S4-C-01\"")
+
+add_test(NAME s4_verification_full
+  COMMAND s3_euler_cli verify --recon MUSCL2
+          --unit-cube ${S1_BIN}/unit_cube_s3.cgns
+          --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S4/verify.json)
+set_tests_properties(s4_verification_full PROPERTIES
+  LABELS s4 FIXTURES_REQUIRED s3_unit_cube
+  PASS_REGULAR_EXPRESSION "\"scheme_default\": \"none\"")
+
+# The full approved-grid S4 acceptance driver (tests/s3/acceptance.py
+# --stage s4) is run after `ctest -L s4`; it is not registered recursively.

@@ -104,6 +104,35 @@ MeshBundle make_cartesian_bundle(const CartesianSpec& spec) {
   out.geom.inv_volume.assign(static_cast<std::size_t>(ncell), 1.0 / vol);
   out.geom.min_volume = vol;
 
+  // Cell centroids are the exact box centres. Face centroids are the exact
+  // quad centres: for a parallelepiped cell the distance from the cell centre
+  // to a face along its outward unit normal is volume/area, so the face centre
+  // is centre + 0.5 * (volume/area) * n. This is exact for every cell in the
+  // synthetic bundle and is required by MUSCL2.
+  out.geom.centroid.assign(static_cast<std::size_t>(3 * ncell), 0.0);
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const long long c = cell_id(i, j, k, nx, ny);
+        out.geom.centroid[static_cast<std::size_t>(3 * c + 0)] =
+            (static_cast<double>(i) + 0.5) * dx;
+        out.geom.centroid[static_cast<std::size_t>(3 * c + 1)] =
+            (static_cast<double>(j) + 0.5) * dy;
+        out.geom.centroid[static_cast<std::size_t>(3 * c + 2)] =
+            (static_cast<double>(k) + 0.5) * dz;
+      }
+  out.geom.face_centroid.assign(
+      static_cast<std::size_t>(3 * out.view.faces.size()), 0.0);
+  for (std::size_t fi = 0; fi < out.view.faces.size(); ++fi) {
+    const s2::FaceGeometry& f = out.view.faces[fi];
+    const std::size_t c = static_cast<std::size_t>(f.owner);
+    const double half_h = 0.5 * out.geom.volume[c] / f.area;
+    for (int d = 0; d < 3; ++d)
+      out.geom.face_centroid[3 * fi + static_cast<std::size_t>(d)] =
+          out.geom.centroid[3 * c + static_cast<std::size_t>(d)] +
+          half_h * (f.s[d] / f.area);
+  }
+
   // Boundary classification from the owner-outward area vector.
   std::map<long long, long long> xmin, xmax, ymin, ymax, zmin, zmax;
   out.bc.boundary_kind.clear();
