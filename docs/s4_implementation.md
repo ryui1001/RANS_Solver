@@ -450,3 +450,41 @@ processes; the residual face loop cannot be threaded bitwise anyway because the
 per-cell accumulation order would change. The remaining hot path (least-squares
 sweep and limiter) is bounded by exact-arithmetic divisions/gathers that cannot
 be removed without changing rounding, i.e. without changing the algorithm.
+
+### Attempt 3b — third optimization pass (same day)
+
+Baseline for this pass was the committed hoist build (`e67f9b5`, V6_128 26.93 ms).
+Equivalence is again the `s4-bench` checksum triple.
+
+**Outcome: no admissible change was found in this pass; the tree is unchanged.**
+
+The one variant that measured faster is not admissible and was reverted:
+
+| variant | V6_128 median | ruling |
+|---|---|---|
+| `alignas(64)` on `s2::Primitive` (56 -> 64 B stride) | 26.81-26.91 ms (5 runs, checksums unchanged) | Reverted: it edits `programs/src/s2_flux/s2_state.hpp`, a tracked S1/S2 source, and S4-P-02 requires 0 tracked S1/S2 changes. Measured acceptance with it: S4-P-02 added to the failed list (19 pass / 6 fail). The ~0.3% gain is not worth breaking a gate. |
+
+Measured and rejected (restored; final tree differs):
+
+| variant | V6_128 median | why rejected |
+|---|---|---|
+| `fmax(0.0, phi)` removed from the VK-eps formula | checksum changed | NOT equivalent: `r` can be negative for a smooth extremum, where the numerator `r^2+2r+eta2` is negative and `phi < 0`; `fmax` clamps it to 0. Removing it changed three gate values. |
+| `CellLimiter` passed by value instead of by reference | 27.13-27.21 ms | extra argument traffic/register pressure; slower |
+| `alignas(64)` on `PrimitiveGradient` (120 -> 128 B) | 27.60-28.15 ms | +6.7% footprint and a wider stride beat the alignment gain |
+| `-flto` (separate tree, checksums unchanged) | 39.05-39.37 ms | whole-program inlining of the large hot functions wrecked codegen |
+
+Two further candidates were analysed in pass 3b and also left alone:
+
+- Fusing the `stable_dt` face sweep into the residual face loop would remove one
+  full face traversal, but `stable_dt` measures below the profiler sampling
+  resolution (0.00 s self, and its checked conversions 0.00 s), so the saving is
+  inside the noise. Not worth the API change.
+- `finish_primitive` (one division for `T`, one division+sqrt for `a`) and
+  `validate_face_state` cannot be trimmed without weakening the abort checks
+  that S4-C-04 relies on, so they stay.
+
+Pass 3b conclusion: the gradient sweep and the limiter are division- and
+gather-bound. Every remaining equivalence-preserving candidate we could
+construct either measured neutral/worse or was not admissible (it edited a
+protected S1/S2 source), so no change was adopted in this pass; the committed
+hoist build `e67f9b5` remains the optimized implementation.

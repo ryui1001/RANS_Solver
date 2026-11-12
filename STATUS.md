@@ -274,3 +274,30 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   `results/S4/acceptance.json` / `acceptance.log`。閾値・ケース・格子・ノルム・
   最終時刻・`K` は変更せず、事後補正も行っていない。本番 default は
   `pending_human_decision` のまま。ローカルコミットのみ、push なし。
+
+#### 第 3 最適化パス（同日、`e67f9b5` の後）
+
+- 等価条件は同じ `s4-bench` checksum 3 ケース。今回の候補はすべて却下または
+  採用不可で、**コードの変更はない**（最終ツリーは `e67f9b5` と同一）。
+- 測定して却下:
+  - `s2::Primitive` の `alignas(64)`（56→64 B ストライド）: checksum 不変で
+    V6_128 26.81–26.91 ms（5 回）と最速だったが、`programs/src/s2_flux/s2_state.hpp`
+    は S1/S2 の tracked source であり、S4-P-02（S1/S2 変更 0）を新たに fail させた
+    （実測 acceptance: 19 pass / 6 fail）。約 0.3% の利得でゲートを壊せないため revert。
+  - limiter の余分な `fmax(0, phi)` 除去: checksum が変化し**非等価**と判明。
+    `r` は smooth extremum で負になり、そのとき分子が負で `phi < 0` になるため
+    `fmax` は 0 へ落とす役割を持つ（3 ゲート値が変化）。
+  - `CellLimiter` の値渡し: 27.13–27.21 ms で悪化。
+  - `PrimitiveGradient` の `alignas(64)`（120→128 B）: 27.60–28.15 ms で悪化。
+  - `-flto`（別ツリー、checksum 一致）: 39.05–39.37 ms で大幅悪化。
+- 解析して見送り: `stable_dt` 面走査の残差ループへの融合（`stable_dt` は
+  サンプリング分解能未満で利得なし）、`finish_primitive`/`validate_face_state` の
+  削減（S4-C-04 の abort 検査を弱めるため不可）。勾配スイープと limiter は
+  除算・ランダム参照律速で、丸めを変えずに削る余地は残っていない。
+- 検証（最終ツリー、再ビルド後）: `ctest -L s1` 14/14、`-L s2` 7/7、
+  `-L s3` 10/10（220.06s）、`-L s4` 6/6（359.52s）、いずれも `EXIT_CODE=0`・skip なし。
+  フル verify rc=0（6m27.6s）でゲート値は最適化前と完全一致。
+- 最終 acceptance: **BLOCKED**（20 pass / 5 fail、`acceptance_ok=false`、
+  failed: `S4-C-03`, `S4-A-02`, `S4-A-03`, `S4-A-05`, `S4-E-01`）。閾値・格子・
+  `K`・最終時刻は変更せず、事後補正なし。本番 default は
+  `pending_human_decision`。ローカルコミットのみ、push なし。
