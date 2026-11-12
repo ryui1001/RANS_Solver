@@ -65,10 +65,19 @@ enum class Reconstruction { FirstOrder, Upwind4, MUSCL2 };
 const char* recon_name(Reconstruction r);
 bool parse_recon(const std::string& text, Reconstruction& out);
 
+// S4 limiter selection. MUSCL2 must state one explicitly; there is no implicit
+// limiter default, matching the approved S4-C-01 revision (§15).
+enum class Limiter { Unset, Venkatakrishnan, VenkatakrishnanEps };
+const char* limiter_name(Limiter l);
+bool parse_limiter(const std::string& text, Limiter& out);
+
 struct FluxParams {
   RoeParams roe;
   RusanovParams rusanov;
   Reconstruction recon = Reconstruction::Upwind4;
+  Limiter limiter = Limiter::Unset;
+  double limiter_k = 1.0;             // VK-eps K, fixed at 1.0 for the gate
+  bool muscl2_upwind_bound = true;    // optional upwind ratio bound
 };
 
 struct CellGeometry {
@@ -214,6 +223,11 @@ struct VerifyOptions {
   bool quick = false;
   // S3 compatibility default is Upwind4; S4 explicitly requests MUSCL2.
   Reconstruction reconstruction = Reconstruction::Upwind4;
+  // S4 limiter. MUSCL2 runs must set this explicitly; Upwind4/FirstOrder ignore
+  // it. limiter_k is fixed at 1.0 for the gated VK-eps configuration.
+  Limiter limiter = Limiter::Unset;
+  double limiter_k = 1.0;
+  bool upwind_bound = true;
   // Diagnostic only: > 0 measures the A-04 epsilon scaling at that V5 grid and
   // returns just that record. It must never overwrite the gated verify.json.
   int eps_grid = 0;

@@ -2,6 +2,12 @@
 
 Status: `draft`, `criteria_status = pending_human_approval`, `toml_edited = false`, `s3_status = approved (2026-11-11, c20759f)`, `s4_status = not_started`. 本書は実装者が書いた**提案**であり、S4 を承認しない。`programs/tests/criteria/numerical_verification.toml` を編集しない。S3 の PASS は Roe + Upwind4 再構築に対するものであり、本 proposal はそれを壊さない。すべての閾値は測定前の提案であり、測定値・承認値ではない。
 
+> **Revision 2 (2026-11-12, draft):** §15 で S4-C-01 を厳密解の O(h²)
+> 打ち切り・細分化減衰による判定（C-01a/C-01b）へ改訂し、S4-I-05 に
+> 精度保持 VK-ε の性質を追加する。§1–§14 の原記述は監査用に削除せず残す。
+> 文書 status は `draft / pending_human_approval` のまま。人間が §15 の
+> SHA-256 を引用して承認するまで Phase B（実装）へ進まない。
+
 ## 0. 適用範囲と読み方
 
 - 対象: S4 の least-squares gradient、MUSCL 2 次再構成（`MUSCL2`）、Venkatakrishnan limiter（face normal 成分のみ）。Upwind4（S3）は比較・高次 path として残す。
@@ -217,3 +223,125 @@ S4.main_recon = "TBD_after_comparison_and_human_approval"
 - S3 の PASS 判定・S3 criteria の変更。
 - Upwind4 の 4 次精度の再検証（S3 で完了）。
 - 測定値を装った threshold、承認を装った status。
+
+## 15. Revision 2（2026-11-12, draft / pending_human_approval）— 精度保持 VK-ε と S4-C-01 の再定義
+
+> この節は §1–§14 を削除・置換せず、S4-C-01 と S4-I-05 の改訂だけを追加する。
+> 改訂理由: commit `ac9ef24` の S4 実装（strict Venkatakrishnan, ε=0）は
+> S4-A-02 / S4-A-03 に fail した。原因は滑らかな極値で `r <= 0` となり勾配が
+> 0 になって 1 次精度に落ちること。旧 S4-C-01 は厳密解 extremum ではなく
+> O(h²) 低い初期 cell-average extremum を参照していたため、精度を回復する
+> limiter を不当に排除していた。本改訂は閾値・ケース・格子・norm の緩和ではなく、
+> limiter の理論的性質に基づく判定への置き換えである。文書 status は
+> `draft / pending_human_approval` のまま。人間が本節を含む文書の SHA-256 を
+> 引用して承認するまで Phase B（実装）へ進まない。
+
+### 15.1 S4-C-01 の改訂（C-01a / C-01b）
+
+`S4-C-01` は required ID のまま残す。**C-01a と C-01b の両方が pass したときのみ**
+`S4-C-01` を pass とする。片方でも fail なら `S4-C-01` は fail。skip / pending /
+未実行 / JSON field 欠落は pass として扱わない。
+
+共通定義:
+
+- 1D periodic scalar advection、speed 1、CFL=0.4、SSP-RK2、T=1 period。
+- 再構成は `MUSCL2` と limiter を明示指定する（暗黙 default を使わない）。
+- `q_max`, `q_min` は**厳密解**の大域 max/min。`h = 1/N`。
+- `ov(N) = max(0, max_i q_i(T) - q_max, q_min - min_i q_i(T))`。
+- `C_obs(N) = ov(N) / (h² Q)`。`Q` は case ごとに定義する。
+- 判定は cell average の max/min で行う（face 値ではない）。
+- 判定側は保存された JSON のセル平均値から `ov` / `C_obs` を**再計算**する。
+  JSON の `pass` field を信用しない。欠落・非有限値・run 数不足は fail。
+
+**S4-C-01a: smooth bump（精度保持の有界性）**
+
+- 初期条件: `q0(x) = 0.5 + 0.5 exp(-((x-0.5)/0.12)²)`（現行と同一）。
+- 格子: N = 64, 128, 256（64/128 は現行を維持し、256 を追加）。
+- 参照: `q(x,t) = q0(x-t)`、`q_max = 1`、`q_min = q0(0)`、
+  `Q = M2 = max_x |q0''(x)|`。`M2` は初期条件の解析式を 1e6 点で評価し、
+  測定前に JSON へ記録する（測定値への fit ではない事前定数）。
+- gate:
+  1. 各 N で `C_obs(N) <= 1.0`（`C_h2 = 1.0` を測定前に固定）。
+  2. N=64→128 と 128→256 の各段で `ov(2N) <= 0.75 * ov(N) + 1e-14`。
+- record only: 旧 `min_ratio` / `max_ratio`（初期 cell-average extremum との比）。
+
+理由: VK-ε は滑らかな極値で `ε ≳ |Δ_-|` のとき limiter を実質的に切る。その
+face 値は unlimited 2 次再構成であり、厳密解 extremum からの偏差は再構成の
+O(h²) 打ち切りで抑えられる。初期 cell-average max は厳密解 max より O(h²) 低い
+（例: N=64 で 0.997885、N=128 で 0.999470）ため、これを参照にすると
+「limiter が厳密解を超えた」ことを意味しない。条件 2 は h に依存しない固定許容を
+排除するための減衰条件であり、O(h) 以上で減る欠陥だけを許す。
+
+**S4-C-01b: square wave（不連続での有界性）**
+
+- 初期条件: `q0(x) = 1` for `0.25 < x < 0.75`、それ以外 0（jump は格子面に一致）。
+- 格子: N = 64, 128、T=1 period。
+- 参照: `q_max = 1`、`q_min = 0`。不連続には曲率スケールがないため `Q = 1/h`
+  （最小スケールを格子とする）。
+- gate:
+  1. 各 N で `C_obs(N) <= 1.0`。
+  2. N=64→128 で `ov(2N) <= 0.75 * ov(N) + 1e-14`。
+- record: `TV0`、`TV1 = Σ|q_{i+1}-q_i|`、旧 `min_ratio` / `max_ratio`。
+
+理由: 不連続では `Δ_- = O(1)`、`η² = (Kh)³/Δ_-² = O(h³)` であり、VK-ε は
+strict VK に近づく。`φ_ε(0) = η²/(2+η²) = O(h³)` の漏れにより max principle の
+破れは O(h²) 残る。これは limiter の設計上の限界であり、O(1) の振動や固定許容
+ではないことを max/min と細分化減衰で確認する。
+
+**失敗の意味（改訂後）**: limiter が厳密解 bounds を O(h²) 打ち切り以上に超える、
+または overshoot が細分化で減らない。実装誤り、または `K` / `h` の定義誤り。
+
+### 15.2 S4-I-05 の追加（VK-ε の代数的性質）
+
+既存の `venkatakrishnan_limiter(r)` の性質（`φ(2)=1`、`r<=0 → 0`、`0<=φ<∞`）は
+**変更しない**。以下を追加する。
+
+定義:
+
+```text
+Δ_- = (g·n) d          // unlimited face increment (signed)
+Δ_+ = q_n - q_c
+r   = Δ_+ / Δ_-
+η²  = ε² / Δ_-²
+ε²  = (K h)³
+φ_ε = (r² + 2r + η²) / (r² + r + 2 + η²)
+```
+
+- `K = 1.0` を測定前に固定する（Michalak & Ollivier-Gooch 2009, Eq. (6) の
+  accuracy-preserving 設定）。測定後に K を変えない。
+- `h` は cell の特性長。3D では `h_i = V_i^(1/3)`、1D テストでは `h = dx`。
+  `Δ_-` の距離 `d` を `h` に流用しない。metadata に `"limiter_h": "V^(1/3)"` を記録する。
+- `denom == 0.0` は `q_c` を bitwise 返す（一様場・線形ゼロの恒等性）。
+- `r <= 0` でも式を評価する（現行の即 0 をやめる）。ただし `η² == 0` のときは
+  既存 strict と同じく `r <= 0 → 0`。
+- 結果を `[0, 1]` に clamp する。
+- `eta2 = +inf` は 1.0。`r = +inf` は 1.0。`denom²` の underflow で
+  `η² = inf` になっても 1.0 に落ちるようにする。
+- `r` または `η²` が NaN の場合は
+  `S3Error(S3ErrCode::InvalidParameter, "non-finite limiter ratio", "reconstruct")`
+  を投げる（silent repair しない）。
+
+`venkatakrishnan_limiter_eps(r, eta2)` の性質:
+
+- 有限な `r`、`eta2 >= 0` に対し `0 <= φ <= 1`。
+- `eta2 = 0` かつ `r <= 0` は 0。
+- `φ(2, eta2) = 1`（bitwise）。
+- `r > 0, eta2 = 0` で `φ_0(r)`。
+- `eta2 → ∞` で 1。
+- `r < 0, eta2 > 0` は式を評価して `[0,1]` に clamp。
+
+### 15.3 変更しない criteria
+
+A-01, A-02, A-03, A-04, A-05, C-02, C-03, C-04, E-01, E-02, I-01〜I-04,
+R-01〜R-04, K-01, P-01〜P-04 は変更しない。S3 の criteria も変更しない。
+特に **S4-A-02 の閾値 1.9、S4-A-03 の閾値 1.8、およびそのケース・格子・norm は
+不変**である。
+
+### 15.4 承認手順（Phase A はここで停止）
+
+1. 改訂後の `docs/s4_criteria_proposal.md` の SHA-256 を計算し、報告する。
+2. `docs/s4_implementation.md` に「attempt 2 の criteria 改訂案」と hash を記録する。
+3. 文書 status は `draft / pending_human_approval` のままにする。
+4. 人間の承認メッセージ（本 hash を引用したもの）を受けたら、`STATUS.md` と
+   `results/S4/criteria_hashes.json` に承認日・hash・承認メッセージを記録する。
+   **承認済み文書のバイトは変更しない**（hash を保つ）。

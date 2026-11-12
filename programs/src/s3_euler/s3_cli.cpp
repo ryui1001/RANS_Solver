@@ -17,12 +17,17 @@ void usage() {
                "usage: s3_euler_cli verify --out FILE [--unit-cube FILE]\n"
                "       [--max-grid N] [--quick] [--eps-grid N]\n"
                "       [--recon FirstOrder|Upwind4|MUSCL2]\n"
+               "       [--limiter strict|vk-eps] [--limiter-k K]\n"
+               "       [--upwind-bound on|off]\n"
                "       s3_euler_cli identity --out FILE\n"
                "       s3_euler_cli s4-identity --out FILE\n"
                "       s3_euler_cli s4-scalar-advection --out FILE\n"
                "  --recon defaults to Upwind4 (S3 compatibility); S4 explicitly\n"
-               "  requests MUSCL2. --eps-grid N is a diagnostic-only A-04\n"
-               "  measurement at V5 grid N; it never writes the gated verify.json.\n");
+               "  requests MUSCL2 and must also state --limiter (no implicit\n"
+               "  limiter). --limiter-k defaults to the gated value 1.0; other\n"
+               "  values are diagnostic records only. --upwind-bound defaults\n"
+               "  to on. --eps-grid N is a diagnostic-only A-04 measurement at\n"
+               "  V5 grid N; it never writes the gated verify.json.\n");
 }
 
 bool write_file(const std::string& path, const std::string& text) {
@@ -63,11 +68,35 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "unknown reconstruction: %s\n", name);
         return 2;
       }
+    } else if (a == "--limiter") {
+      const char* name = need("--limiter");
+      if (!s3::parse_limiter(name, opt.limiter)) {
+        std::fprintf(stderr, "unknown limiter: %s\n", name);
+        return 2;
+      }
+    } else if (a == "--limiter-k") {
+      opt.limiter_k = std::atof(need("--limiter-k"));
+    } else if (a == "--upwind-bound") {
+      const std::string v = need("--upwind-bound");
+      if (v == "on") opt.upwind_bound = true;
+      else if (v == "off") opt.upwind_bound = false;
+      else {
+        std::fprintf(stderr, "--upwind-bound must be on|off\n");
+        return 2;
+      }
     } else {
       std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
       usage();
       return 2;
     }
+  }
+
+  if (cmd == "verify" && opt.reconstruction == s3::Reconstruction::MUSCL2 &&
+      opt.limiter == s3::Limiter::Unset) {
+    std::fprintf(stderr,
+                 "--recon MUSCL2 requires --limiter strict|vk-eps "
+                 "(no implicit limiter)\n");
+    return 2;
   }
 
   try {

@@ -355,34 +355,70 @@ double bump(double x) {
   return 0.5 + 0.5 * std::exp(-z * z);
 }
 
-double scalar_face(double qc, double qn, double qup, double g, double d) {
-  const double denom = g * d;
-  if (denom == 0.0) return qc;
-  double r = (qn - qc) / denom;
-  r = std::fmin(r, (qc - qup) / denom);
-  return qc + detail::venkatakrishnan_limiter(r) * denom;
+double square_wave(double x) {
+  return (x > 0.25 && x < 0.75) ? 1.0 : 0.0;
 }
 
-struct ScalarBounds {
+// Exact global minimum of the smooth bump (at x=0), recorded before any run.
+double bump_min() { return bump(0.0); }
+
+// Q = max_x |q0''(x)| for the smooth bump, evaluated from the analytic initial
+// condition at 1e6+1 points. This is fixed before measurement and is not fitted
+// to solver output.
+double bump_curvature_max() {
+  const int n = 1000000;
+  double qmax = 0.0;
+  for (int i = 0; i <= n; ++i) {
+    const double x = static_cast<double>(i) / static_cast<double>(n);
+    const double z = (x - 0.5) / 0.12;
+    const double d2 =
+        0.5 * std::exp(-z * z) * (4.0 * z * z - 2.0) / (0.12 * 0.12);
+    qmax = std::fmax(qmax, std::fabs(d2));
+  }
+  return qmax;
+}
+
+struct ScalarCaseResult {
   int n = 0;
+  double h = 0.0, q_max = 0.0, q_min = 0.0, q_scale = 0.0;
+  double ov = 0.0, c_obs = 0.0;
   double min0 = 0.0, max0 = 0.0, min1 = 0.0, max1 = 0.0;
   double min_ratio = 1.0, max_ratio = 1.0;
-  bool new_extremum = false;
+  double tv0 = 0.0, tv1 = 0.0;
+  bool legacy_new_extremum = false;
+  std::vector<double> q;
 };
 
-ScalarBounds run_scalar_case(int n, double t_final) {
+// 1D periodic scalar advection, speed 1, SSP-RK2. The face value calls the same
+// production limiter function as the Euler reconstruction (no duplicated
+// formula) with h=dx. `square` selects the discontinuous initial condition.
+ScalarCaseResult run_scalar_case(int n, double t_final, bool square,
+                                 Limiter limiter, double limiter_k,
+                                 bool upwind_bound) {
   const double dx = 1.0 / static_cast<double>(n);
   std::vector<double> q(static_cast<std::size_t>(n));
-  for (int i = 0; i < n; ++i)
-    q[static_cast<std::size_t>(i)] =
-        bump((static_cast<double>(i) + 0.5) * dx);
-  ScalarBounds b;
+  for (int i = 0; i < n; ++i) {
+    const double x = (static_cast<double>(i) + 0.5) * dx;
+    q[static_cast<std::size_t>(i)] = square ? square_wave(x) : bump(x);
+  }
+  ScalarCaseResult b;
   b.n = n;
+  b.h = dx;
+  b.q_max = 1.0;
+  b.q_min = square ? 0.0 : bump_min();
+  b.q_scale = square ? 1.0 / dx : bump_curvature_max();
+  b.q = q;
   b.min0 = b.max0 = q[0];
   for (double x : q) {
     b.min0 = std::fmin(b.min0, x);
     b.max0 = std::fmax(b.max0, x);
   }
+  for (int i = 0; i < n; ++i) {
+    const int ip = (i + 1) % n;
+    b.tv0 += std::fabs(q[static_cast<std::size_t>(ip)] -
+                       q[static_cast<std::size_t>(i)]);
+  }
+
   auto residual = [&](const std::vector<double>& s) {
     std::vector<double> g(static_cast<std::size_t>(n), 0.0);
     for (int i = 0; i < n; ++i) {
@@ -399,8 +435,9 @@ ScalarBounds run_scalar_case(int n, double t_final) {
       const double qc = s[static_cast<std::size_t>(i)];
       const double qn = s[static_cast<std::size_t>(ip)];
       const double qup = s[static_cast<std::size_t>(im)];
-      flux[static_cast<std::size_t>(i)] =
-          scalar_face(qc, qn, qup, g[static_cast<std::size_t>(i)], 0.5 * dx);
+      flux[static_cast<std::size_t>(i)] = detail::muscl2_component_lim(
+          qc, qn, &qup, g[static_cast<std::size_t>(i)], 0.5 * dx, dx, limiter,
+          limiter_k, upwind_bound);
     }
     std::vector<double> r(static_cast<std::size_t>(n), 0.0);
     for (int i = 0; i < n; ++i) {
@@ -430,15 +467,23 @@ ScalarBounds run_scalar_case(int n, double t_final) {
                  dt * r1[static_cast<std::size_t>(i)]);
     t += dt;
   }
+  b.q = q;
   b.min1 = b.max1 = q[0];
   for (double x : q) {
     b.min1 = std::fmin(b.min1, x);
     b.max1 = std::fmax(b.max1, x);
   }
+  for (int i = 0; i < n; ++i) {
+    const int ip = (i + 1) % n;
+    b.tv1 += std::fabs(q[static_cast<std::size_t>(ip)] -
+                       q[static_cast<std::size_t>(i)]);
+  }
+  b.ov = std::fmax(0.0, std::fmax(b.max1 - b.q_max, b.q_min - b.min1));
+  b.c_obs = b.ov / (dx * dx * b.q_scale);
   b.min_ratio = b.min1 / b.min0;
   b.max_ratio = b.max1 / b.max0;
-  b.new_extremum = (b.min_ratio < 1.0 - 1e-12) ||
-                   (b.max_ratio > 1.0 + 1e-12);
+  b.legacy_new_extremum = (b.min_ratio < 1.0 - 1e-12) ||
+                          (b.max_ratio > 1.0 + 1e-12);
   return b;
 }
 
@@ -449,12 +494,20 @@ std::string run_s4_identity_json() {
   s2::Diagnostics diag;
   FluxParams muscl;
   muscl.recon = Reconstruction::MUSCL2;
+  muscl.limiter = Limiter::VenkatakrishnanEps;
+  muscl.limiter_k = 1.0;
+  muscl.muscl2_upwind_bound = true;
   validate_flux_params(muscl);
 
   s1::Json j;
   j.obj();
   j.key("stage"); j.value("S4-IDENTITY");
   j.key("recon"); j.value(recon_name(muscl.recon));
+  j.key("limiter"); j.value(limiter_name(muscl.limiter));
+  j.key("limiter_k"); j.value(muscl.limiter_k);
+  j.key("limiter_h"); j.value("V^(1/3)");
+  j.key("upwind_bound"); j.value(muscl.muscl2_upwind_bound);
+  j.key("phi_formula"); j.value("(r^2+2r+eta2)/(r^2+r+2+eta2)");
 
   // S4-I-01: uniform field reconstructs bitwise exactly.
   {
@@ -466,7 +519,8 @@ std::string run_s4_identity_json() {
     const double n[3] = {1.0, 0.0, 0.0};
     s2::Primitive wL, wR;
     detail::reconstruct_face_muscl2(q, q, zero, zero, nullptr, nullptr, dL, dR,
-                                    n, wL, wR, gas);
+                                    n, 1.0, 1.0, muscl.limiter, muscl.limiter_k,
+                                    muscl.muscl2_upwind_bound, wL, wR, gas);
     const bool ok = same_prim_exact(wL, q) && same_prim_exact(wR, q);
     j.key("S4-I-01"); j.obj();
     j.key("pass"); j.value(ok);
@@ -501,7 +555,8 @@ std::string run_s4_identity_json() {
     const double n[3] = {1.0, 0.0, 0.0};
     s2::Primitive wL, wR;
     detail::reconstruct_face_muscl2(qL, qR, gl, gr, &qLu, &qRu, dL, dR, n,
-                                    wL, wR, gas);
+                                    0.25, 0.25, muscl.limiter, muscl.limiter_k,
+                                    muscl.muscl2_upwind_bound, wL, wR, gas);
     const bool f_ok = wL.rho == 1.25 && wR.rho == 1.25 && wL.p == 1.25 &&
                       wR.p == 1.25;
     j.key("S4-I-02"); j.obj();
@@ -540,7 +595,9 @@ std::string run_s4_identity_json() {
     bool ok = true;
     try {
       detail::reconstruct_face_muscl2(q0, qp, g0, gp, nullptr, nullptr, dL, dR,
-                                      n, wL, wR, gas);
+                                      n, 0.1, 0.1, muscl.limiter,
+                                      muscl.limiter_k,
+                                      muscl.muscl2_upwind_bound, wL, wR, gas);
       const double vals[10] = {wL.rho, wL.u, wL.v, wL.w, wL.p,
                                wR.rho, wR.u, wR.v, wR.w, wR.p};
       for (double x : vals) ok = ok && std::isfinite(x);
@@ -610,7 +667,8 @@ std::string run_s4_identity_json() {
     j.endObj();
   }
 
-  // S4-I-05: limiter range and negative-input behavior.
+  // S4-I-05: limiter range and negative-input behavior (strict VK unchanged),
+  // plus the additive VK-eps properties from criteria §15.2.
   {
     bool range_ok = true;
     for (double r : {1e-8, 0.25, 1.0, 2.0, 10.0, 1e6}) {
@@ -622,11 +680,63 @@ std::string run_s4_identity_json() {
                         detail::venkatakrishnan_limiter(
                             -std::numeric_limits<double>::infinity()) == 0.0;
     const bool linear_ok = detail::venkatakrishnan_limiter(2.0) == 1.0;
+
+    bool eps_phi2_ok = true;
+    for (double eta2 : {0.0, 1e-12, 1e-3, 1e3, 1e12})
+      eps_phi2_ok = eps_phi2_ok &&
+                    detail::venkatakrishnan_limiter_eps(2.0, eta2) == 1.0;
+    bool eps_range_ok = true;
+    for (double r : {-10.0, -1.0, -1e-12, 0.0, 0.25, 1.0, 2.0, 10.0})
+      for (double eta2 : {0.0, 1e-12, 1e-3, 1e3, 1e12}) {
+        const double phi = detail::venkatakrishnan_limiter_eps(r, eta2);
+        eps_range_ok = eps_range_ok && std::isfinite(phi) && phi >= 0.0 &&
+                       phi <= 1.0;
+      }
+    bool eps_zero_ok = detail::venkatakrishnan_limiter_eps(-1.0, 0.0) == 0.0 &&
+                       detail::venkatakrishnan_limiter_eps(0.0, 0.0) == 0.0;
+    for (double r : {1e-8, 0.25, 1.0, 2.0})
+      eps_zero_ok = eps_zero_ok &&
+                    detail::venkatakrishnan_limiter_eps(r, 0.0) ==
+                        detail::venkatakrishnan_limiter(r);
+    eps_zero_ok = eps_zero_ok &&
+                  detail::venkatakrishnan_limiter_eps(10.0, 0.0) == 1.0;
+    const bool eps_large_ok =
+        detail::venkatakrishnan_limiter_eps(0.0, 1e12) > 1.0 - 1e-9 &&
+        detail::venkatakrishnan_limiter_eps(
+            0.0, std::numeric_limits<double>::infinity()) == 1.0;
+    bool eps_nan_throws = false;
+    try {
+      (void)detail::venkatakrishnan_limiter_eps(
+          std::numeric_limits<double>::quiet_NaN(), 1.0);
+    } catch (const S3Error& e) {
+      eps_nan_throws =
+          (e.code == S3ErrCode::InvalidParameter &&
+           std::string(e.what()) == "non-finite limiter ratio");
+    }
+    bool eps_eta_nan_throws = false;
+    try {
+      (void)detail::venkatakrishnan_limiter_eps(
+          1.0, std::numeric_limits<double>::quiet_NaN());
+    } catch (const S3Error& e) {
+      eps_eta_nan_throws =
+          (e.code == S3ErrCode::InvalidParameter &&
+           std::string(e.what()) == "non-finite limiter ratio");
+    }
+
     j.key("S4-I-05"); j.obj();
-    j.key("pass"); j.value(range_ok && neg_ok && linear_ok);
+    j.key("pass");
+    j.value(range_ok && neg_ok && linear_ok && eps_phi2_ok && eps_range_ok &&
+            eps_zero_ok && eps_large_ok && eps_nan_throws &&
+            eps_eta_nan_throws);
     j.key("nonnegative_finite"); j.value(range_ok);
     j.key("negative_maps_to_zero"); j.value(neg_ok);
     j.key("phi_at_2_is_1"); j.value(linear_ok);
+    j.key("eps_phi_at_2_is_1"); j.value(eps_phi2_ok);
+    j.key("eps_range_0_1"); j.value(eps_range_ok);
+    j.key("eps_zero_matches_strict"); j.value(eps_zero_ok);
+    j.key("eps_large_eta2_is_1"); j.value(eps_large_ok);
+    j.key("eps_nan_throws"); j.value(eps_nan_throws);
+    j.key("eps_eta2_nan_throws"); j.value(eps_eta_nan_throws);
     j.endObj();
   }
 
@@ -635,34 +745,82 @@ std::string run_s4_identity_json() {
 }
 
 std::string run_s4_scalar_advection_json() {
+  const double c_h2 = 1.0;
+  const double ov_decay = 0.75;
+  const double ov_floor = 1e-14;
+
   s1::Json j;
   j.obj();
   j.key("stage"); j.value("S4-C-01");
   j.key("recon"); j.value("MUSCL2");
-  j.key("limiter"); j.value("Venkatakrishnan face-normal only");
-  j.key("case"); j.value("1D periodic smooth bump, SSP-RK2, T=1 period");
+  j.key("limiter"); j.value("VenkatakrishnanEps");
+  j.key("limiter_k"); j.value(1.0);
+  j.key("limiter_h"); j.value("dx");
+  j.key("upwind_bound"); j.value(true);
+  j.key("phi_formula"); j.value("(r^2+2r+eta2)/(r^2+r+2+eta2)");
   j.key("cfl"); j.value(0.4);
-  bool pass = true;
-  j.key("runs"); j.arr();
-  for (int n : {64, 128}) {
-    const ScalarBounds b = run_scalar_case(n, 1.0);
-    const bool ok = b.min_ratio >= 1.0 - 1e-12 &&
-                    b.max_ratio <= 1.0 + 1e-12 && !b.new_extremum;
-    pass = pass && ok;
-    j.obj();
-    j.key("n"); j.value(b.n);
-    j.key("min0"); j.value(b.min0);
-    j.key("max0"); j.value(b.max0);
-    j.key("min1"); j.value(b.min1);
-    j.key("max1"); j.value(b.max1);
-    j.key("min_ratio"); j.value(b.min_ratio);
-    j.key("max_ratio"); j.value(b.max_ratio);
-    j.key("new_extremum"); j.value(b.new_extremum);
-    j.key("pass"); j.value(ok);
+  j.key("t_final"); j.value(1.0);
+  j.key("gate"); j.obj();
+  j.key("C_h2"); j.value(c_h2);
+  j.key("ov_decay"); j.value(ov_decay);
+  j.key("ov_floor"); j.value(ov_floor);
+  j.endObj();
+
+  auto emit_case = [&](const char* name, bool square,
+                       const std::vector<int>& ns, const char* q_def) {
+    j.key(name); j.obj();
+    j.key("q_max"); j.value(1.0);
+    j.key("q_min"); j.value(square ? 0.0 : bump_min());
+    j.key("Q_definition"); j.value(q_def);
+    j.key("runs"); j.arr();
+    double prev_ov = 0.0;
+    bool first = true;
+    bool gate = true;
+    for (int n : ns) {
+      const ScalarCaseResult b =
+          run_scalar_case(n, 1.0, square, Limiter::VenkatakrishnanEps, 1.0,
+                          true);
+      const bool obs_ok = b.c_obs <= c_h2;
+      const bool decay_ok =
+          first || (b.ov <= ov_decay * prev_ov + ov_floor);
+      const bool run_ok = obs_ok && decay_ok;
+      gate = gate && run_ok;
+      j.obj();
+      j.key("n"); j.value(b.n);
+      j.key("h"); j.value(b.h);
+      j.key("q_max"); j.value(b.q_max);
+      j.key("q_min"); j.value(b.q_min);
+      j.key("Q"); j.value(b.q_scale);
+      j.key("ov"); j.value(b.ov);
+      j.key("C_obs"); j.value(b.c_obs);
+      j.key("min0"); j.value(b.min0);
+      j.key("max0"); j.value(b.max0);
+      j.key("min1"); j.value(b.min1);
+      j.key("max1"); j.value(b.max1);
+      j.key("min_ratio"); j.value(b.min_ratio);
+      j.key("max_ratio"); j.value(b.max_ratio);
+      j.key("legacy_new_extremum"); j.value(b.legacy_new_extremum);
+      j.key("TV0"); j.value(b.tv0);
+      j.key("TV1"); j.value(b.tv1);
+      j.key("q"); j.arr();
+      for (double x : b.q) j.value(x);
+      j.endArr();
+      j.endObj();
+      prev_ov = b.ov;
+      first = false;
+    }
+    j.endArr();
+    j.key("pass"); j.value(gate);
     j.endObj();
-  }
-  j.endArr();
-  j.key("pass"); j.value(pass);
+    return gate;
+  };
+
+  j.key("cases"); j.obj();
+  const bool bump_ok = emit_case(
+      "smooth_bump", false, {64, 128, 256}, "max_x |q0''(x)| (1e6 points)");
+  const bool square_ok = emit_case("square_wave", true, {64, 128}, "1/h");
+  j.endObj();
+  j.key("pass"); j.value(bump_ok && square_ok);
   j.endObj();
   return j.str();
 }

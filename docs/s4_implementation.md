@@ -138,3 +138,105 @@ python3 programs/tests/s3/acceptance.py --stage s4 \
 
 Production default remains `pending_human_decision`. No push was made and S10 /
 GPPS were not touched.
+
+## 6. Attempt 2 criteria revision proposal (Phase A, 2026-11-12)
+
+Human selected approach 2: switch the S4 limiter from strict Venkatakrishnan
+(`epsilon = 0`) to the accuracy-preserving VK-ε variant, and re-derive
+`S4-C-01` from limiter theory instead of relaxing it to a measured constant.
+Only the criteria proposal was revised in this phase. No implementation,
+measurement, TOML edit or production-default change was made.
+
+- Revised document: `docs/s4_criteria_proposal.md` (Revision 2, §15).
+- Revised SHA-256:
+  `fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e`.
+- Superseded attempt-1 criteria SHA-256:
+  `6046762344e545fbb9f1416c8af545d05f54bd2efc3071b5b3f035f778bc6ee7`.
+- Status remains `draft / pending_human_approval`;
+  `programs/tests/criteria/numerical_verification.toml` is unedited.
+
+Changed:
+
+- `S4-C-01` keeps its ID and is split into `C-01a` (smooth bump, N=64/128/256,
+  exact-solution `q_max`/`q_min`, `Q = M2`, `C_obs <= 1.0`, overshoot decay
+  `ov(2N) <= 0.75 ov(N) + 1e-14`) and `C-01b` (square wave, N=64/128,
+  `q_max=1`, `q_min=0`, `Q=1/h`, same two gates). Both must pass.
+- `S4-I-05` gains only additive properties for
+  `venkatakrishnan_limiter_eps(r, eta2)` with
+  `eta2 = (K h)^3 / delta_minus^2`, `K = 1.0`,
+  `phi = (r^2 + 2r + eta2)/(r^2 + r + 2 + eta2)`. The existing strict
+  `venkatakrishnan_limiter(r)` properties are unchanged.
+
+Unchanged: A-01..A-05 (A-02 threshold 1.9 and A-03 threshold 1.8, their cases,
+grids and norms), C-02..C-04, E-01/E-02, I-01..I-04, R-01..R-04, K-01,
+P-01..P-04, and all S3 criteria.
+
+Approval: the human approved this revision on 2026-11-12 by citing
+`fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e`
+("SHA-256 … を持って改正を承認します。S4を完了させてください。"). The approval is
+recorded in `STATUS.md` and `results/S4/criteria_hashes.json`; the approved bytes
+are not edited.
+
+## 7. Attempt 2 implementation and measurement (Phase B–D, 2026-11-12)
+
+Implemented after the Revision-2 approval. The approved criteria bytes, cases,
+grids, norms and thresholds were not edited; the TOML stays draft/unedited.
+
+Implementation:
+
+- Selectable `Limiter` (`strict` = Venkatakrishnan, `vk-eps` =
+  VenkatakrishnanEps). `MUSCL2` requires an explicit limiter; there is no
+  implicit default. `--limiter-k` defaults to the fixed gate value `1.0`;
+  other values are record-only. `--upwind-bound on|off` is explicit.
+- `venkatakrishnan_limiter_eps(r, eta2)` with
+  `eta2 = eps^2 / delta_minus^2`, `eps^2 = (K h)^3`, `h = V^(1/3)` in 3D and
+  `h = dx` in the 1D scalar test. `phi(2) = 1` for every `eta2`; the result is
+  clamped to `[0,1]` and NaN throws. The strict limiter is unchanged.
+- `S4-C-01` is now `C-01a` (smooth bump, N=64/128/256, `Q = max|q0''|`,
+  `C_obs <= 1`, `ov(2N) <= 0.75 ov(N) + 1e-14`) and `C-01b` (square wave,
+  N=64/128, `Q = 1/h`, same gates). The acceptance gate recomputes `ov` and
+  `C_obs` from the recorded cell averages and strictly fails missing runs,
+  wrong `n`, non-finite fields and inconsistent reports.
+
+Measured configurations (all at the frozen cases/grids, 5 configurations):
+
+| config | V5 rho | V5 p | V6 rho | V6 p | A-05 rho | E-01 | C-03 min_rho |
+|---|---|---|---|---|---|---|---|
+| strict ON (record) | 1.71210 | 1.71210 | 1.77519 | 1.71194 | 10.0011 | 0.01282 | 1.02657 |
+| vk-eps ON K=1.0 (gate) | 1.84174 | 1.84172 | 1.83926 | 1.71397 | 12.5997 | 0.07970 | 0.98166 |
+| vk-eps OFF K=1.0 (gate) | 1.67552 | 1.67551 | 2.13310 | 1.97425 | 9.7054 | 0.03314 | 0.99683 |
+| vk-eps ON K=0.5 (record) | 1.86363 | 1.86362 | 1.83129 | 1.71409 | 12.7786 | 0.07751 | 0.98365 |
+| vk-eps ON K=2.0 (record) | 1.75855 | 1.75854 | 1.84113 | 1.71520 | 11.2719 | 0.08130 | 0.97815 |
+
+Selection rule (fixed before measurement): prefer VK-ε with `upwind_bound` ON;
+use OFF only if ON fails and OFF passes every criterion; if both fail the stage
+is BLOCKED and `K` is not raised. `K` was not changed after measurement.
+
+- `S4-C-01`: PASS. Bump `ov` = 5.5844e-4 / 1.4561e-5 / 0, `C_obs` =
+  0.03294 / 0.00344 / 0; square `ov` = 7.5939e-3 / 4.2669e-3, `C_obs` =
+  0.48601 / 0.54617, decay 0.562.
+- Both gate configurations FAIL `S4-A-02` (V5 `p_obs_min` 1.84174 ON,
+  1.67552 OFF; threshold 1.9, density and pressure).
+- ON additionally fails `S4-A-03` (pressure 1.71397 vs 1.8), `S4-A-05`
+  (12.5997 outside [9.5,10.5]), `S4-E-01` (0.07970 > 0.05) and `S4-C-03`
+  (`min_rho_ratio` 0.98166, `density_new_extremum = true`).
+- OFF passes `S4-C-03`/`A-03`/`A-05`/`E-01` but still fails `S4-A-02`.
+- No configuration passes all required IDs; the stage is BLOCKED.
+
+Verification (all rerun after the final code state):
+
+- `cmake` configure and build exit 0.
+- `ctest -L s1` 14/14, `-L s2` 7/7, `-L s3` 10/10, `-L s4` 6/6 pass.
+- S3 acceptance recheck: PASS (unchanged S3 gate).
+- S4 acceptance: BLOCKED with `S4-C-03`, `S4-A-02`, `S4-A-03`, `S4-A-05`,
+  `S4-E-01` failing. Every other required ID passes.
+
+Evidence: `results/S4/verify_vkeps_on.json`, `verify_vkeps_off.json`,
+`verify_strict_on.json`, `verify_vkeps_k0.5_on.json`,
+`verify_vkeps_k2.0_on.json`, `limiter_configurations.json`,
+`acceptance.json`, `acceptance.log`, `implementation_result.json`. Attempt-1
+artifacts are preserved under `results/S4/attempt1_strict_vk/`.
+
+Production default remains `pending_human_decision`. No threshold, case, grid,
+norm or `K` was relaxed; no skip/pending was counted as a pass. Escalation to
+the human is required.

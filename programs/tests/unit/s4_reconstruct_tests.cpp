@@ -218,6 +218,7 @@ void test_firstorder_fallback() {
 
   FluxParams muscl;
   muscl.recon = Reconstruction::MUSCL2;
+  muscl.limiter = Limiter::VenkatakrishnanEps;
   FluxParams first;
   first.recon = Reconstruction::FirstOrder;
   const std::vector<s2::Flux> a =
@@ -249,6 +250,7 @@ void test_muscl2_assembler_computes_gradients() {
 
   FluxParams muscl;
   muscl.recon = Reconstruction::MUSCL2;
+  muscl.limiter = Limiter::VenkatakrishnanEps;
   FluxParams first;
   first.recon = Reconstruction::FirstOrder;
   s2::Diagnostics d1;
@@ -283,6 +285,60 @@ void test_muscl2_assembler_computes_gradients() {
   CHECK(differs);
 }
 
+// Accuracy-preserving VK-eps properties from criteria §15.2.
+void test_eps_limiter_phi2() {
+  for (double eta2 : {0.0, 1e-12, 1e-3, 1e3, 1e12})
+    CHECK_EQ(detail::venkatakrishnan_limiter_eps(2.0, eta2), 1.0);
+}
+
+void test_eps_limiter_range() {
+  for (double r : {-10.0, -1.0, -1e-12, 0.0, 0.25, 1.0, 2.0, 10.0})
+    for (double eta2 : {0.0, 1e-12, 1e-3, 1e3, 1e12}) {
+      const double phi = detail::venkatakrishnan_limiter_eps(r, eta2);
+      CHECK(std::isfinite(phi));
+      CHECK(phi >= 0.0);
+      CHECK(phi <= 1.0);
+    }
+}
+
+void test_eps_limiter_zero_matches_strict() {
+  CHECK_EQ(detail::venkatakrishnan_limiter_eps(-1.0, 0.0), 0.0);
+  CHECK_EQ(detail::venkatakrishnan_limiter_eps(0.0, 0.0), 0.0);
+  for (double r : {1e-8, 0.25, 1.0, 2.0})
+    CHECK_EQ(detail::venkatakrishnan_limiter_eps(r, 0.0),
+             detail::venkatakrishnan_limiter(r));
+  // Strict phi exceeds 1 for r>2; the revised limiter clamps to [0,1].
+  CHECK_EQ(detail::venkatakrishnan_limiter_eps(10.0, 0.0), 1.0);
+}
+
+void test_eps_limiter_large_eta() {
+  CHECK_EQ(detail::venkatakrishnan_limiter_eps(
+               0.0, std::numeric_limits<double>::infinity()),
+           1.0);
+  CHECK(detail::venkatakrishnan_limiter_eps(0.0, 1e12) > 1.0 - 1e-9);
+}
+
+void test_eps_limiter_nan_throws() {
+  bool threw = false;
+  try {
+    (void)detail::venkatakrishnan_limiter_eps(
+        std::numeric_limits<double>::quiet_NaN(), 1.0);
+  } catch (const S3Error& e) {
+    threw = (e.code == S3ErrCode::InvalidParameter &&
+             std::string(e.what()) == "non-finite limiter ratio");
+  }
+  CHECK(threw);
+  threw = false;
+  try {
+    (void)detail::venkatakrishnan_limiter_eps(
+        1.0, std::numeric_limits<double>::quiet_NaN());
+  } catch (const S3Error& e) {
+    threw = (e.code == S3ErrCode::InvalidParameter &&
+             std::string(e.what()) == "non-finite limiter ratio");
+  }
+  CHECK(threw);
+}
+
 }  // namespace
 
 int main() {
@@ -291,6 +347,11 @@ int main() {
   test_linear_face_exact();
   test_limiter_range();
   test_limiter_negative();
+  test_eps_limiter_phi2();
+  test_eps_limiter_range();
+  test_eps_limiter_zero_matches_strict();
+  test_eps_limiter_large_eta();
+  test_eps_limiter_nan_throws();
   test_contact_sensor();
   test_inadmissible();
   test_firstorder_fallback();

@@ -11,6 +11,7 @@
 // discontinuous run to the monotone first-order point states.
 #include <array>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -222,20 +223,80 @@ inline double venkatakrishnan_limiter(double r) {
   return (r2 + 2.0 * r) / (r2 + r + 2.0);
 }
 
-// One component of MUSCL2 extrapolated to a face. `d` is the signed centroid
-// distance to that face measured along the owner-outward normal `n`; only the
-// face-normal gradient component is limited. `qup` (when non-null) is the cell
-// behind the extrapolated side along the normal: the ratio is additionally
-// bounded by that upwind difference, so a local extremum gets zero slope and
-// the scalar max principle is preserved. A zero normal increment returns the
-// cell value bitwise (uniform-flow identity).
-inline double muscl2_component(double qc, double qn, const double* qup,
-                               double g_dot_n, double d) {
+// Accuracy-preserving Venkatakrishnan limiter (Michalak & Ollivier-Gooch 2009,
+// Eq. 6): phi_eps = (r^2 + 2r + eta2) / (r^2 + r + 2 + eta2), with
+// eta2 = eps^2 / delta_minus^2. Unlike the strict limiter, a smooth extremum
+// (r <= 0) keeps a small O(h^3)/delta_minus^2 slope instead of being zeroed.
+// The result is clamped to [0,1]; NaN inputs throw rather than repair silently.
+inline double venkatakrishnan_limiter_eps(double r, double eta2) {
+  if (std::isnan(r) || std::isnan(eta2))
+    throw S3Error(S3ErrCode::InvalidParameter,
+                  "non-finite limiter ratio", "reconstruct");
+  if (eta2 < 0.0)
+    throw S3Error(S3ErrCode::InvalidParameter,
+                  "negative limiter eta2", "reconstruct");
+  if (std::isinf(eta2)) return 1.0;
+  if (std::isinf(r)) {
+    if (r > 0.0) return 1.0;
+    return eta2 > 0.0 ? 1.0 : 0.0;
+  }
+  if (eta2 == 0.0) {
+    if (!(r > 0.0)) return 0.0;
+    return std::fmin(1.0, venkatakrishnan_limiter(r));
+  }
+  const double r2 = r * r;
+  const double num = (r2 + 2.0 * r) + eta2;
+  const double den = (r2 + r + 2.0) + eta2;
+  const double phi = num / den;
+  return std::fmin(1.0, std::fmax(0.0, phi));
+}
+
+// One component of MUSCL2 extrapolated to a face with an explicit limiter.
+// `d` is the signed centroid distance to that face along the owner-outward
+// normal `n`; `h` is the cell characteristic length (V^(1/3) in 3D, dx in the
+// 1D scalar test), never the face distance `d`. `qup` (when non-null and
+// upwind_bound is set) bounds the ratio by the upwind difference. A zero normal
+// increment returns the cell value bitwise (uniform-flow identity).
+inline double muscl2_component_lim(double qc, double qn, const double* qup,
+                                   double g_dot_n, double d, double h,
+                                   Limiter limiter, double limiter_k,
+                                   bool upwind_bound) {
   const double denom = g_dot_n * d;
   if (denom == 0.0 || !std::isfinite(denom)) return qc;
   double r = (qn - qc) / denom;
-  if (qup) r = std::fmin(r, (qc - *qup) / denom);
-  return qc + venkatakrishnan_limiter(r) * denom;
+  if (upwind_bound && qup) r = std::fmin(r, (qc - *qup) / denom);
+  double phi = 0.0;
+  switch (limiter) {
+    case Limiter::Venkatakrishnan:
+      phi = venkatakrishnan_limiter(r);
+      break;
+    case Limiter::VenkatakrishnanEps: {
+      if (!std::isfinite(h) || !(h > 0.0) || !std::isfinite(limiter_k) ||
+          !(limiter_k > 0.0))
+        throw S3Error(S3ErrCode::InvalidParameter,
+                      "invalid VK-eps cell length or K", "reconstruct");
+      const double eps = limiter_k * h;
+      const double eps2 = eps * eps * eps;
+      const double dsq = denom * denom;
+      const double eta2 =
+          dsq == 0.0 ? std::numeric_limits<double>::infinity() : eps2 / dsq;
+      phi = venkatakrishnan_limiter_eps(r, eta2);
+      break;
+    }
+    case Limiter::Unset:
+    default:
+      throw S3Error(S3ErrCode::InvalidParameter,
+                    "MUSCL2 limiter is unset", "reconstruct");
+  }
+  return qc + phi * denom;
+}
+
+// Strict-VK compatibility wrapper: preserves the original signature and the
+// upwind-bounded max-principle behavior used by the attempt-1 S4 artifacts.
+inline double muscl2_component(double qc, double qn, const double* qup,
+                               double g_dot_n, double d) {
+  return muscl2_component_lim(qc, qn, qup, g_dot_n, d, 1.0,
+                              Limiter::Venkatakrishnan, 1.0, true);
 }
 
 // MUSCL2 face reconstruction with the same contact sensor as S3. `grad0` and
@@ -251,7 +312,8 @@ inline void reconstruct_face_muscl2(
     const PrimitiveGradient& grad0, const PrimitiveGradient& gradp0,
     const s2::Primitive* q0u, const s2::Primitive* qp0u,
     const std::array<double, 3>& dx0, const std::array<double, 3>& dxp,
-    const double n[3], s2::Primitive& wL, s2::Primitive& wR,
+    const double n[3], double h0, double hp, Limiter limiter,
+    double limiter_k, bool upwind_bound, s2::Primitive& wL, s2::Primitive& wR,
     const s2::IdealGas& gas) {
   {
     const double drho =
@@ -286,13 +348,29 @@ inline void reconstruct_face_muscl2(
     const std::array<double, 3>& gp = *glp[k];
     const double g0n = g0[0] * n[0] + g0[1] * n[1] + g0[2] * n[2];
     const double gpn = gp[0] * n[0] + gp[1] * n[1] + gp[2] * n[2];
-    *wlv[k] = muscl2_component(*q0v[k], *qpv[k], q0uv[k], g0n, d0);
-    *wrv[k] = muscl2_component(*qpv[k], *q0v[k], qpuv[k], gpn, dp);
+    *wlv[k] = muscl2_component_lim(*q0v[k], *qpv[k], q0uv[k], g0n, d0, h0,
+                                   limiter, limiter_k, upwind_bound);
+    *wrv[k] = muscl2_component_lim(*qpv[k], *q0v[k], qpuv[k], gpn, dp, hp,
+                                   limiter, limiter_k, upwind_bound);
   }
   finish_primitive(wL, gas);
   finish_primitive(wR, gas);
   validate_face_state(wL, "owner");
   validate_face_state(wR, "neighbour");
+}
+
+// S3/S4 attempt-1 compatible wrapper: strict VK + upwind bound, unchanged
+// signature. The 1D h is irrelevant for strict VK but supplied for completeness.
+inline void reconstruct_face_muscl2(
+    const s2::Primitive& q0, const s2::Primitive& qp0,
+    const PrimitiveGradient& grad0, const PrimitiveGradient& gradp0,
+    const s2::Primitive* q0u, const s2::Primitive* qp0u,
+    const std::array<double, 3>& dx0, const std::array<double, 3>& dxp,
+    const double n[3], s2::Primitive& wL, s2::Primitive& wR,
+    const s2::IdealGas& gas) {
+  reconstruct_face_muscl2(q0, qp0, grad0, gradp0, q0u, qp0u, dx0, dxp, n, 1.0,
+                          1.0, Limiter::Venkatakrishnan, 1.0, true, wL, wR,
+                          gas);
 }
 
 // Face values at the owner/neighbour interface. `q0/qm1/qm2` are the owner and

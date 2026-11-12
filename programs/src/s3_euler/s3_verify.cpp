@@ -344,7 +344,9 @@ void accumulate_error(double q, double qe, double V, double& l1, double& l2,
 
 Metrics evaluate_case(const Cfg& cfg_in, FluxScheme scheme,
                       const std::string& unit_cube,
-                      Reconstruction recon = Reconstruction::Upwind4) {
+                      Reconstruction recon = Reconstruction::Upwind4,
+                      Limiter limiter = Limiter::Unset, double limiter_k = 1.0,
+                      bool upwind_bound = true) {
   Cfg cfg = cfg_in;
   if (cfg.T <= 0.0) cfg.T = default_T(cfg);
   const s2::IdealGas gas{kGamma, 287.05};
@@ -354,6 +356,9 @@ Metrics evaluate_case(const Cfg& cfg_in, FluxScheme scheme,
 
   FluxParams params;
   params.recon = recon;
+  params.limiter = limiter;
+  params.limiter_k = limiter_k;
+  params.muscl2_upwind_bound = upwind_bound;
   s2::Diagnostics diag;
   Metrics m;
 
@@ -624,10 +629,16 @@ struct ResidSummary {
 };
 
 ResidSummary residual_summary(const CaseData& data, FluxScheme scheme,
-                              Reconstruction recon) {
+                              Reconstruction recon,
+                              Limiter limiter = Limiter::Unset,
+                              double limiter_k = 1.0,
+                              bool upwind_bound = true) {
   const s2::IdealGas gas{kGamma, 287.05};
   FluxParams params;
   params.recon = recon;
+  params.limiter = limiter;
+  params.limiter_k = limiter_k;
+  params.muscl2_upwind_bound = upwind_bound;
   s2::Diagnostics diag;
   ResidSummary r;
   std::vector<s2::Flux> res =
@@ -672,13 +683,18 @@ double median(std::vector<double> v) {
 
 double measure_step_time(const Cfg& cfg_in, FluxScheme scheme,
                          long long* faces_per_step,
-                         Reconstruction recon = Reconstruction::Upwind4) {
+                         Reconstruction recon = Reconstruction::Upwind4,
+                         Limiter limiter = Limiter::Unset,
+                         double limiter_k = 1.0, bool upwind_bound = true) {
   Cfg cfg = cfg_in;
   const s2::IdealGas gas{kGamma, 287.05};
   const CaseData data = prepare_case(cfg, "");
   std::vector<double> samples;
   FluxParams params;
   params.recon = recon;
+  params.limiter = limiter;
+  params.limiter_k = limiter_k;
+  params.muscl2_upwind_bound = upwind_bound;
   for (int rep = 0; rep < 5; ++rep) {
     std::vector<s2::Conservative> states = data.initial;
     s2::Diagnostics diag;
@@ -961,7 +977,8 @@ std::string run_verification_json(const VerifyOptions& opt) {
     cfg.cfl = cfl;
     Metrics m = evaluate_case(cfg, scheme,
                               id == "V7" ? opt.unit_cube : std::string(),
-                              opt.reconstruction);
+                              opt.reconstruction, opt.limiter, opt.limiter_k,
+                              opt.upwind_bound);
     cache.emplace(key.str(), m);
     return m;
   };
@@ -981,6 +998,14 @@ std::string run_verification_json(const VerifyOptions& opt) {
   j.key("central_flux_scope"); j.value("diagnostic_only");
   j.key("flux_params"); j.obj();
   j.key("recon"); j.value(recon_name(opt.reconstruction));
+  if (s4_run) {
+    j.key("limiter"); j.value(limiter_name(opt.limiter));
+    j.key("limiter_k"); j.value(opt.limiter_k);
+    j.key("limiter_h"); j.value("V^(1/3)");
+    j.key("upwind_bound"); j.value(opt.upwind_bound);
+    j.key("phi_formula");
+    j.value("(r^2+2r+eta2)/(r^2+r+2+eta2)");
+  }
   j.key("roe_entropy_fix_coeff"); j.value(params.roe.entropy_fix_coeff);
   j.key("roe_fix_acoustic_only"); j.value(params.roe.fix_acoustic_only);
   j.key("rusanov_speed_safety"); j.value(params.rusanov.speed_safety);
@@ -1168,7 +1193,9 @@ std::string run_verification_json(const VerifyOptions& opt) {
     const std::string key = rc.id + "_n" + std::to_string(cfg.n);
     j.key(key); j.obj();
     for (FluxScheme s : diss) {
-      ResidSummary r = residual_summary(data, s, opt.reconstruction);
+      ResidSummary r = residual_summary(data, s, opt.reconstruction,
+                                        opt.limiter, opt.limiter_k,
+                                        opt.upwind_bound);
       j.key(scheme_name(s)); j.obj();
       j.key("max_abs_component"); j.value(r.max_abs_component);
       j.key("max_over_flux"); j.value(r.max_over_flux);
@@ -1244,7 +1271,8 @@ std::string run_verification_json(const VerifyOptions& opt) {
     for (FluxScheme s : diss) {
       long long faces = 0;
       const double tstep =
-          measure_step_time(cfg, s, &faces, opt.reconstruction);
+          measure_step_time(cfg, s, &faces, opt.reconstruction, opt.limiter,
+                            opt.limiter_k, opt.upwind_bound);
       j.key(scheme_name(s)); j.obj();
       j.key("t_step_median"); j.value(tstep);
       j.key("n_flux_faces_per_step"); j.value(faces);

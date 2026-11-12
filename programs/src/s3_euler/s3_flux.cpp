@@ -92,6 +92,21 @@ bool parse_recon(const std::string& text, Reconstruction& out) {
   return false;
 }
 
+const char* limiter_name(Limiter l) {
+  switch (l) {
+    case Limiter::Unset: return "Unset";
+    case Limiter::Venkatakrishnan: return "Venkatakrishnan";
+    case Limiter::VenkatakrishnanEps: return "VenkatakrishnanEps";
+  }
+  return "Unknown";
+}
+
+bool parse_limiter(const std::string& text, Limiter& out) {
+  if (text == "strict") { out = Limiter::Venkatakrishnan; return true; }
+  if (text == "vk-eps") { out = Limiter::VenkatakrishnanEps; return true; }
+  return false;
+}
+
 const char* s3_err_name(S3ErrCode c) {
   switch (c) {
     case S3ErrCode::InvalidParameter: return "InvalidParameter";
@@ -117,10 +132,23 @@ void validate_flux_params(const FluxParams& params) {
   switch (params.recon) {
     case Reconstruction::FirstOrder:
     case Reconstruction::Upwind4:
+      break;
     case Reconstruction::MUSCL2:
+      if (params.limiter == Limiter::Unset)
+        fail_params("MUSCL2 requires an explicit limiter (strict or vk-eps)");
+      if (!std::isfinite(params.limiter_k) || !(params.limiter_k > 0.0))
+        fail_params("limiter_k must be finite and positive");
       break;
     default:
       fail_params("unknown reconstruction enum value");
+  }
+  switch (params.limiter) {
+    case Limiter::Unset:
+    case Limiter::Venkatakrishnan:
+    case Limiter::VenkatakrishnanEps:
+      break;
+    default:
+      fail_params("unknown limiter enum value");
   }
 }
 

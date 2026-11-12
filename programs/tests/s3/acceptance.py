@@ -19,6 +19,7 @@ fail. The approved criteria document is read only; its SHA256 is cited.
 import argparse
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -47,14 +48,19 @@ STRESS_MIN_RATIO = 0.05      # S3-S-03
 ACC_MATERIAL = 1.2            # S3-S-02
 COST_MATERIAL = 1.3           # S3-S-04
 
-# S4 thresholds (docs/s4_criteria_proposal.md, human approved 2026-11-11,
-# SHA256 6046762344e545fbb9f1416c8af545d05f54bd2efc3071b5b3f035f778bc6ee7).
-S4_FROZEN_SHA256 = "6046762344e545fbb9f1416c8af545d05f54bd2efc3071b5b3f035f778bc6ee7"
+# S4 thresholds (docs/s4_criteria_proposal.md Revision 2, human approved
+# 2026-11-12, SHA256 fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e).
+S4_FROZEN_SHA256 = "fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e"
 S4_REVERSAL_TOL = 1e-14        # S4-I-02 (gradient exactness is exact here)
 S4_IDENTITY_TOL = 0.0          # S4-I-01/02 strict identities
 S4_CONSERVATION_TOL = 1e-12    # S4-R-02
 S4_CLOSURE_TOL = 1e-12         # S4-R-01, S4-R-03
-S4_BOUND_TOL = 1e-12           # S4-C-01 scalar max principle
+S4_BOUND_TOL = 1e-12           # legacy C-01 ratio (record only)
+S4_C_H2 = 1.0                  # S4-C-01a/b C_obs bound
+S4_OV_DECAY = 0.75             # S4-C-01a/b refinement decay
+S4_OV_FLOOR = 1e-14            # S4-C-01a/b decay floor
+S4_C01_BUMP_N = [64, 128, 256]
+S4_C01_SQUARE_N = [64, 128]
 S4_CONTACT_PU_TOL = 1e-2       # S4-C-02/03
 S4_CONTACT_RHO_TOL = 1e-12     # S4-C-02/03
 S4_VORTEX_TOL = 1e-2           # S4-C-03
@@ -1273,7 +1279,9 @@ def main_s4(args):
     identity_ok = (ident.get("stage") == "S4-IDENTITY"
                    and ident.get("recon") == S4_GATE_RECON)
     scalar_stage_ok = (scalar.get("stage") == "S4-C-01"
-                       and scalar.get("recon") == S4_GATE_RECON)
+                       and scalar.get("recon") == S4_GATE_RECON
+                       and scalar.get("limiter") == "VenkatakrishnanEps"
+                       and scalar.get("upwind_bound") is True)
     p03 = (not toml_changed and toml_draft
            and criteria_hash == S4_FROZEN_SHA256
            and meta_ok and identity_ok and scalar_stage_ok)
@@ -1338,8 +1346,15 @@ def main_s4(args):
           "InvalidParameter" and r["volume_code"] == "InvalidParameter"
           and bool(r["abort_recorded"]) and not r["clipping"], r, iev)
     r = ident["S4-I-05"]
-    R.add("S4-I-05", bool(r["pass"]) and bool(r["nonnegative_finite"])
-          and bool(r["negative_maps_to_zero"]) and bool(r["phi_at_2_is_1"]),
+    R.add("S4-I-05", bool(r.get("pass")) and bool(r.get("nonnegative_finite"))
+          and bool(r.get("negative_maps_to_zero"))
+          and bool(r.get("phi_at_2_is_1"))
+          and r.get("eps_phi_at_2_is_1") is True
+          and r.get("eps_range_0_1") is True
+          and r.get("eps_zero_matches_strict") is True
+          and r.get("eps_large_eta2_is_1") is True
+          and r.get("eps_nan_throws") is True
+          and r.get("eps_eta2_nan_throws") is True,
           r, iev)
 
     # ------------------------------------------------------------------ Tier 2
@@ -1383,15 +1398,79 @@ def main_s4(args):
           evidence)
 
     # ------------------------------------------------------------------ Tier 3
-    s4_c01 = bool(scalar.get("pass"))
-    for run_i in scalar["runs"]:
-        s4_c01 = s4_c01 and (run_i["min_ratio"] >= 1.0 - S4_BOUND_TOL
-                             and run_i["max_ratio"] <= 1.0 + S4_BOUND_TOL
-                             and not run_i["new_extremum"])
+    # S4-C-01 Revision 2: recompute ov/C_obs from the recorded cell averages.
+    # The JSON pass flags are ignored; missing fields, wrong run counts and
+    # non-finite values fail (never skip).
+    def recompute_c01(case_name, expected_ns):
+        reasons = []
+        case = scalar.get("cases", {})
+        case = case.get(case_name) if isinstance(case, dict) else None
+        if not isinstance(case, dict):
+            return False, {"case": case_name, "errors": ["missing case"]}
+        runs = case.get("runs")
+        if not isinstance(runs, list) or len(runs) != len(expected_ns):
+            return False, {"case": case_name,
+                           "errors": ["run count mismatch"]}
+        by_n = {}
+        for run_i in runs:
+            if not isinstance(run_i, dict):
+                return False, {"case": case_name,
+                               "errors": ["non-object run"]}
+            n = run_i.get("n")
+            if n not in expected_ns or n in by_n:
+                return False, {"case": case_name,
+                               "errors": [f"unexpected/duplicate n={n}"]}
+            by_n[n] = run_i
+        rows = []
+        prev_ov = None
+        gate = True
+        for n in expected_ns:
+            r0 = by_n[n]
+            missing = [k for k in ("n", "h", "q_max", "q_min", "Q", "ov",
+                                   "C_obs", "q") if k not in r0]
+            if missing:
+                return False, {"case": case_name,
+                               "errors": [f"missing fields n={n}: {missing}"]}
+            q = r0["q"]
+            if (not isinstance(q, list) or len(q) != n
+                    or not all(isinstance(x, (int, float))
+                               and math.isfinite(x) for x in q)):
+                return False, {"case": case_name,
+                               "errors": [f"invalid q array n={n}"]}
+            vals = [r0[k] for k in ("h", "q_max", "q_min", "Q", "ov",
+                                    "C_obs")]
+            if not all(isinstance(x, (int, float)) and math.isfinite(x)
+                       for x in vals):
+                return False, {"case": case_name,
+                               "errors": [f"non-finite field n={n}"]}
+            h, q_max, q_min, Q, ov_rec, c_rec = vals
+            if not (h > 0.0 and Q > 0.0):
+                return False, {"case": case_name,
+                               "errors": [f"non-positive h or Q n={n}"]}
+            ov = max(0.0, max(q) - q_max, q_min - min(q))
+            c_obs = ov / (h * h * Q)
+            obs_ok = c_obs <= S4_C_H2
+            decay_ok = (prev_ov is None
+                        or ov <= S4_OV_DECAY * prev_ov + S4_OV_FLOOR)
+            consistent = (abs(ov - ov_rec) <= 1e-12 * max(1.0, abs(ov))
+                          and abs(c_obs - c_rec) <=
+                          1e-12 * max(1.0, abs(c_obs)))
+            rows.append({"n": n, "h": h, "Q": Q, "ov": ov, "C_obs": c_obs,
+                         "ov_reported": ov_rec, "C_obs_reported": c_rec,
+                         "obs_ok": obs_ok, "decay_ok": decay_ok,
+                         "reported_consistent": consistent})
+            gate = gate and obs_ok and decay_ok and consistent
+            prev_ov = ov
+        return gate, {"case": case_name, "runs": rows}
+
+    bump_ok, bump_meas = recompute_c01("smooth_bump", S4_C01_BUMP_N)
+    square_ok, square_meas = recompute_c01("square_wave", S4_C01_SQUARE_N)
+    s4_c01 = bool(bump_ok and square_ok)
     R.add("S4-C-01", s4_c01,
-          {"runs": scalar["runs"],
-           "threshold": {"min_ratio_min": 1.0 - S4_BOUND_TOL,
-                        "max_ratio_max": 1.0 + S4_BOUND_TOL}}, sev)
+          {"smooth_bump": bump_meas, "square_wave": square_meas,
+           "threshold": {"C_obs_max": S4_C_H2, "ov_decay": S4_OV_DECAY,
+                         "ov_floor": S4_OV_FLOOR}},
+          sev)
 
     def contact_ok(cid):
         m = cases[cid]["schemes"]["Roe"]
@@ -1578,6 +1657,11 @@ def main_s4(args):
                                    and structural_ok)
 
     rulings = [
+        ("S4 criteria Revision 2 was approved by the human on 2026-11-12 "
+         "with SHA256 fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb"
+         "2a829f5e. It replaces strict VK (epsilon=0) with VK-eps K=1.0 and "
+         "replaces S4-C-01 with C-01a/C-01b. S4-A-02/A-03 thresholds (1.9/1.8), "
+         "cases, grids and norms are unchanged."),
         ("S4-P-02 text ('S1/S2/S3 tracked source change 0') conflicts with "
          "the approved implementation §2, which places MUSCL2 in the shared "
          "s3_euler harness. Applied reading: S1/S2 untouched, S3 unit tests "
@@ -1607,23 +1691,24 @@ def main_s4(args):
     else:
         summary = (
             "S4 implements selectable MUSCL2 with least-squares gradients and "
-            "a Venkatakrishnan limiter on the face-normal component, while "
-            "preserving S3 Upwind4. The implementation builds and the CTest "
-            "suites pass, but the approved numeric criteria are NOT met: "
-            f"{', '.join(failed_required)} fail at the frozen cases/grids. "
-            "The strict Venkatakrishnan limiter (epsilon=0) clips smooth "
-            "extrema; the epsilon>0 variant restores order but creates new "
-            "scalar extrema and violates S4-C-01. No threshold, case or "
-            "criterion was changed. Per criteria §10 this is escalated to the "
-            "human, not a fabricated pass.")
+            "the accuracy-preserving VK-eps limiter (K=1.0, eps^2=(K h)^3, "
+            "h=V^(1/3)) on the face-normal component, while preserving S3 "
+            "Upwind4. The implementation builds and the CTest suites pass, "
+            "and S4-C-01 Revision 2 passes, but the approved numeric criteria "
+            f"are NOT met: {', '.join(failed_required)} fail at the frozen "
+            "cases/grids. VK-eps restores order at smooth extrema but still "
+            "creates small extrema that violate C-03/A-05/E-01 bounds and "
+            "does not reach the A-02/A-03 observed orders. No threshold, "
+            "case, grid, K or criterion was changed after measurement. Per "
+            "criteria §10/§15 this is escalated to the human, not a "
+            "fabricated pass.")
         stage_status = "blocked_criteria_not_met"
 
     known_limitations = [
         "Production default reconstruction remains a human decision; this "
         "stage sets no hidden default and MUSCL2 must be requested explicitly.",
-        "S4-A-02/A-03 are evaluated with the approved strict Venkatakrishnan "
-        "limiter (epsilon=0). The accuracy-preserving epsilon>0 variant is "
-        "not used because it violates S4-C-01's strict scalar max principle.",
+        "S4 uses VK-eps with K=1.0 fixed before measurement; K=0.5 and K=2.0 "
+        "are recorded only and are not gate configurations.",
         "S3 Upwind4 remains selectable and its own S3 gate is unchanged.",
     ]
     if failed_required:
@@ -1667,8 +1752,8 @@ def main_s4(args):
         "production_default_approved": False,
         "applicability": {
             "cases": "V1, V2, V3, V4, V5, V6, V7 + scalar advection",
-            "recon": "MUSCL2 (least-squares gradient, Venkatakrishnan "
-                     "face-normal limiter); Upwind4 retained for S3",
+            "recon": "MUSCL2 (least-squares gradient, VK-eps face-normal "
+                     "limiter, K=1.0, h=V^(1/3)); Upwind4 retained for S3",
             "S4-E-02": "record_only_not_a_gate",
             "S4-K-01": "record_only_not_a_gate",
             "shock": "diagnostic_only_pending_human_approval",

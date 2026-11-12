@@ -170,3 +170,45 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   両裁定は`results/S4/acceptance.json`にも記録する。
 - S4 criteriaのSHA256は`6046...`、TOMLはdraft/未編集。ローカルコミットのみ、
   pushなし。S10/GPPSは未着手。A-02/A-03とC-01のtradeoffは人間の判断を要する。
+
+### S4 criteria Revision 2 承認（2026-11-12）
+
+- 人間は案2（精度保持VK-ε + S4-C-01の理論的再定義）を選択し、改訂文書
+  `docs/s4_criteria_proposal.md`（Revision 2, §15）のSHA-256
+  `fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e`
+  を引用して明示承認した。
+- 承認メッセージ（原文）: 「SHA-256
+  fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e
+  を持って改正を承認します。S4を完了させてください。」
+- 承認日: 2026-11-12。旧attempt-1 hash `6046...` は置換済み。
+- 記録: `results/S4/criteria_hashes.json`。承認済み文書のバイトは変更しない。
+- `numerical_verification.toml` は draft/未編集のまま。本番defaultは
+  `pending_human_decision` のまま。
+
+### S4 attempt 2 実装・測定結果（2026-11-12）
+
+承認済み Revision 2（VK-ε、`K=1.0` 固定、`h=V^(1/3)`、`ε²=(K h)³`）を実装し、
+固定した選定規則（VK-ε ON 優先、ON が全項目不合格かつ OFF が全項目合格のときのみ OFF、
+両方不合格なら BLOCKED で `K` を上げない）で測定した。
+
+- 実装: `Limiter`（`strict` / `vk-eps`）を明示指定。MUSCL2 に暗黙 default なし。
+  `--limiter-k` は gate 固定値 `1.0`（他値は記録のみ）、`--upwind-bound on|off` も明示。
+  `S4-C-01` は C-01a（bump, N=64/128/256）と C-01b（square, N=64/128）に分割し、
+  acceptance は記録セル平均から `ov`/`C_obs` を再計算し、欠落・重複・非有限を不合格にする。
+- 検証: configure/build exit 0。`ctest -L s1` 14/14、`-L s2` 7/7、`-L s3` 10/10、
+  `-L s4` 6/6 pass、skipなし。S3 acceptance 再確認 PASS（S3 gate 不変）。
+- `S4-C-01` は PASS（bump `ov` 5.5844e-4/1.4561e-5/0、square 7.5939e-3/4.2669e-3、減衰0.562）。
+- S4 acceptance は **BLOCKED**。`failed_required_ids`:
+  `S4-C-03`, `S4-A-02`, `S4-A-03`, `S4-A-05`, `S4-E-01`。
+  - A-02: V5 `p_obs_min` は ON 1.84174 / OFF 1.67552（閾値1.9、density・pressure とも）。
+  - ON は加えて A-03 pressure 1.71397（1.8）、A-05 12.5997（[9.5,10.5]）、
+    E-01 0.07970（0.05）、C-03 `min_rho_ratio` 0.98166・`density_new_extremum` true。
+  - OFF は C-03/A-03/A-05/E-01 を PASS するが A-02 が不合格。全項目合格の構成はない。
+- 記録のみの構成: strict ON（V5 1.71210）、K=0.5 ON（1.86363）、K=2.0 ON（1.75855）。
+  `K` は測定後に変更していない。閾値・ケース・格子・ノルム・最終時刻も変更していない。
+- 証拠: `results/S4/verify_vkeps_on.json`、`verify_vkeps_off.json`、`verify_strict_on.json`、
+  `verify_vkeps_k0.5_on.json`、`verify_vkeps_k2.0_on.json`、`limiter_configurations.json`、
+  `acceptance.json`、`acceptance.log`、`implementation_result.json`。
+  attempt-1 成果物は `results/S4/attempt1_strict_vk/` に保全。
+- 本番defaultは `pending_human_decision` のまま。ローカルコミットのみ、pushなし。
+  S10/GPPS は未着手。A-02 と C-03/A-05/E-01 の同時充足は人間の判断を要する。

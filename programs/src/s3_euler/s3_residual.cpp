@@ -463,11 +463,14 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
           st.o1 >= 0 ? &prim_[static_cast<std::size_t>(st.o1)] : nullptr;
       const s2::Primitive* qpu =
           st.n1 >= 0 ? &prim_[static_cast<std::size_t>(st.n1)] : nullptr;
+      const double h0 = std::cbrt(geom_->volume[ia]);
+      const double hp = std::cbrt(geom_->volume[ib]);
       s2::Primitive wL;
       s2::Primitive wR;
       reconstruct_face_muscl2(prim_[ia], prim_[ib], prim_grad_[ia],
-                              prim_grad_[ib], q0u, qpu, dx0, dxp, n, wL, wR,
-                              gas_);
+                              prim_grad_[ib], q0u, qpu, dx0, dxp, n, h0, hp,
+                              params.limiter, params.limiter_k,
+                              params.muscl2_upwind_bound, wL, wR, gas_);
       const s2::Conservative L = detail::to_conservative_unchecked(wL, gas_);
       const s2::Conservative R = detail::to_conservative_unchecked(wR, gas_);
       return fast_flux(scheme, L, wL, R, wR, face, params, gas_);
