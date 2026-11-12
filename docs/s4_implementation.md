@@ -519,9 +519,19 @@ per-attempt sections above keep the full history.
   structurally infeasible under the approved case/grids/formula/`K` (see the
   Attempt 3 limiter review above); passing it requires a criteria re-approval,
   which is a human decision and was not made.
-- Status: production default stays `pending_human_decision`. Local commits only,
-  no push. S10/GPPS were not started. No threshold relaxation, post-measurement
-  tuning, clipping/floor or silent repair was applied.
+- Status: production default stays `pending_human_decision`. S10/GPPS were not
+  started. No threshold relaxation, post-measurement tuning, clipping/floor or
+  silent repair was applied.
+- Close (2026-11-13): the human reviewed the reported claims, including the
+  structural infeasibility of `S4-A-02` under the approved case/grids/formula/
+  `K`, judged them consistent, and **approved the S4 result and closed the
+  stage**. The acceptance verdict remains **BLOCKED** as recorded; closing the
+  stage did not convert any fail, skip or pending item into a pass, and no
+  threshold, case, grid, norm, final time or `K` was edited. S5 work was **not**
+  authorized by that decision. Per the stage-close push policy the local commits
+  were pushed after this record; the criteria document
+  `docs/s4_criteria_proposal.md` was left untouched so the frozen SHA256 still
+  reproduces the gate.
 
 Evidence artifacts live in `results/S4/` (not tracked in Git by the repository
 rules): `verify.json`, `acceptance.json`, `acceptance.log`, `identity.json`,

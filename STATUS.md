@@ -301,3 +301,16 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   failed: `S4-C-03`, `S4-A-02`, `S4-A-03`, `S4-A-05`, `S4-E-01`）。閾値・格子・
   `K`・最終時刻は変更せず、事後補正なし。本番 default は
   `pending_human_decision`。ローカルコミットのみ、push なし。
+
+### S4 close（2026-11-13）
+
+- 人間が報告内容（A-02 が承認済み formula/K/格子で構造的に到達不能であることの
+  定量証明を含む）を妥当と判断し、**S4 の結果を承認して close** した。
+- acceptance の判定は **BLOCKED のまま記録**する。close は fail/skip/pending を
+  pass に読み替えない。閾値・ケース・格子・ノルム・最終時刻・`K` は変更せず、
+  clipping/floor/事後補正も行っていない。`docs/s4_criteria_proposal.md` は
+  frozen SHA256 `fc7b920b…` によるゲート再現性のため編集していない。
+- 本番 default は `pending_human_decision` のまま。S10/GPPS は未着手。
+  **S5 以降の作業開始は許可されていない**（close は S5 着手の許可ではない）。
+- 段階完了時の push 方針に従い、close 記録のコミット後に push する
+  （results/datasets は Git 登録せず、force push もしない）。
