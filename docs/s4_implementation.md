@@ -438,6 +438,7 @@ checksums unchanged. Kept.
 | `always_inline` on both limiter functions | 30.76 ms | code growth / I-cache |
 | contiguous `GradAccEntry` stream | 28.95–28.96 ms | slower than two-vector stream |
 | `-march=native -ffp-contract=off` (separate tree) | 28.73–29.15 ms | checksums identical but slower on this host |
+| `-fno-math-errno -fno-trapping-math` (separate tree) | 28.93–29.28 ms | checksums identical but slower on this host |
 
 ### Considered and not done
 
