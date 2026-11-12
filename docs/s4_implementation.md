@@ -240,3 +240,164 @@ artifacts are preserved under `results/S4/attempt1_strict_vk/`.
 Production default remains `pending_human_decision`. No threshold, case, grid,
 norm or `K` was relaxed; no skip/pending was counted as a pass. Escalation to
 the human is required.
+
+## Attempt 3 — limiter design review (2026-11-13, criteria phase)
+
+The human selected option 2 (re-examine the limiter design) with the hard
+constraints that the approved thresholds/cases/grids/norms/final time,
+`S4-A-02 = 1.9`, `S4-A-03 = 1.8`, and the fixed `K = 1.0` must not change.
+No human advice was requested during this work.
+
+### What was measured (diagnostic only, gate untouched)
+
+`s3_euler_cli s4-diagnostic --recon MUSCL2 --limiter vk-eps --upwind-bound on`
+reproduces the gate numbers bit-for-bit (`V5_rho` 1.8417356597582284 etc.) and
+writes `results/S4/diagnostic_vkeps_on_2026-11-13.json`
+(SHA-256 `5736c59ff4e67d690713bd7f20c59a7a654eb4051c1c3b147f0158165f124f5a`).
+It never writes `results/S4/verify.json` and the acceptance gate never reads it.
+
+New record-only fields: per-grid limiter activity (`calls`, `r<=0`, `r<=-2`,
+`phi<0.999`, `mean_phi`, an `r` histogram) and an `eps` floor probe at N=256.
+
+| grid | limiter calls | r<=0 | r<=-2 | phi<0.999 | mean phi |
+|---|---|---|---|---|---|
+| V5 N=256 | 3.17e6 | 0.78% | 0.39% | 26.2% | 0.99883 |
+| V6 N=128 | 2.73e9 | 5.90% | 2.93% | 48.5% | 0.97536 |
+
+V5 is essentially unlimited (the `h = V^(1/3)` length is far larger than the
+acoustic increments), so its A-02 result measures the unlimited MUSCL2 scheme,
+not limiter clipping. V6 has the limiter active on about half of the evaluated
+component faces, which is why the ON configuration loses a smooth-extremum
+order there (V6 pressure 1.714 ON vs 1.974 OFF).
+
+### The A-02 floor is O(eps^2) and is fixed by the approved case
+
+V5 `N=256`, `recon=MUSCL2`:
+
+| eps | rho e_L2 | p e_L2 |
+|---|---|---|
+| 1e-4 | 3.050392e-8 | 3.532393e-3 |
+| 1e-5 | 2.204224e-9 | 2.552492e-4 |
+| ratio | 13.84 | 13.84 |
+
+A pure scheme error is linear in the wave amplitude (ratio 10) and a pure
+nonlinear reference deviation is `O(eps^2)` (ratio 100). The measured 13.84
+decomposes as `e = s(eps) + f(eps^2)` with `s = 2.11e-8`, `f = 9.40e-9`:
+the `O(eps^2)` floor is 31% of the N=256 error at the approved `eps=1e-4`.
+That floor is the difference between the full nonlinear Euler solution and the
+approved linearized-Euler reference; it does not shrink with the grid.
+
+A-02 requires the fine pair `e_128/e_256 >= 2^1.9 = 3.732`. With
+`e = s + f`, the gate config has `s_128 = 9.99e-8`, `s_256 = 2.11e-8`
+(scheme ratio 4.74, order 2.24) and achieves 3.586. Reaching 3.732 needs
+`s_128 >= 12.84 f = 1.21e-7`, i.e. ~21% more truncation at N=128 while keeping
+the scheme order. Every approved limiter variant moves the wrong way:
+
+- more dissipation (strict VK) lowers the scheme order to 1.81 and the rate to
+  3.277 (measured 1.712);
+- `K = 0.5/1/2` give 3.639/3.580/3.384 (measured 1.864/1.842/1.759);
+- less dissipation / OFF gives 3.194 (measured 1.676);
+- a genuinely more accurate scheme (Upwind4) drives `s -> 0`, so the rate
+  collapses toward 1 (measured 1.815 then 0.895).
+
+So A-02 at 1.9 is unreachable for MUSCL2 + VK-eps within the approved case and
+grids: it would pass only if the scheme were made *less accurate* than strict
+VK while keeping second order, which contradicts the criterion's stated intent
+(2nd-order target) and would worsen A-03/C-03/E-01. A third-order scheme would
+pass at these grids, but that is not MUSCL2 and is outside the approved scope.
+
+### Outcome
+
+- `S4-A-02` is structurally infeasible for the approved configuration; it is
+  not fixed by any limiter design within the approved formula, `K`, grids and
+  case. Thresholds, cases, grids, norms, final time and `K` were not changed.
+- The best approved configuration remains OFF (`upwind_bound off`): it passes
+  A-03/A-05/E-01/C-03 and fails only A-02. ON additionally fails
+  A-03/A-05/E-01/C-03. Both fail A-02, so S4 stays BLOCKED per the pre-fixed
+  selection rule.
+- No limiter formula change was applied, because the approved section 15.2
+  fixes the formula and `K=1.0`; changing either after measurement would be a
+  criteria change, not an implementation improvement.
+- The criteria phase is closed at this point. Work continues with
+  algorithm-equivalent speed optimization of the S4 implementation, recorded in
+  the section below.
+
+## Attempt 3 — algorithm-equivalent speed optimization (2026-11-13)
+
+After the criteria phase was closed (A-02 structurally infeasible, thresholds
+untouched), the S4 implementation was optimized while keeping the discrete
+algorithm bitwise identical. Equivalence is enforced by `s4-bench`, a record-only
+subcommand that runs a fixed number of SSP-RK2 steps and prints an FNV-1a
+checksum of the final conservative states. It is never read by the acceptance
+gate and never writes `results/S4/verify.json`.
+
+Equivalence reference (the pre-optimization build):
+
+| case | steps | t_step median (ms) | checksum |
+|---|---|---|---|
+| V5_256 | 100 | 0.68470 | 2950157111968842926 |
+| V6_64 | 100 | 13.56105 | 13459016950021910363 |
+| V6_128 | 51 | 53.84606 | 12448917669047513782 |
+
+After the kept changes:
+
+| case | steps | t_step median (ms) | checksum |
+|---|---|---|---|
+| V5_256 | 100 | 0.34063 | 2950157111968842926 |
+| V6_64 | 100 | 6.63974 | 13459016950021910363 |
+| V6_128 | 51 | 27.21573 | 12448917669047513782 |
+
+All three checksums are identical to the reference, so every kept change is
+bitwise neutral. The V6_128 step went from 53.85 ms to 27.22 ms (1.98x) and the
+full bench wall clock from ~12.6 s to ~6.8 s.
+
+### Kept changes
+
+1. `CellLimiter` precomputation (`s3_reconstruct.hpp`): `h = V^(1/3)`,
+   `(K h)^3`, `eps3` and the limiter-kind validation are computed once per cell
+   instead of per component per face; the ten limiter evaluations per face reuse
+   them. The limiter diagnostic counters are behind `limiter_diag_enabled()`,
+   which only `s4-diagnostic` turns on (RAII guard), so the gate and production
+   runs compile the counters out of the hot path.
+2. Face geometry caches (`s3_residual.cpp`, `s3_assembly.hpp`): unit normals
+   `face_n_`, signed owner distances `d_owner_`, same-cell-image distances
+   `d_same_` and periodic-image distances `d_periodic_` are built once from the
+   mesh. `reconstruct_face_muscl2_pre` takes the scalar distances and the cached
+   normal pointer instead of recomputing centroids and `cbrt(volume)` per face.
+   The same arithmetic is applied, so the result is unchanged.
+3. Fused gradient sweep (`compute_primitive_gradients`): one stencil sweep
+   accumulates all five primitive gradients in the original order (stencil entry
+   ascending, then the precomputed `A^T A` row product). Self-image stencil
+   entries (periodic pair whose image is the cell itself) contribute `dq == 0`
+   and are skipped; their geometric offsets still enter the precomputed inverse.
+4. SSP-RK2 (`s3_time.cpp`): the assembler owns a residual buffer that stays valid
+   until the next `assemble()` call, so both stages read it by reference instead
+   of copying a per-stage vector; `u1`/`u2` are allocated once and reused, and
+   the final `states.swap(u2)` replaces the copy. All components are assigned
+   before use, so recycling the buffers is bitwise identical.
+5. `check_finite_flux`: the message string is formatted only on failure.
+
+### Measured and rejected (restored, not in the final tree)
+
+Each variant reproduced all three checksums; the reason is measured cost.
+
+| variant | result (V6_128 median) | why rejected |
+|---|---|---|
+| prefetch next stencil value | 30.33 ms | slower than 27.22 ms |
+| cached Roe tangents (`face_t1_/t2_`) | 28.72 ms | added memory traffic outweighs saved sqrt |
+| `validate_face_state` noinline split | 28.76 ms | no gain |
+| `validate_face_state` always_inline | 27.22–31.0 ms | noise; no stable gain |
+| `always_inline` + branch-hoisted limiter specializations | 30.98–31.35 ms | micro-bench 184→167 ns/face but full run worse (code growth / I-cache) |
+| packed `prim_pack_` 5 components | 28.52 ms | extra pass over states |
+| limiter bypass (diagnostic experiment) | 21.91 ms | not algorithm-equivalent; measured limiter share ~20% |
+| contact-sensor bypass (experiment) | 26.84 ms | not equivalent; ~2%, within noise |
+| face-validation bypass (experiment) | 25.37 ms | not equivalent; ~7% |
+
+`gprof` on a `-pg` build put `compute_primitive_gradients` first (31–36%),
+`muscl2_component_lim_pre` second (19–21%), the flux lambda third (15%),
+`venkatakrishnan_limiter_eps` fourth (11–13%) and `validate_face_state` around
+3–6%. The gradient sweep and the limiter are intrinsic to the approved
+algorithm, so the remaining headroom without changing it is small.
+
+No threshold, case, grid, norm, final time, limiter formula or `K` was changed;
+the A-02 outcome in the section above stands.

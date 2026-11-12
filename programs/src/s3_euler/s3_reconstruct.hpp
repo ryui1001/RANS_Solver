@@ -223,6 +223,56 @@ inline double venkatakrishnan_limiter(double r) {
   return (r2 + 2.0 * r) / (r2 + r + 2.0);
 }
 
+// Diagnostic-only limiter counters. They never feed back into the numerics and
+// are compiled out of the hot path unless the diagnostic tool enables them
+// (the gate, tests and production runs leave the flag false).
+struct LimiterDiag {
+  long long calls = 0;
+  long long r_le_0 = 0;
+  long long r_le_neg2 = 0;
+  long long phi_lt_0999 = 0;
+  long long phi_lt_05 = 0;
+  double min_r = 0.0;
+  double sum_phi = 0.0;
+  // r bins: <-2, [-2,-1.5), [-1.5,-1), [-1,-0.5), [-0.5,0), [0,0.5),
+  // [0.5,1), [1,1.5), [1.5,2), >=2
+  long long r_bins[10] = {};
+};
+inline LimiterDiag& limiter_diag() {
+  static LimiterDiag d;
+  return d;
+}
+inline bool& limiter_diag_enabled() {
+  static bool on = false;
+  return on;
+}
+inline void reset_limiter_diag() { limiter_diag() = LimiterDiag{}; }
+inline void record_limiter_diag(double r, double phi) {
+  if (!limiter_diag_enabled()) return;
+  LimiterDiag& d = limiter_diag();
+  ++d.calls;
+  if (r <= 0.0) ++d.r_le_0;
+  if (r <= -2.0) ++d.r_le_neg2;
+  if (phi < 0.999) ++d.phi_lt_0999;
+  if (phi < 0.5) ++d.phi_lt_05;
+  d.min_r = std::fmin(d.min_r, r);
+  d.sum_phi += phi;
+  if (std::isfinite(r)) {
+    int b;
+    if (r < -2.0) b = 0;
+    else if (r < -1.5) b = 1;
+    else if (r < -1.0) b = 2;
+    else if (r < -0.5) b = 3;
+    else if (r < 0.0) b = 4;
+    else if (r < 0.5) b = 5;
+    else if (r < 1.0) b = 6;
+    else if (r < 1.5) b = 7;
+    else if (r < 2.0) b = 8;
+    else b = 9;
+    ++d.r_bins[b];
+  }
+}
+
 // Accuracy-preserving Venkatakrishnan limiter (Michalak & Ollivier-Gooch 2009,
 // Eq. 6): phi_eps = (r^2 + 2r + eta2) / (r^2 + r + 2 + eta2), with
 // eta2 = eps^2 / delta_minus^2. Unlike the strict limiter, a smooth extremum
@@ -288,6 +338,9 @@ inline double muscl2_component_lim(double qc, double qn, const double* qup,
       throw S3Error(S3ErrCode::InvalidParameter,
                     "MUSCL2 limiter is unset", "reconstruct");
   }
+  {
+    record_limiter_diag(r, phi);
+  }
   return qc + phi * denom;
 }
 
@@ -299,14 +352,145 @@ inline double muscl2_component(double qc, double qn, const double* qup,
                               Limiter::Venkatakrishnan, 1.0, true);
 }
 
-// MUSCL2 face reconstruction with the same contact sensor as S3. `grad0` and
-// `gradp0` are full primitive gradients; `dx0 = x_face - x_cell0` and
-// `dxp = x_face - x_cellp` where the second face is the one incident to the
-// neighbour (important for periodic pairs). Only the normal components are
-// extrapolated and limited; tangential components are not used at a face
-// centroid that shares the cell's tangential coordinate (S4 scope). `q0u` and
-// `qp0u` are optional upwind cell states along -n and +n; when present they
-// bound the limiter ratio against a local extremum (max-principle form).
+// Contact sensor shared by both reconstruction entry points.
+inline bool is_contact_face(const s2::Primitive& q0, const s2::Primitive& qp0) {
+  const double drho =
+      std::fabs(qp0.rho - q0.rho) / std::fmax(q0.rho, qp0.rho);
+  const double dp = std::fabs(qp0.p - q0.p) / std::fmax(q0.p, qp0.p);
+  return drho > kContactDensityJump && dp < kContactPressureRatio * drho;
+}
+
+// Per-cell limiter data validated once per cell instead of once per component
+// face. eps3 = (K h)^3 is exactly the epsilon-squared numerator of the approved
+// VK-eps formula; h and K pass the same checks with the same messages.
+struct CellLimiter {
+  Limiter limiter = Limiter::Unset;
+  double eps3 = 0.0;
+};
+
+inline CellLimiter make_cell_limiter(Limiter limiter, double limiter_k,
+                                     double h) {
+  CellLimiter out;
+  out.limiter = limiter;
+  switch (limiter) {
+    case Limiter::Venkatakrishnan:
+      break;
+    case Limiter::VenkatakrishnanEps: {
+      if (!std::isfinite(h) || !(h > 0.0) || !std::isfinite(limiter_k) ||
+          !(limiter_k > 0.0))
+        throw S3Error(S3ErrCode::InvalidParameter,
+                      "invalid VK-eps cell length or K", "reconstruct");
+      const double eps = limiter_k * h;
+      out.eps3 = eps * eps * eps;
+      break;
+    }
+    case Limiter::Unset:
+    default:
+      throw S3Error(S3ErrCode::InvalidParameter,
+                    "MUSCL2 limiter is unset", "reconstruct");
+  }
+  return out;
+}
+
+// Same arithmetic as muscl2_component_lim with the per-call validation and the
+// repeated (K h)^3 evaluation hoisted into CellLimiter. The face increment and
+// ratio are formed exactly as in the reference path.
+inline double muscl2_component_lim_pre(double qc, double qn,
+                                       const double* qup, double g_dot_n,
+                                       double d, const CellLimiter& cell,
+                                       bool upwind_bound) {
+  const double denom = g_dot_n * d;
+  if (denom == 0.0 || !std::isfinite(denom)) return qc;
+  double r = (qn - qc) / denom;
+  if (upwind_bound && qup) r = std::fmin(r, (qc - *qup) / denom);
+  double phi = 0.0;
+  switch (cell.limiter) {
+    case Limiter::Venkatakrishnan:
+      phi = venkatakrishnan_limiter(r);
+      break;
+    case Limiter::VenkatakrishnanEps: {
+      const double dsq = denom * denom;
+      const double eta2 =
+          dsq == 0.0 ? std::numeric_limits<double>::infinity()
+                     : cell.eps3 / dsq;
+      phi = venkatakrishnan_limiter_eps(r, eta2);
+      break;
+    }
+    case Limiter::Unset:
+    default:
+      throw S3Error(S3ErrCode::InvalidParameter,
+                    "MUSCL2 limiter is unset", "reconstruct");
+  }
+  record_limiter_diag(r, phi);
+  return qc + phi * denom;
+}
+
+// MUSCL2 face reconstruction from precomputed signed centroid distances
+// d0/dp (already projected on the unit normal) and per-cell limiter data.
+// `q0u`/`qp0u` are optional upwind cell states along -n/+n; when present they
+// bound the ratio against a local extremum (max-principle form).
+inline void reconstruct_face_muscl2_pre(
+    const s2::Primitive& q0, const s2::Primitive& qp0,
+    const PrimitiveGradient& grad0, const PrimitiveGradient& gradp0,
+    const s2::Primitive* q0u, const s2::Primitive* qp0u, double d0, double dp,
+    const double n[3], const CellLimiter& cl0, const CellLimiter& clp,
+    bool upwind_bound, s2::Primitive& wL, s2::Primitive& wR,
+    const s2::IdealGas& gas) {
+  if (is_contact_face(q0, qp0)) {
+    wL = q0;
+    wR = qp0;
+    return;
+  }
+  const double g0rho = grad0.rho[0] * n[0] + grad0.rho[1] * n[1] +
+                       grad0.rho[2] * n[2];
+  const double g0u = grad0.u[0] * n[0] + grad0.u[1] * n[1] +
+                     grad0.u[2] * n[2];
+  const double g0v = grad0.v[0] * n[0] + grad0.v[1] * n[1] +
+                     grad0.v[2] * n[2];
+  const double g0w = grad0.w[0] * n[0] + grad0.w[1] * n[1] +
+                     grad0.w[2] * n[2];
+  const double g0p = grad0.p[0] * n[0] + grad0.p[1] * n[1] +
+                     grad0.p[2] * n[2];
+  const double gprho = gradp0.rho[0] * n[0] + gradp0.rho[1] * n[1] +
+                       gradp0.rho[2] * n[2];
+  const double gpu = gradp0.u[0] * n[0] + gradp0.u[1] * n[1] +
+                     gradp0.u[2] * n[2];
+  const double gpv = gradp0.v[0] * n[0] + gradp0.v[1] * n[1] +
+                     gradp0.v[2] * n[2];
+  const double gpw = gradp0.w[0] * n[0] + gradp0.w[1] * n[1] +
+                     gradp0.w[2] * n[2];
+  const double gpp = gradp0.p[0] * n[0] + gradp0.p[1] * n[1] +
+                     gradp0.p[2] * n[2];
+  wL.rho = muscl2_component_lim_pre(q0.rho, qp0.rho,
+                                    q0u ? &q0u->rho : nullptr, g0rho, d0,
+                                    cl0, upwind_bound);
+  wL.u = muscl2_component_lim_pre(q0.u, qp0.u, q0u ? &q0u->u : nullptr, g0u,
+                                  d0, cl0, upwind_bound);
+  wL.v = muscl2_component_lim_pre(q0.v, qp0.v, q0u ? &q0u->v : nullptr, g0v,
+                                  d0, cl0, upwind_bound);
+  wL.w = muscl2_component_lim_pre(q0.w, qp0.w, q0u ? &q0u->w : nullptr, g0w,
+                                  d0, cl0, upwind_bound);
+  wL.p = muscl2_component_lim_pre(q0.p, qp0.p, q0u ? &q0u->p : nullptr, g0p,
+                                  d0, cl0, upwind_bound);
+  wR.rho = muscl2_component_lim_pre(qp0.rho, q0.rho,
+                                    qp0u ? &qp0u->rho : nullptr, gprho, dp,
+                                    clp, upwind_bound);
+  wR.u = muscl2_component_lim_pre(qp0.u, q0.u, qp0u ? &qp0u->u : nullptr,
+                                  gpu, dp, clp, upwind_bound);
+  wR.v = muscl2_component_lim_pre(qp0.v, q0.v, qp0u ? &qp0u->v : nullptr,
+                                  gpv, dp, clp, upwind_bound);
+  wR.w = muscl2_component_lim_pre(qp0.w, q0.w, qp0u ? &qp0u->w : nullptr,
+                                  gpw, dp, clp, upwind_bound);
+  wR.p = muscl2_component_lim_pre(qp0.p, q0.p, qp0u ? &qp0u->p : nullptr,
+                                  gpp, dp, clp, upwind_bound);
+  finish_primitive(wL, gas);
+  finish_primitive(wR, gas);
+  validate_face_state(wL, "owner");
+  validate_face_state(wR, "neighbour");
+}
+
+// Reference entry point kept for tests: dx0/dxp are the unprojected centroid
+// offsets, h0/hp the cell characteristic lengths. Arithmetic is unchanged.
 inline void reconstruct_face_muscl2(
     const s2::Primitive& q0, const s2::Primitive& qp0,
     const PrimitiveGradient& grad0, const PrimitiveGradient& gradp0,
@@ -315,48 +499,17 @@ inline void reconstruct_face_muscl2(
     const double n[3], double h0, double hp, Limiter limiter,
     double limiter_k, bool upwind_bound, s2::Primitive& wL, s2::Primitive& wR,
     const s2::IdealGas& gas) {
-  {
-    const double drho =
-        std::fabs(qp0.rho - q0.rho) / std::fmax(q0.rho, qp0.rho);
-    const double dp = std::fabs(qp0.p - q0.p) / std::fmax(q0.p, qp0.p);
-    if (drho > kContactDensityJump && dp < kContactPressureRatio * drho) {
-      wL = q0;
-      wR = qp0;
-      return;
-    }
+  if (is_contact_face(q0, qp0)) {
+    wL = q0;
+    wR = qp0;
+    return;
   }
   const double d0 = dx0[0] * n[0] + dx0[1] * n[1] + dx0[2] * n[2];
   const double dp = dxp[0] * n[0] + dxp[1] * n[1] + dxp[2] * n[2];
-  const std::array<double, 3>* gl0[5] = {&grad0.rho, &grad0.u, &grad0.v,
-                                         &grad0.w, &grad0.p};
-  const std::array<double, 3>* glp[5] = {&gradp0.rho, &gradp0.u, &gradp0.v,
-                                         &gradp0.w, &gradp0.p};
-  const double* q0v[5] = {&q0.rho, &q0.u, &q0.v, &q0.w, &q0.p};
-  const double* qpv[5] = {&qp0.rho, &qp0.u, &qp0.v, &qp0.w, &qp0.p};
-  const double* q0uv[5] = {
-      q0u ? &q0u->rho : nullptr, q0u ? &q0u->u : nullptr,
-      q0u ? &q0u->v : nullptr, q0u ? &q0u->w : nullptr,
-      q0u ? &q0u->p : nullptr};
-  const double* qpuv[5] = {
-      qp0u ? &qp0u->rho : nullptr, qp0u ? &qp0u->u : nullptr,
-      qp0u ? &qp0u->v : nullptr, qp0u ? &qp0u->w : nullptr,
-      qp0u ? &qp0u->p : nullptr};
-  double* wlv[5] = {&wL.rho, &wL.u, &wL.v, &wL.w, &wL.p};
-  double* wrv[5] = {&wR.rho, &wR.u, &wR.v, &wR.w, &wR.p};
-  for (int k = 0; k < 5; ++k) {
-    const std::array<double, 3>& g0 = *gl0[k];
-    const std::array<double, 3>& gp = *glp[k];
-    const double g0n = g0[0] * n[0] + g0[1] * n[1] + g0[2] * n[2];
-    const double gpn = gp[0] * n[0] + gp[1] * n[1] + gp[2] * n[2];
-    *wlv[k] = muscl2_component_lim(*q0v[k], *qpv[k], q0uv[k], g0n, d0, h0,
-                                   limiter, limiter_k, upwind_bound);
-    *wrv[k] = muscl2_component_lim(*qpv[k], *q0v[k], qpuv[k], gpn, dp, hp,
-                                   limiter, limiter_k, upwind_bound);
-  }
-  finish_primitive(wL, gas);
-  finish_primitive(wR, gas);
-  validate_face_state(wL, "owner");
-  validate_face_state(wR, "neighbour");
+  const CellLimiter cl0 = make_cell_limiter(limiter, limiter_k, h0);
+  const CellLimiter clp = make_cell_limiter(limiter, limiter_k, hp);
+  reconstruct_face_muscl2_pre(q0, qp0, grad0, gradp0, q0u, qp0u, d0, dp, n,
+                              cl0, clp, upwind_bound, wL, wR, gas);
 }
 
 // S3/S4 attempt-1 compatible wrapper: strict VK + upwind bound, unchanged

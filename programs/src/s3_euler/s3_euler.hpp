@@ -234,6 +234,14 @@ struct VerifyOptions {
 };
 
 std::string run_verification_json(const VerifyOptions& opt);
+// Diagnostic-only S4 convergence record (V5/V6). It never writes the gated
+// verify.json and is not read by the acceptance gate.
+std::string run_s4_diagnostic_json(const VerifyOptions& opt);
+// Diagnostic-only, algorithm-equivalence benchmark. Runs a fixed number of
+// SSP-RK2 steps for V5 N=256 and V6 N=64/128 and reports wall time plus an
+// FNV-1a checksum of the final conservative state. It never writes the gated
+// verify.json and is not read by the acceptance gate.
+std::string run_s4_bench_json(const VerifyOptions& opt);
 std::string run_identity_json();
 std::string run_s4_identity_json();
 std::string run_s4_scalar_advection_json();

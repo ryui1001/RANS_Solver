@@ -53,7 +53,8 @@ class ResidualAssembler {
   void validate_periodic();
   void build_stencils();
   void build_gradient_stencils();
-  void compute_primitive_gradients();
+  void build_face_distances();
+  void compute_primitive_gradients(const FluxParams& params);
   void cache_face_normals();
   bool scan_contact(const std::vector<s2::Conservative>& states);  // initial only
 
@@ -70,9 +71,15 @@ class ResidualAssembler {
   std::vector<s2::Flux> residual_;
   std::vector<GradientStencil> grad_stencil_;  // per cell, built once
   std::vector<PrimitiveGradient> prim_grad_;   // recomputed per stage
-  std::vector<double> grad_scratch_;           // reused stencil values
   std::vector<double> face_n_;    // flat unit normals, 3 per face
   std::vector<double> speed_sum_;  // per-cell sum(area * spectral radius)
+  // MUSCL2 caches (built once, only used when recon == MUSCL2):
+  std::vector<double> h_cell_;          // cbrt(V) per cell
+  std::vector<CellLimiter> cell_lim_;   // validated per-cell limiter data
+  std::vector<double> d_owner_;         // (face_c - cell_c(owner)) . n
+  std::vector<double> d_same_;          // (face_c - cell_c(neighbour)) . n
+  std::vector<double> d_periodic_;      // periodic neighbour distance
+  bool face_distances_built_ = false;
   // Evaluated once from the initial state; never re-scanned from later stages.
   bool initial_contact_mode_ = false;
   bool initial_contact_scanned_ = false;

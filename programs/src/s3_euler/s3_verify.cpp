@@ -1339,4 +1339,252 @@ std::string run_verification_json(const VerifyOptions& opt) {
   return j.str();
 }
 
+// Record-only S4 convergence diagnostic: only the cases the S4 gate measures
+// (V5 acoustic, V6 vortex), run once each and cached. This is not the gate and
+// never writes results/S4/verify.json.
+std::string run_s4_diagnostic_json(const VerifyOptions& opt) {
+  // Diagnostic-only: the limiter counters are off by default so the gate, the
+  // tests and production runs pay nothing in the inner loop. This tool turns
+  // them on for its own duration and restores the previous value on exit.
+  struct LimiterDiagGuard {
+    bool prev = detail::limiter_diag_enabled();
+    LimiterDiagGuard() { detail::limiter_diag_enabled() = true; }
+    ~LimiterDiagGuard() { detail::limiter_diag_enabled() = prev; }
+  } diag_guard;
+  (void)diag_guard;
+  struct Entry {
+    Metrics m;
+    detail::LimiterDiag ld;
+  };
+  std::map<std::string, Entry> cache;
+  auto run = [&](const std::string& id, int n, double eps) -> const Entry& {
+    char key[64];
+    std::snprintf(key, sizeof key, "%s|%d|%g", id.c_str(), n, eps);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    Cfg cfg;
+    cfg.id = id;
+    cfg.n = n;
+    cfg.eps = eps;
+    cfg.beta = 5.0;
+    cfg.rho_base = kRho0;
+    cfg.cfl = 0.5;
+    detail::reset_limiter_diag();
+    Entry e;
+    e.m = evaluate_case(cfg, FluxScheme::Roe, std::string(),
+                        opt.reconstruction, opt.limiter, opt.limiter_k,
+                        opt.upwind_bound);
+    e.ld = detail::limiter_diag();
+    return cache.emplace(key, e).first->second;
+  };
+  auto series = [&](const std::string& id, bool pressure) -> Series {
+    std::vector<int> ns;
+    std::vector<double> err;
+    if (id == "V5") {
+      for (int n : {64, 128, 256}) {
+        const Entry& e = run("V5", n, 1e-4);
+        ns.push_back(n);
+        err.push_back(pressure ? e.m.e_p_l2 : e.m.e_rho_l2);
+      }
+    } else {
+      for (int n : {32, 64, 128}) {
+        const Entry& e = run("V6", n, 1e-4);
+        ns.push_back(n);
+        err.push_back(pressure ? e.m.e_p_l2 : e.m.e_rho_l2);
+      }
+    }
+    return build_series(ns, err);
+  };
+
+  const Series v5r = series("V5", false);
+  const Series v5p = series("V5", true);
+  const Series v6r = series("V6", false);
+  const Series v6p = series("V6", true);
+  const Entry& m6 = run("V6", 128, 1e-4);
+  const Entry& a4 = run("V5", 64, 1e-4);
+  const Entry& a5 = run("V5", 64, 1e-5);
+  // Floor probe: the same V5 grid at eps=1e-5. The O(eps^2) reference floor
+  // must fall by 100x if it is the nonlinear deviation, not scheme error.
+  const Entry& f4 = run("V5", 256, 1e-4);
+  const Entry& f5 = run("V5", 256, 1e-5);
+
+  s1::Json j;
+  j.obj();
+  j.key("tool"); j.value("s4-diagnostic");
+  j.key("note");
+  j.value("record only; not read by the acceptance gate; "
+          "never writes results/S4/verify.json");
+  j.key("recon"); j.value(recon_name(opt.reconstruction));
+  j.key("limiter"); j.value(limiter_name(opt.limiter));
+  j.key("limiter_k"); j.value(opt.limiter_k);
+  j.key("limiter_h"); j.value("V^(1/3)");
+  j.key("upwind_bound"); j.value(opt.upwind_bound);
+  j.key("V5"); j.obj();
+  j.key("rho"); emit_series(j, v5r);
+  j.key("p"); emit_series(j, v5p);
+  j.endObj();
+  j.key("V6"); j.obj();
+  j.key("rho"); emit_series(j, v6r);
+  j.key("p"); emit_series(j, v6p);
+  j.endObj();
+  j.key("C03"); j.obj();
+  j.key("min_rho_ratio"); j.value(m6.m.min_rho_ratio);
+  j.key("max_rho_ratio"); j.value(m6.m.max_rho_ratio);
+  j.key("min_p_ratio"); j.value(m6.m.min_p_ratio);
+  j.key("max_p_ratio"); j.value(m6.m.max_p_ratio);
+  j.key("density_new_extremum"); j.value(m6.m.density_new_extremum);
+  j.key("vortex_center_drift"); j.value(m6.m.vortex_center_drift);
+  j.endObj();
+  j.key("E01"); j.obj();
+  j.key("n"); j.arr();
+  for (int n : {32, 64, 128}) j.value(n);
+  j.endArr();
+  j.key("drift"); j.arr();
+  for (int n : {32, 64, 128}) j.value(run("V6", n, 1e-4).m.entropy_drift);
+  j.endArr();
+  j.endObj();
+  j.key("A05"); j.obj();
+  j.key("eps_grid"); j.value(64);
+  j.key("rho_ratio"); j.value(a4.m.e_rho_l2 / a5.m.e_rho_l2);
+  j.key("p_ratio"); j.value(a4.m.e_p_l2 / a5.m.e_p_l2);
+  j.endObj();
+  j.key("floor_probe"); j.obj();
+  j.key("n"); j.value(256);
+  j.key("eps_pair"); j.arr(); j.value(1e-4); j.value(1e-5); j.endArr();
+  j.key("e_rho_l2"); j.arr(); j.value(f4.m.e_rho_l2); j.value(f5.m.e_rho_l2);
+  j.endArr();
+  j.key("e_p_l2"); j.arr(); j.value(f4.m.e_p_l2); j.value(f5.m.e_p_l2);
+  j.endArr();
+  j.key("rho_ratio"); j.value(f4.m.e_rho_l2 / f5.m.e_rho_l2);
+  j.key("p_ratio"); j.value(f4.m.e_p_l2 / f5.m.e_p_l2);
+  j.endObj();
+  j.key("mins"); j.obj();
+  j.key("V5_rho"); j.value(v5r.p_obs_min);
+  j.key("V5_p"); j.value(v5p.p_obs_min);
+  j.key("V6_rho"); j.value(v6r.p_obs_min);
+  j.key("V6_p"); j.value(v6p.p_obs_min);
+  j.endObj();
+  j.key("limiter_diag"); j.obj();
+  auto emit_ld = [&](const char* name, const detail::LimiterDiag& ld) {
+    j.key(name); j.obj();
+    j.key("calls"); j.value(static_cast<double>(ld.calls));
+    j.key("r_le_0"); j.value(static_cast<double>(ld.r_le_0));
+    j.key("r_le_neg2"); j.value(static_cast<double>(ld.r_le_neg2));
+    j.key("phi_lt_0_999"); j.value(static_cast<double>(ld.phi_lt_0999));
+    j.key("phi_lt_0_5"); j.value(static_cast<double>(ld.phi_lt_05));
+    j.key("min_r"); j.value(ld.min_r);
+    j.key("mean_phi");
+    j.value(ld.calls > 0 ? ld.sum_phi / static_cast<double>(ld.calls) : 0.0);
+    j.key("r_bins"); j.obj();
+    const char* labels[10] = {"lt-2", "-2:-1.5", "-1.5:-1", "-1:-0.5",
+                              "-0.5:0", "0:0.5", "0.5:1", "1:1.5",
+                              "1.5:2", "ge2"};
+    for (int i = 0; i < 10; ++i) {
+      j.key(labels[i]);
+      j.value(static_cast<double>(ld.r_bins[i]));
+    }
+    j.endObj();
+    j.endObj();
+  };
+  emit_ld("V5_64", run("V5", 64, 1e-4).ld);
+  emit_ld("V5_128", run("V5", 128, 1e-4).ld);
+  emit_ld("V5_256", f4.ld);
+  emit_ld("V6_32", run("V6", 32, 1e-4).ld);
+  emit_ld("V6_64", run("V6", 64, 1e-4).ld);
+  emit_ld("V6_128", m6.ld);
+  j.endObj();
+  j.endObj();
+  return j.str();
+}
+
+
+namespace {
+// FNV-1a over the raw conservative-state bytes. Used only by s4-bench to prove
+// that a speed optimization leaves the discrete solution bitwise unchanged.
+inline unsigned long long state_checksum(
+    const std::vector<s2::Conservative>& states) {
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(states.data());
+  const std::size_t n = states.size() * sizeof(s2::Conservative);
+  unsigned long long h = 1469598103934665603ULL;
+  for (std::size_t i = 0; i < n; ++i) {
+    h ^= static_cast<unsigned long long>(p[i]);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+}  // namespace
+
+std::string run_s4_bench_json(const VerifyOptions& opt) {
+  struct BenchCase {
+    std::string id;
+    int n;
+    int steps;
+  };
+  const BenchCase cases[3] = {{"V5", 256, 100}, {"V6", 64, 100},
+                              {"V6", 128, 50}};
+  s1::Json j;
+  j.obj();
+  j.key("tool"); j.value("s4-bench");
+  j.key("note");
+  j.value("record only; fixed step count; not read by the acceptance gate; "
+          "never writes results/S4/verify.json");
+  j.key("recon"); j.value(recon_name(opt.reconstruction));
+  j.key("limiter"); j.value(limiter_name(opt.limiter));
+  j.key("limiter_k"); j.value(opt.limiter_k);
+  j.key("upwind_bound"); j.value(opt.upwind_bound);
+  j.key("cases"); j.obj();
+  for (const BenchCase& bc : cases) {
+    Cfg cfg;
+    cfg.id = bc.id;
+    cfg.n = bc.n;
+    cfg.beta = 5.0;
+    cfg.rho_base = kRho0;
+    cfg.cfl = 0.5;
+    cfg.eps = 1e-4;
+    const s2::IdealGas gas{kGamma, 287.05};
+    const CaseData data = prepare_case(cfg, "");
+    FluxParams params;
+    params.recon = opt.reconstruction;
+    params.limiter = opt.limiter;
+    params.limiter_k = opt.limiter_k;
+    params.muscl2_upwind_bound = opt.upwind_bound;
+    std::vector<double> samples;
+    int ran_steps = 0;
+    unsigned long long checksum = 0;
+    for (int rep = 0; rep < 3; ++rep) {
+      std::vector<s2::Conservative> states = data.initial;
+      s2::Diagnostics diag;
+      const double dt0 =
+          stable_dt(data.bundle.view, states, gas, data.bundle.geom,
+                    data.bundle.bc, FluxScheme::Roe, cfg.cfl, diag);
+      StepControl control;
+      control.cfl = cfg.cfl;
+      control.t_final = dt0 * static_cast<double>(bc.steps);
+      control.fixed_dt = dt0;
+      const auto t0 = std::chrono::steady_clock::now();
+      StepReport rep2 = advance_ssprk2(states, data.bundle.view, gas,
+                                       data.bundle.geom, data.bundle.bc,
+                                       FluxScheme::Roe, params, control, diag);
+      const auto t1 = std::chrono::steady_clock::now();
+      const double sec = std::chrono::duration<double>(t1 - t0).count();
+      samples.push_back(sec / static_cast<double>(rep2.steps > 0 ? rep2.steps : 1));
+      ran_steps = static_cast<int>(rep2.steps);
+      if (rep == 0) checksum = state_checksum(states);
+    }
+    char name[32];
+    std::snprintf(name, sizeof name, "%s_%d", bc.id.c_str(), bc.n);
+    j.key(name); j.obj();
+    j.key("n"); j.value(bc.n);
+    j.key("cells"); j.value(static_cast<double>(data.bundle.view.n_cells));
+    j.key("faces"); j.value(static_cast<double>(data.bundle.view.faces.size()));
+    j.key("steps"); j.value(ran_steps);
+    j.key("t_step_median"); j.value(median(samples));
+    j.key("checksum"); j.raw(std::to_string(checksum));
+    j.endObj();
+  }
+  j.endObj();
+  j.endObj();
+  return j.str();
+}
+
 }  // namespace s3

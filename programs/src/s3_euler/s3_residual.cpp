@@ -34,13 +34,13 @@ namespace {
   throw S3Error(code, msg, ctx);
 }
 
-void check_finite_flux(const s2::Flux& f, const std::string& where) {
+void check_finite_flux(const s2::Flux& f, const char* where, long long index) {
   const int comp = detail::first_nonfinite_flux_component(f);
   if (comp >= 0)
     fail(S3ErrCode::InvalidParameter,
          "non-finite flux component=" + std::to_string(comp) + " (" +
              detail::flux_component_name(comp) + ")",
-         where);
+         std::string(where) + std::to_string(index));
 }
 
 // Boundary face ordinal lookup: entry i is the ordinal of face i when it is a
@@ -109,6 +109,9 @@ ResidualAssembler::ResidualAssembler(const s2::MeshView& view,
                                      const CellGeometry& geom)
     : ResidualAssembler(view, bc, gas) {
   geom_ = &geom;
+  // Signed centroid distances depend only on geometry; building them here also
+  // keeps the face loop free of per-face index arithmetic for every scheme.
+  build_face_distances();
 }
 
 void ResidualAssembler::cache_face_normals() {
@@ -285,29 +288,91 @@ void ResidualAssembler::build_gradient_stencils() {
   }
 }
 
-void ResidualAssembler::compute_primitive_gradients() {
-  prim_grad_.assign(static_cast<std::size_t>(view_.n_cells), {});
-  std::size_t scratch = 0;
-  for (const GradientStencil& st : grad_stencil_)
-    scratch = std::max(scratch, st.cells.size());
-  grad_scratch_.resize(scratch);
-  auto one = [&](long long c, const GradientStencil& st,
-                 auto member) -> std::array<double, 3> {
-    for (std::size_t k = 0; k < st.cells.size(); ++k)
-      grad_scratch_[k] =
-          prim_[static_cast<std::size_t>(st.cells[k])].*member;
-    return apply_gradient_stencil(
-        st, grad_scratch_.data(), prim_[static_cast<std::size_t>(c)].*member);
-  };
+void ResidualAssembler::build_face_distances() {
+  if (!geom_) return;
+  const std::size_t nf = view_.faces.size();
+  d_owner_.assign(nf, 0.0);
+  d_same_.assign(nf, 0.0);
+  for (std::size_t fi = 0; fi < nf; ++fi) {
+    const s2::FaceGeometry& f = view_.faces[fi];
+    const double* n = &face_n_[3 * fi];
+    const std::size_t f3 = 3 * fi;
+    if (f.owner >= 0) {
+      const std::size_t c3 = 3 * static_cast<std::size_t>(f.owner);
+      d_owner_[fi] =
+          (geom_->face_centroid[f3] - geom_->centroid[c3]) * n[0] +
+          (geom_->face_centroid[f3 + 1] - geom_->centroid[c3 + 1]) * n[1] +
+          (geom_->face_centroid[f3 + 2] - geom_->centroid[c3 + 2]) * n[2];
+    }
+    if (f.neighbour >= 0) {
+      const std::size_t c3 = 3 * static_cast<std::size_t>(f.neighbour);
+      d_same_[fi] =
+          (geom_->face_centroid[f3] - geom_->centroid[c3]) * n[0] +
+          (geom_->face_centroid[f3 + 1] - geom_->centroid[c3 + 1]) * n[1] +
+          (geom_->face_centroid[f3 + 2] - geom_->centroid[c3 + 2]) * n[2];
+    }
+  }
+  d_periodic_.resize(bc_.periodic.size());
+  for (std::size_t ei = 0; ei < bc_.periodic.size(); ++ei) {
+    const PeriodicExchange& ex = bc_.periodic[ei];
+    const double* n = &face_n_[3 * static_cast<std::size_t>(ex.face_a)];
+    const std::size_t f3 = 3 * static_cast<std::size_t>(ex.face_b);
+    const std::size_t c3 = 3 * static_cast<std::size_t>(ex.cell_b);
+    d_periodic_[ei] =
+        (geom_->face_centroid[f3] - geom_->centroid[c3]) * n[0] +
+        (geom_->face_centroid[f3 + 1] - geom_->centroid[c3 + 1]) * n[1] +
+        (geom_->face_centroid[f3 + 2] - geom_->centroid[c3 + 2]) * n[2];
+  }
+  face_distances_built_ = true;
+}
+
+void ResidualAssembler::compute_primitive_gradients(const FluxParams& params) {
+  const std::size_t nc = static_cast<std::size_t>(view_.n_cells);
+  // Zero-filling every stage is unnecessary: unusable stencils keep stale
+  // values that no face reads (the face loop checks usable()).
+  if (prim_grad_.size() != nc) prim_grad_.assign(nc, {});
+  if (h_cell_.size() != nc) {
+    h_cell_.resize(nc);
+    for (std::size_t c = 0; c < nc; ++c)
+      h_cell_[c] = std::cbrt(geom_->volume[c]);
+  }
+  cell_lim_.resize(nc);
+  for (std::size_t c = 0; c < nc; ++c)
+    cell_lim_[c] = make_cell_limiter(params.limiter, params.limiter_k,
+                                     h_cell_[c]);
+  // One stencil sweep producing all five primitive gradients. The per-component
+  // accumulation order (k ascending, then the inv row product) is identical to
+  // apply_gradient_stencil, so the result is bitwise unchanged. Self entries
+  // (a periodic pair whose image is the cell itself) have dq == 0 by
+  // construction; skipping them cannot change the sum, while their geometric
+  // offsets still contribute to the precomputed A^T A inverse.
   for (long long c = 0; c < view_.n_cells; ++c) {
     const GradientStencil& st = grad_stencil_[static_cast<std::size_t>(c)];
     if (!st.usable()) continue;
+    const s2::Primitive& qc = prim_[static_cast<std::size_t>(c)];
+    double b[3][5] = {{0.0, 0.0, 0.0, 0.0, 0.0},
+                      {0.0, 0.0, 0.0, 0.0, 0.0},
+                      {0.0, 0.0, 0.0, 0.0, 0.0}};
+    for (std::size_t k = 0; k < st.cells.size(); ++k) {
+      if (st.cells[k] == c) continue;
+      const s2::Primitive& qn = prim_[static_cast<std::size_t>(st.cells[k])];
+      const double dq[5] = {qn.rho - qc.rho, qn.u - qc.u, qn.v - qc.v,
+                            qn.w - qc.w, qn.p - qc.p};
+      const std::array<double, 3>& d = st.offsets[k];
+      for (int i = 0; i < 3; ++i) {
+        const double di = d[static_cast<std::size_t>(i)];
+        for (int q = 0; q < 5; ++q)
+          b[i][q] += di * dq[q];
+      }
+    }
     PrimitiveGradient& g = prim_grad_[static_cast<std::size_t>(c)];
-    g.rho = one(c, st, &s2::Primitive::rho);
-    g.u = one(c, st, &s2::Primitive::u);
-    g.v = one(c, st, &s2::Primitive::v);
-    g.w = one(c, st, &s2::Primitive::w);
-    g.p = one(c, st, &s2::Primitive::p);
+    double* gv[5] = {g.rho.data(), g.u.data(), g.v.data(), g.w.data(),
+                     g.p.data()};
+    for (int q = 0; q < 5; ++q)
+      for (int i = 0; i < 3; ++i)
+        gv[q][i] = st.inv[static_cast<std::size_t>(3 * i + 0)] * b[0][q] +
+                   st.inv[static_cast<std::size_t>(3 * i + 1)] * b[1][q] +
+                   st.inv[static_cast<std::size_t>(3 * i + 2)] * b[2][q];
   }
 }
 
@@ -434,43 +499,28 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
       params.recon == Reconstruction::Upwind4 && !initial_contact_mode_;
   const bool use_muscl2 =
       params.recon == Reconstruction::MUSCL2 && !initial_contact_mode_;
-  if (use_muscl2) compute_primitive_gradients();
+  if (use_muscl2) {
+    compute_primitive_gradients(params);
+    if (!face_distances_built_) build_face_distances();
+  }
 
   auto flux_pair = [&](long long a, long long b, const s2::FaceGeometry& face,
-                       const FaceStencil& st,
-                       const s2::FaceGeometry* b_face = nullptr) {
+                       const FaceStencil& st, const double* nrm, double d0,
+                       double dp) {
     const std::size_t ia = static_cast<std::size_t>(a);
     const std::size_t ib = static_cast<std::size_t>(b);
     if (use_muscl2 && !grad_stencil_.empty() &&
         grad_stencil_[ia].usable() && grad_stencil_[ib].usable()) {
-      const s2::FaceGeometry& bf = b_face ? *b_face : face;
-      const std::size_t f3 = static_cast<std::size_t>(
-          3 * static_cast<long long>(&face - view_.faces.data()));
-      const std::size_t fb3 = static_cast<std::size_t>(
-          3 * static_cast<long long>(&bf - view_.faces.data()));
-      std::array<double, 3> dx0, dxp;
-      for (int k = 0; k < 3; ++k) {
-        dx0[static_cast<std::size_t>(k)] =
-            geom_->face_centroid[f3 + static_cast<std::size_t>(k)] -
-            geom_->centroid[static_cast<std::size_t>(3 * a + k)];
-        dxp[static_cast<std::size_t>(k)] =
-            geom_->face_centroid[fb3 + static_cast<std::size_t>(k)] -
-            geom_->centroid[static_cast<std::size_t>(3 * b + k)];
-      }
-      const double n[3] = {face.s[0] / face.area, face.s[1] / face.area,
-                           face.s[2] / face.area};
       const s2::Primitive* q0u =
           st.o1 >= 0 ? &prim_[static_cast<std::size_t>(st.o1)] : nullptr;
       const s2::Primitive* qpu =
           st.n1 >= 0 ? &prim_[static_cast<std::size_t>(st.n1)] : nullptr;
-      const double h0 = std::cbrt(geom_->volume[ia]);
-      const double hp = std::cbrt(geom_->volume[ib]);
       s2::Primitive wL;
       s2::Primitive wR;
-      reconstruct_face_muscl2(prim_[ia], prim_[ib], prim_grad_[ia],
-                              prim_grad_[ib], q0u, qpu, dx0, dxp, n, h0, hp,
-                              params.limiter, params.limiter_k,
-                              params.muscl2_upwind_bound, wL, wR, gas_);
+      reconstruct_face_muscl2_pre(prim_[ia], prim_[ib], prim_grad_[ia],
+                                  prim_grad_[ib], q0u, qpu, d0, dp, nrm,
+                                  cell_lim_[ia], cell_lim_[ib],
+                                  params.muscl2_upwind_bound, wL, wR, gas_);
       const s2::Conservative L = detail::to_conservative_unchecked(wL, gas_);
       const s2::Conservative R = detail::to_conservative_unchecked(wR, gas_);
       return fast_flux(scheme, L, wL, R, wR, face, params, gas_);
@@ -497,9 +547,11 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
       fail(S3ErrCode::CountMismatch, "face owner index out of range",
            "face=" + std::to_string(fi));
     if (face.neighbour >= 0) {
-      const s2::Flux f =
-          flux_pair(face.owner, face.neighbour, face, stencil_[fi]);
-      check_finite_flux(f, "interior face=" + std::to_string(fi));
+      const s2::Flux f = flux_pair(
+          face.owner, face.neighbour, face, stencil_[fi], &face_n_[3 * fi],
+          d_owner_.empty() ? 0.0 : d_owner_[fi],
+          d_same_.empty() ? 0.0 : d_same_[fi]);
+      check_finite_flux(f, "interior face=", fi);
       s2::add_face_residual(face, f, residual_);
       ++diag.interior_faces;
       continue;
@@ -528,7 +580,7 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
             detail::to_conservative_unchecked(g, gas_);
         const s2::Flux f =
             fast_flux(scheme, states[io], w, ghost, g, face, params, gas_);
-        check_finite_flux(f, "slip wall face=" + std::to_string(fi));
+        check_finite_flux(f, "slip wall face=", fi);
         residual_[io].mass += f.mass;
         residual_[io].mx += f.mx;
         residual_[io].my += f.my;
@@ -546,15 +598,17 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
   }
 
   // Periodic pairs: one flux, +F to cell_a and -F to cell_b.
-  for (const PeriodicExchange& ex : bc_.periodic) {
+  for (std::size_t ei = 0; ei < bc_.periodic.size(); ++ei) {
+    const PeriodicExchange& ex = bc_.periodic[ei];
     const s2::FaceGeometry& fa =
         view_.faces[static_cast<std::size_t>(ex.face_a)];
-    const s2::FaceGeometry& fb =
-        view_.faces[static_cast<std::size_t>(ex.face_b)];
+    const std::size_t fa_i = static_cast<std::size_t>(ex.face_a);
     const s2::Flux f =
-        flux_pair(ex.cell_a, ex.cell_b, fa,
-                  stencil_[static_cast<std::size_t>(ex.face_a)], &fb);
-    check_finite_flux(f, "periodic face=" + std::to_string(ex.face_a));
+        flux_pair(ex.cell_a, ex.cell_b, fa, stencil_[fa_i],
+                  &face_n_[3 * fa_i],
+                  d_owner_.empty() ? 0.0 : d_owner_[fa_i],
+                  d_periodic_.empty() ? 0.0 : d_periodic_[ei]);
+    check_finite_flux(f, "periodic face=", ex.face_a);
     s2::FaceGeometry applied = fa;
     applied.owner = ex.cell_a;
     applied.neighbour = ex.cell_b;

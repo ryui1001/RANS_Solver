@@ -212,3 +212,32 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   attempt-1 成果物は `results/S4/attempt1_strict_vk/` に保全。
 - 本番defaultは `pending_human_decision` のまま。ローカルコミットのみ、pushなし。
   S10/GPPS は未着手。A-02 と C-03/A-05/E-01 の同時充足は人間の判断を要する。
+
+### S4 attempt 3 — limiter 設計見直しと速度最適化（2026-11-13）
+
+- criteria フェーズ: 承認済み Revision 2（VK-ε、`K=1.0`、`h=V^(1/3)`）のまま
+  limiter 設計を見直した。診断専用 CLI `s4-diagnostic`（ゲート非依存・記録のみ・
+  `verify.json` を書かない）で limiter 比の分布と floor probe を測定し、V5 N=256 の
+  O(ε²) 参照床と `e=s(ε)+f(ε²)` 分解から、A-02 の 1.9 は承認済み formula/K/格子では
+  到達不能であることを定量証明した。全 limiter 変種の測定表は
+  `docs/s4_implementation.md` に記録。閾値・ケース・格子・ノルム・最終時刻・`K` は
+  変更せず、criteria フェーズを終了した（BLOCKED を維持）。
+- 速度最適化（アルゴリズム等価）: `s4-bench` を追加し、3 checksum
+  （V5_256 `2950157111968842926`、V6_64 `13459016950021910363`、
+  V6_128 `12448917669047513782`）の一致を等価条件に採用した。CellLimiter の
+  事前計算、面法線・距離のキャッシュ、5 成分融合勾配スイープ、SSP-RK2 の
+  参照化・バッファ再利用、失敗時のみの文字列化を適用。V6_128 は
+  53.85→27.22 ms/step（約 1.98 倍）で、checksum は 3 ケースとも不変。
+  実測で悪化した試行（prefetch、Roe tangent キャッシュ、always_inline ほか）も
+  `docs/s4_implementation.md` に記録し、ツリーからは戻した。
+- 検証: configure/build exit 0。`ctest -L s1` 14/14、`-L s2` 7/7、`-L s3` 10/10、
+  `-L s4` 6/6、skip なし。診断 JSON は
+  `results/S4/diagnostic_vkeps_on_2026-11-13.json`、速度記録は
+  `results/S4/bench_before.json` / `bench_after.json`（いずれも gate 非読）。
+- S4 acceptance は引き続き **BLOCKED**。failed required:
+  `S4-C-03`, `S4-A-02`, `S4-A-03`, `S4-A-05`, `S4-E-01`。ゲート測定値は最適化前と
+  一致（V5 rho/pressure `p_obs_min` 1.84174/1.84172、V6 1.83926/1.71397、
+  A-05 12.5997、E-01 0.07970、C-03 `min_rho_ratio` 0.98166）。P/I/R/C-01/C-02/C-04/
+  A-01/A-04 は pass。
+- 本番 default は `pending_human_decision` のまま。ローカルコミットのみ、push なし。
+  S10/GPPS は未着手。A-02 の閾値変更・事後補正は行っていない。

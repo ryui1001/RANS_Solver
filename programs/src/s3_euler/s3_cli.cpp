@@ -22,6 +22,10 @@ void usage() {
                "       s3_euler_cli identity --out FILE\n"
                "       s3_euler_cli s4-identity --out FILE\n"
                "       s3_euler_cli s4-scalar-advection --out FILE\n"
+               "       s3_euler_cli s4-diagnostic --out FILE\n"
+               "          [--recon MUSCL2 --limiter strict|vk-eps ...]\n"
+               "       s3_euler_cli s4-bench --out FILE\n"
+               "          [--recon MUSCL2 --limiter strict|vk-eps ...]\n"
                "  --recon defaults to Upwind4 (S3 compatibility); S4 explicitly\n"
                "  requests MUSCL2 and must also state --limiter (no implicit\n"
                "  limiter). --limiter-k defaults to the gated value 1.0; other\n"
@@ -91,7 +95,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (cmd == "verify" && opt.reconstruction == s3::Reconstruction::MUSCL2 &&
+  if ((cmd == "verify" || cmd == "s4-diagnostic" || cmd == "s4-bench") &&
+      opt.reconstruction == s3::Reconstruction::MUSCL2 &&
       opt.limiter == s3::Limiter::Unset) {
     std::fprintf(stderr,
                  "--recon MUSCL2 requires --limiter strict|vk-eps "
@@ -109,6 +114,10 @@ int main(int argc, char** argv) {
       text = s3::run_s4_identity_json();
     } else if (cmd == "s4-scalar-advection") {
       text = s3::run_s4_scalar_advection_json();
+    } else if (cmd == "s4-diagnostic") {
+      text = s3::run_s4_diagnostic_json(opt);
+    } else if (cmd == "s4-bench") {
+      text = s3::run_s4_bench_json(opt);
     } else {
       usage();
       return 2;

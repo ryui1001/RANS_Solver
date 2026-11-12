@@ -81,6 +81,10 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
   // geometry-aware constructor additionally precomputes the MUSCL2 gradient
   // stencils; FirstOrder/Upwind4 arithmetic is unchanged.
   detail::ResidualAssembler assembler(view, bc, gas, geom);
+  // Reused across steps: every component of u1/u2 is assigned before use, so
+  // recycling the buffers is bitwise identical to allocating fresh ones.
+  std::vector<s2::Conservative> u1(states.size());
+  std::vector<s2::Conservative> u2(states.size());
 
   while (true) {
     double dt = control.fixed_dt > 0.0
@@ -102,10 +106,13 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
     if (rep.steps == 0 || dt < rep.dt_min) rep.dt_min = dt;
     if (dt > rep.dt_max) rep.dt_max = dt;
 
-    std::vector<s2::Flux> r0;
+    // The assembler owns one residual buffer that stays valid until the next
+    // assemble() call; both stages consume it before that call, so a reference
+    // replaces the per-stage vector copy.
+    const std::vector<s2::Flux>* r0 = nullptr;
     try {
-      r0 = assembler.assemble(states, scheme, params, diag,
-                              /*states_valid=*/true);
+      r0 = &assembler.assemble(states, scheme, params, diag,
+                               /*states_valid=*/true);
     } catch (const std::exception& e) {
       rep.aborted = true;
       rep.abort_step = rep.steps;
@@ -114,15 +121,15 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
       break;
     }
 
-    std::vector<s2::Conservative> u1(states.size());
     for (long long c = 0; c < n; ++c) {
       const std::size_t i = static_cast<std::size_t>(c);
       const double lv = -geom.inv_volume[i];
-      u1[i].rho = states[i].rho + dt * lv * r0[i].mass;
-      u1[i].rho_u = states[i].rho_u + dt * lv * r0[i].mx;
-      u1[i].rho_v = states[i].rho_v + dt * lv * r0[i].my;
-      u1[i].rho_w = states[i].rho_w + dt * lv * r0[i].mz;
-      u1[i].rho_E = states[i].rho_E + dt * lv * r0[i].energy;
+      const s2::Flux& f = (*r0)[i];
+      u1[i].rho = states[i].rho + dt * lv * f.mass;
+      u1[i].rho_u = states[i].rho_u + dt * lv * f.mx;
+      u1[i].rho_v = states[i].rho_v + dt * lv * f.my;
+      u1[i].rho_w = states[i].rho_w + dt * lv * f.mz;
+      u1[i].rho_E = states[i].rho_E + dt * lv * f.energy;
     }
     if (any_invalid(u1, gas, diag, &first_cell, &detail)) {
       rep.aborted = true;
@@ -132,10 +139,10 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
       break;
     }
 
-    std::vector<s2::Flux> r1;
+    const std::vector<s2::Flux>* r1 = nullptr;
     try {
-      r1 = assembler.assemble(u1, scheme, params, diag,
-                              /*states_valid=*/true);
+      r1 = &assembler.assemble(u1, scheme, params, diag,
+                               /*states_valid=*/true);
     } catch (const std::exception& e) {
       rep.aborted = true;
       rep.abort_step = rep.steps;
@@ -144,19 +151,19 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
       break;
     }
 
-    std::vector<s2::Conservative> u2(states.size());
     for (long long c = 0; c < n; ++c) {
       const std::size_t i = static_cast<std::size_t>(c);
       const double lv = -geom.inv_volume[i];
-      u2[i].rho = 0.5 * states[i].rho + 0.5 * (u1[i].rho + dt * lv * r1[i].mass);
+      const s2::Flux& f = (*r1)[i];
+      u2[i].rho = 0.5 * states[i].rho + 0.5 * (u1[i].rho + dt * lv * f.mass);
       u2[i].rho_u =
-          0.5 * states[i].rho_u + 0.5 * (u1[i].rho_u + dt * lv * r1[i].mx);
+          0.5 * states[i].rho_u + 0.5 * (u1[i].rho_u + dt * lv * f.mx);
       u2[i].rho_v =
-          0.5 * states[i].rho_v + 0.5 * (u1[i].rho_v + dt * lv * r1[i].my);
+          0.5 * states[i].rho_v + 0.5 * (u1[i].rho_v + dt * lv * f.my);
       u2[i].rho_w =
-          0.5 * states[i].rho_w + 0.5 * (u1[i].rho_w + dt * lv * r1[i].mz);
+          0.5 * states[i].rho_w + 0.5 * (u1[i].rho_w + dt * lv * f.mz);
       u2[i].rho_E =
-          0.5 * states[i].rho_E + 0.5 * (u1[i].rho_E + dt * lv * r1[i].energy);
+          0.5 * states[i].rho_E + 0.5 * (u1[i].rho_E + dt * lv * f.energy);
     }
     if (any_invalid(u2, gas, diag, &first_cell, &detail)) {
       rep.aborted = true;
@@ -166,7 +173,7 @@ StepReport advance_ssprk2(std::vector<s2::Conservative>& states,
       break;
     }
 
-    states = u2;
+    states.swap(u2);
     ++rep.steps;
     t += dt;
     if (clipped) t = control.t_final;
