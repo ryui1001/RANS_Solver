@@ -70,6 +70,7 @@ class ResidualAssembler {
   std::vector<s2::Primitive> prim_;
   std::vector<s2::Flux> residual_;
   std::vector<GradientStencil> grad_stencil_;  // per cell, built once
+  std::vector<unsigned char> grad_usable_;     // stencil.usable() as a byte
   std::vector<PrimitiveGradient> prim_grad_;   // recomputed per stage
   std::vector<double> face_n_;    // flat unit normals, 3 per face
   std::vector<double> speed_sum_;  // per-cell sum(area * spectral radius)

@@ -241,3 +241,36 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   A-01/A-04 は pass。
 - 本番 default は `pending_human_decision` のまま。ローカルコミットのみ、push なし。
   S10/GPPS は未着手。A-02 の閾値変更・事後補正は行っていない。
+
+#### 第 2 最適化パス（同日、`2bd2b22` の後）
+
+- 等価条件は引き続き `s4-bench` の 3 checksum（V5_256 `2950157111968842926`、
+  V6_64 `13459016950021910363`、V6_128 `12448917669047513782`）。
+- 採用: 面ループの不変条件ホイスト。(1) 3 引数 ctor（幾何なし）で
+  `d_owner_`/`d_same_`/`d_periodic_` をゼロ充填し、距離ゼロが increment を
+  セル値そのまま返す既存恒等性を使って、面ループから 3 個の per-face 空判定を除去。
+  (2) `grad_usable_` バイト配列を `build_gradient_stencils` で事前計算し、
+  `usable()` の vector size 読みをバイト検査へ置換。(3) 面・periodic ループで
+  `face_n_`/`d_owner_`/`d_same_`/`d_periodic_`/`stencil_` をローカルポインタ化。
+- 実測: V6_128 27.27 → 26.93–27.03 ms/step、V6_64 6.73 → 6.60–6.69 ms。
+  3 checksum 不変。証拠 `results/S4/bench_after_hoist.json`。
+- 実測して却下（ツリーから戻し済み、表は `docs/s4_implementation.md`）:
+  CellLimiter 段間キャッシュ 27.66–27.90、単位法線受け渡し 27.83–28.06、
+  64 B パック prim コピー 30.66、成分優先 `b[5][4]` 27.32–27.41、
+  limiter への `always_inline` 30.76、連続 `GradAccEntry` 28.95–28.96、
+  `-march=native -ffp-contract=off` 28.73–29.15（別ツリー、checksum 一致）。
+- OpenMP/スレッド並列は、ホスト負荷（load average ≈ 24 / 48 threads）により
+  他作業を妨げ測定も非再現となるため不採用。残差の面ループは加算順序の都合で
+  bitwise 並列化できない。
+- 回帰（現行バイナリ）: `ctest -L s1` 14/14、`-L s2` 7/7、`-L s3` 10/10、
+  `-L s4` 6/6、いずれも `EXIT_CODE=0`・skip なし（`results/S4/ctest_s1.log`、
+  `ctest_s2.log`、`ctest_s3.log`、`ctest_s4.log`）。
+- フル verify 再実行 rc=0（6m40.9s）。ゲート値は最適化前と完全一致:
+  V5 rho/pressure `p_obs_min` 1.8417356597582284 / 1.8417246394982747、
+  V6 1.8392566961599788 / 1.7139734641579163、A-05 12.599697917740098、
+  E-01 0.07969515896439458、C-03 `min_rho_ratio` 0.98166377213641776。
+- 最終 acceptance（`--stage s4`）: **BLOCKED**（20 pass / 5 fail、`acceptance_ok=false`）。
+  failed required は `S4-C-03`, `S4-A-02`, `S4-A-03`, `S4-A-05`, `S4-E-01`。
+  `results/S4/acceptance.json` / `acceptance.log`。閾値・ケース・格子・ノルム・
+  最終時刻・`K` は変更せず、事後補正も行っていない。本番 default は
+  `pending_human_decision` のまま。ローカルコミットのみ、push なし。

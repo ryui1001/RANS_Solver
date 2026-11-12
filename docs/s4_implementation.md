@@ -401,3 +401,51 @@ algorithm, so the remaining headroom without changing it is small.
 
 No threshold, case, grid, norm, final time, limiter formula or `K` was changed;
 the A-02 outcome in the section above stands.
+
+## Attempt 3 — second optimization pass (2026-11-13, after `2bd2b22`)
+
+Equivalence is again the `s4-bench` checksum triple
+(`2950157111968842926` / `13459016950021910363` / `12448917669047513782`);
+every number below was measured on this host (AMD EPYC 7402P, release build,
+high background load, so treat single-run deltas under ~2% as noise).
+
+### Kept: face-loop invariant hoisting
+
+Baseline for this pass was the committed `2bd2b22` build (V6_128 27.27 ms).
+
+1. The 3-argument constructor (no geometry: the S3 residual CLI) now zero-fills
+   `d_owner_`, `d_same_` and `d_periodic_` instead of leaving them empty. A zero
+   distance makes the MUSCL2 increment return the cell value bitwise (the same
+   result as the previous explicit `0.0` argument), while the face loop loses
+   three per-face emptiness tests.
+2. `build_gradient_stencils` precomputes `grad_usable_` (one byte per cell), so
+   the face loop tests a byte instead of two vector sizes per side.
+3. The face loop and the periodic loop use local pointers
+   (`face_n_`, `d_owner_`, `d_same_`, `d_periodic_`, `stencil_`) instead of
+   re-reading the vector members on every iteration.
+
+Measured: V6_128 27.27 → 26.93–27.03 ms, V6_64 6.73 → 6.60–6.69 ms, all three
+checksums unchanged. Kept.
+
+### Measured and rejected in this pass (restored, final tree differs)
+
+| variant | V6_128 median | why rejected |
+|---|---|---|
+| CellLimiter cross-stage cache | 27.66–27.90 ms | slower than 27.17 ms baseline |
+| unit-normal hand-off (`roe_flux_primitive_n`) | 27.83–28.06 ms | 2–3% slower despite removing 3 divisions |
+| cache-line packed primitive copy (64 B) | 30.66 ms | copy pass + 1 MB working set outweigh line gain |
+| component-major padded sweep `b[5][4]` | 27.32–27.41 ms | neutral-to-worse; loads dominate |
+| `always_inline` on both limiter functions | 30.76 ms | code growth / I-cache |
+| contiguous `GradAccEntry` stream | 28.95–28.96 ms | slower than two-vector stream |
+| `-march=native -ffp-contract=off` (separate tree) | 28.73–29.15 ms | checksums identical but slower on this host |
+
+### Considered and not done
+
+OpenMP/thread parallelism of the gradient sweep (cells are independent, so it
+would be numerically exact) was evaluated and dropped: this host already runs
+unrelated work (load average ≈ 24 on 48 threads), so a threaded benchmark would
+be neither comparable with the recorded series nor respectful of the other
+processes; the residual face loop cannot be threaded bitwise anyway because the
+per-cell accumulation order would change. The remaining hot path (least-squares
+sweep and limiter) is bounded by exact-arithmetic divisions/gathers that cannot
+be removed without changing rounding, i.e. without changing the algorithm.

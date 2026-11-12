@@ -99,6 +99,13 @@ ResidualAssembler::ResidualAssembler(const s2::MeshView& view,
   validate_periodic();
   build_stencils();
   cache_face_normals();
+  // Zero-filled distance caches keep the face loop free of per-face emptiness
+  // tests for callers without geometry (the S3 residual CLI). A zero distance
+  // makes the MUSCL2 increment return the cell value bitwise, exactly as the
+  // previous explicit 0.0 argument did.
+  d_owner_.assign(view_.faces.size(), 0.0);
+  d_same_.assign(view_.faces.size(), 0.0);
+  d_periodic_.assign(bc_.periodic.size(), 0.0);
   prim_.resize(static_cast<std::size_t>(view.n_cells));
   residual_.assign(static_cast<std::size_t>(view.n_cells), s2::Flux{});
 }
@@ -286,6 +293,11 @@ void ResidualAssembler::build_gradient_stencils() {
     grad_stencil_[static_cast<std::size_t>(c)] =
         make_gradient_stencil(cells, offsets);
   }
+  // usable() is fixed once the stencils are built; the face loop then needs one
+  // byte test per side instead of reading two vector sizes.
+  grad_usable_.resize(grad_stencil_.size());
+  for (std::size_t c = 0; c < grad_stencil_.size(); ++c)
+    grad_usable_[c] = grad_stencil_[c].usable() ? 1 : 0;
 }
 
 void ResidualAssembler::build_face_distances() {
@@ -510,7 +522,7 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
     const std::size_t ia = static_cast<std::size_t>(a);
     const std::size_t ib = static_cast<std::size_t>(b);
     if (use_muscl2 && !grad_stencil_.empty() &&
-        grad_stencil_[ia].usable() && grad_stencil_[ib].usable()) {
+        grad_usable_[ia] && grad_usable_[ib]) {
       const s2::Primitive* q0u =
           st.o1 >= 0 ? &prim_[static_cast<std::size_t>(st.o1)] : nullptr;
       const s2::Primitive* qpu =
@@ -540,6 +552,12 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
                      face, params, gas_);
   };
 
+  const double* const fn = face_n_.data();
+  const double* const d_own = d_owner_.data();
+  const double* const d_same = d_same_.data();
+  const double* const d_per = d_periodic_.data();
+  const FaceStencil* const stencils = stencil_.data();
+
   for (std::size_t fi = 0; fi < view_.faces.size(); ++fi) {
     const s2::FaceGeometry& face = view_.faces[fi];
     if (face.owner < 0 ||
@@ -547,10 +565,9 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
       fail(S3ErrCode::CountMismatch, "face owner index out of range",
            "face=" + std::to_string(fi));
     if (face.neighbour >= 0) {
-      const s2::Flux f = flux_pair(
-          face.owner, face.neighbour, face, stencil_[fi], &face_n_[3 * fi],
-          d_owner_.empty() ? 0.0 : d_owner_[fi],
-          d_same_.empty() ? 0.0 : d_same_[fi]);
+      const s2::Flux f = flux_pair(face.owner, face.neighbour, face,
+                                   stencils[fi], fn + 3 * fi, d_own[fi],
+                                   d_same[fi]);
       check_finite_flux(f, "interior face=", fi);
       s2::add_face_residual(face, f, residual_);
       ++diag.interior_faces;
@@ -603,11 +620,8 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
     const s2::FaceGeometry& fa =
         view_.faces[static_cast<std::size_t>(ex.face_a)];
     const std::size_t fa_i = static_cast<std::size_t>(ex.face_a);
-    const s2::Flux f =
-        flux_pair(ex.cell_a, ex.cell_b, fa, stencil_[fa_i],
-                  &face_n_[3 * fa_i],
-                  d_owner_.empty() ? 0.0 : d_owner_[fa_i],
-                  d_periodic_.empty() ? 0.0 : d_periodic_[ei]);
+    const s2::Flux f = flux_pair(ex.cell_a, ex.cell_b, fa, stencils[fa_i],
+                                 fn + 3 * fa_i, d_own[fa_i], d_per[ei]);
     check_finite_flux(f, "periodic face=", ex.face_a);
     s2::FaceGeometry applied = fa;
     applied.owner = ex.cell_a;
