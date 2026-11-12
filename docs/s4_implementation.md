@@ -472,6 +472,8 @@ Measured and rejected (restored; final tree differs):
 | `CellLimiter` passed by value instead of by reference | 27.13-27.21 ms | extra argument traffic/register pressure; slower |
 | `alignas(64)` on `PrimitiveGradient` (120 -> 128 B) | 27.60-28.15 ms | +6.7% footprint and a wider stride beat the alignment gain |
 | `-flto` (separate tree, checksums unchanged) | 39.05-39.37 ms | whole-program inlining of the large hot functions wrecked codegen |
+| `__restrict__` pointer for the read-only `prim_` in the gradient sweep | 27.03-27.22 ms | the promise did not improve scheduling; slower |
+| closure vectors replaced by hoisted raw pointers in the face lambda | 27.16-27.26 ms | extra live locals/register pressure beat the removed reloads |
 
 Two further candidates were analysed in pass 3b and also left alone:
 
