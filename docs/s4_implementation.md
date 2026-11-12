@@ -490,3 +490,41 @@ gather-bound. Every remaining equivalence-preserving candidate we could
 construct either measured neutral/worse or was not admissible (it edited a
 protected S1/S2 source), so no change was adopted in this pass; the committed
 hoist build `e67f9b5` remains the optimized implementation.
+
+## Current state (2026-11-13)
+
+This is the authoritative summary of the S4 stage as it stands now. The table in
+§2 is the attempt-1 record (strict VK); the numbers below supersede it, and the
+per-attempt sections above keep the full history.
+
+- Criteria: Revision 2 is approved and unchanged
+  (SHA256 `fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e`,
+  VK-eps `K=1.0`, `h=V^(1/3)`). Thresholds, cases, grids, norms, final time and
+  `K` were never edited: `S4-A-02 = 1.9`, `S4-A-03 = 1.8`.
+- Implementation: the optimized MUSCL2/Roe harness is committed at `e67f9b5`
+  (algorithm-equivalent, `s4-bench` checksums
+  `2950157111968842926` / `13459016950021910363` / `12448917669047513782`,
+  V6_128 26.94 ms/step). The later commits are documentation only.
+- CTest (final tree, rebuilt): `-L s1` 14/14, `-L s2` 7/7, `-L s3` 10/10
+  (220.06 s), `-L s4` 6/6 (359.52 s); every log ends with `EXIT_CODE=0`, no
+  skip/pending was counted as a pass (`results/S4/ctest_s*.log`).
+- Full verify: rc=0 (6m27.6 s). Gate values are identical to the pre-optimization
+  run: V5 rho/pressure `p_obs_min` 1.8417356597582284 / 1.8417246394982747,
+  V6 1.8392566961599788 / 1.7139734641579163, A-05 rho ratio
+  12.599697917740098, E-01 0.07969515896439458, C-03 `min_rho_ratio`
+  0.98166377213641776 (`results/S4/verify.json`).
+- S4 acceptance: **BLOCKED**, `acceptance_ok=false`, 20 pass / 5 fail.
+  Failed required IDs: `S4-C-03`, `S4-A-02`, `S4-A-03`, `S4-A-05`, `S4-E-01`
+  (`results/S4/acceptance.json`, `results/S4/acceptance.log`). `S4-A-02` is
+  structurally infeasible under the approved case/grids/formula/`K` (see the
+  Attempt 3 limiter review above); passing it requires a criteria re-approval,
+  which is a human decision and was not made.
+- Status: production default stays `pending_human_decision`. Local commits only,
+  no push. S10/GPPS were not started. No threshold relaxation, post-measurement
+  tuning, clipping/floor or silent repair was applied.
+
+Evidence artifacts live in `results/S4/` (not tracked in Git by the repository
+rules): `verify.json`, `acceptance.json`, `acceptance.log`, `identity.json`,
+`scalar_advection.json`, `ctest_s*.log`, `bench_after_hoist.json`,
+`bench_after_alignas.json`, `diagnostic_vkeps_on_2026-11-13.json`,
+`limiter_configurations.json`.
