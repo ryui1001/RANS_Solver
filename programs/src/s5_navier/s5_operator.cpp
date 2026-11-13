@@ -1,0 +1,759 @@
+// S5 Navier-Stokes residual operator.
+//
+// The inviscid interior/periodic part is delegated to the frozen S3 assembler
+// through a reduced read-only view; S3 source is not modified. S5 adds the
+// viscous flux, wall/inflow/outflow/farfield boundary fluxes, the wall heat
+// flux diagnostics and the optional cell-integrated source.
+#include "s5_navier.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <sstream>
+
+#include "s3_reconstruct.hpp"
+#include "s5_kernel.hpp"
+
+namespace s5 {
+namespace {
+
+void fail(ErrCode code, const std::string& msg, const std::string& ctx = "") {
+  throw S5Error(code, msg, ctx);
+}
+
+}  // namespace
+
+Prim primitive(const s2::Conservative& u, const Gas& gas) {
+  return detail::to_primitive(u, gas);
+}
+
+s2::Conservative conservative(const Prim& w, const Gas& gas) {
+  return detail::to_conservative(w, gas);
+}
+
+double residual_norm(const Mesh& mesh, const std::vector<s2::Flux>& residual) {
+  double sum = 0.0;
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    const double v = mesh.volume[static_cast<std::size_t>(c)];
+    const double inv = mesh.inv_volume[static_cast<std::size_t>(c)];
+    const s2::Flux& f = residual[static_cast<std::size_t>(c)];
+    const double m = f.mass * inv;
+    const double x = f.mx * inv;
+    const double y = f.my * inv;
+    const double z = f.mz * inv;
+    const double e = f.energy * inv;
+    sum += v * (m * m + x * x + y * y + z * z + e * e);
+  }
+  return std::sqrt(sum);
+}
+
+Norms volume_norms(const Mesh& mesh, const std::vector<double>& err) {
+  if (err.size() != static_cast<std::size_t>(mesh.n_cells))
+    fail(ErrCode::CountMismatch, "error vector size mismatch", "norms");
+  double total_v = 0.0, l1 = 0.0, l2 = 0.0, mx = 0.0;
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    const double v = mesh.volume[static_cast<std::size_t>(c)];
+    const double e = err[static_cast<std::size_t>(c)];
+    total_v += v;
+    l1 += v * e;
+    l2 += v * e * e;
+    mx = std::fmax(mx, e);
+  }
+  Norms n;
+  n.l1 = total_v > 0.0 ? l1 / total_v : 0.0;
+  n.l2 = total_v > 0.0 ? std::sqrt(l2 / total_v) : 0.0;
+  n.linf = mx;
+  return n;
+}
+
+double volume_l2(const Mesh& mesh, const std::vector<double>& err) {
+  return volume_norms(mesh, err).l2;
+}
+
+s2::Flux cell_integral(const s2::Conservative& u, const Mesh& mesh,
+                       long long cell) {
+  const double v = mesh.volume[static_cast<std::size_t>(cell)];
+  s2::Flux f;
+  f.mass = u.rho * v;
+  f.mx = u.rho_u * v;
+  f.my = u.rho_v * v;
+  f.mz = u.rho_w * v;
+  f.energy = u.rho_E * v;
+  return f;
+}
+
+Operator::Operator(const Mesh& mesh, const Gas& gas, const Options& opt)
+    : mesh_(mesh), gas_(gas), opt_(opt) {
+  gas_.validate("operator");
+  if (!opt_.allow_zero_viscosity) {
+    if (!(gas_.mu > 0.0))
+      fail(ErrCode::InvalidGas, "mu must be positive (viscous S5 case)",
+           "operator");
+    if (!(gas_.kappa > 0.0))
+      fail(ErrCode::InvalidGas, "kappa must be positive (viscous S5 case)",
+           "operator");
+  }
+  if (mesh_.n_cells <= 0) fail(ErrCode::InvalidMesh, "empty mesh");
+  if (mesh_.faces.size() <= 0) fail(ErrCode::InvalidMesh, "no faces");
+  if (mesh_.volume.size() != static_cast<std::size_t>(mesh_.n_cells))
+    fail(ErrCode::CountMismatch, "volume count mismatch");
+  if (mesh_.bc.size() != mesh_.faces.size() ||
+      mesh_.wall_index.size() != mesh_.faces.size() ||
+      mesh_.face_centroid.size() != 3 * mesh_.faces.size())
+    fail(ErrCode::CountMismatch, "face table size mismatch");
+  // The interface flux is a verification parameter, not a fixed choice: the
+  // criteria fix recon=Upwind4 but leave the flux open. The low-Mach steady
+  // cases use Roe (Rusanov's a*drho mass dissipation corrupts a low-Mach steady
+  // field), and MMS uses Rusanov. The scheme actually used is recorded in JSON.
+  if (opt_.scheme != s3::FluxScheme::Rusanov &&
+      opt_.scheme != s3::FluxScheme::Roe &&
+      opt_.scheme != s3::FluxScheme::Central)
+    fail(ErrCode::InvalidParameter, "unknown interface flux scheme",
+         "scheme");
+  if (opt_.recon != s3::Reconstruction::Upwind4 &&
+      opt_.recon != s3::Reconstruction::FirstOrder &&
+      opt_.recon != s3::Reconstruction::MUSCL2)
+    fail(ErrCode::InvalidParameter, "unknown reconstruction");
+  for (const WallGroup& w : mesh_.walls) {
+    if (w.isothermal) {
+      if (!std::isfinite(w.T_wall) || !(w.T_wall > 0.0))
+        fail(ErrCode::InvalidParameter, "non-positive isothermal wall T",
+             w.name);
+    }
+    if (w.moving)
+      for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(w.velocity[i]))
+          fail(ErrCode::InvalidParameter, "non-finite wall velocity", w.name);
+  }
+  for (std::size_t fi = 0; fi < mesh_.faces.size(); ++fi) {
+    const BcType t = mesh_.bc[fi];
+    if (t == BcType::NoSlipWall) {
+      const int wi = mesh_.wall_index[fi];
+      if (wi < 0 || static_cast<std::size_t>(wi) >= mesh_.walls.size())
+        fail(ErrCode::InvalidParameter, "wall face has no wall group",
+             "face=" + std::to_string(fi));
+    }
+    if (t != BcType::Interior && t != BcType::Periodic &&
+        t != BcType::NoSlipWall && t != BcType::SlipWall &&
+        t != BcType::SubsonicInflow && t != BcType::SubsonicOutflow &&
+        t != BcType::Farfield)
+      fail(ErrCode::UnsupportedBc, "unsupported boundary type");
+  }
+  if ((!std::isfinite(opt_.inflow.p) || !(opt_.inflow.p > 0.0)) &&
+      (std::find(mesh_.bc.begin(), mesh_.bc.end(), BcType::SubsonicInflow) !=
+           mesh_.bc.end() ||
+       std::find(mesh_.bc.begin(), mesh_.bc.end(), BcType::Farfield) !=
+           mesh_.bc.end() ||
+       std::find(mesh_.bc.begin(), mesh_.bc.end(), BcType::SubsonicOutflow) !=
+           mesh_.bc.end()))
+    fail(ErrCode::InvalidParameter, "freestream pressure must be positive");
+  s3_gas_ = gas_.ideal();
+  build_reduced_s3();
+  build_adjacency();
+  build_face_distances();
+  residual_.assign(static_cast<std::size_t>(mesh_.n_cells), s2::Flux{});
+  prim_.resize(static_cast<std::size_t>(mesh_.n_cells));
+  grad_u_.resize(static_cast<std::size_t>(mesh_.n_cells));
+  grad_v_.resize(static_cast<std::size_t>(mesh_.n_cells));
+  grad_w_.resize(static_cast<std::size_t>(mesh_.n_cells));
+  grad_T_.resize(static_cast<std::size_t>(mesh_.n_cells));
+}
+
+void Operator::build_reduced_s3() {
+  s3_view_.n_cells = mesh_.n_cells;
+  s3_view_.faces.clear();
+  s3_view_.interior_faces = 0;
+  s3_view_.boundary_faces = 0;
+  std::vector<long long> map(mesh_.faces.size(), -1);
+  std::vector<double> face_centroid;
+  std::vector<long long> reduced_boundary;
+  for (std::size_t fi = 0; fi < mesh_.faces.size(); ++fi) {
+    const BcType t = mesh_.bc[fi];
+    if (t != BcType::Interior && t != BcType::Periodic) continue;
+    map[fi] = static_cast<long long>(s3_view_.faces.size());
+    s3_view_.faces.push_back(mesh_.faces[fi]);
+    face_centroid.push_back(mesh_.face_centroid[3 * fi + 0]);
+    face_centroid.push_back(mesh_.face_centroid[3 * fi + 1]);
+    face_centroid.push_back(mesh_.face_centroid[3 * fi + 2]);
+    if (t == BcType::Interior)
+      ++s3_view_.interior_faces;
+    else {
+      ++s3_view_.boundary_faces;
+      reduced_boundary.push_back(map[fi]);
+    }
+  }
+  s3_bc_.boundary_kind.assign(reduced_boundary.size(), s3::BcKind::Periodic);
+  for (const PeriodicPair& pp : mesh_.periodic) {
+    if (map[static_cast<std::size_t>(pp.face_a)] < 0 ||
+        map[static_cast<std::size_t>(pp.face_b)] < 0)
+      fail(ErrCode::InvalidMesh, "periodic pair face is not tagged Periodic",
+           "pair");
+    s3::PeriodicExchange ex;
+    ex.face_a = map[static_cast<std::size_t>(pp.face_a)];
+    ex.face_b = map[static_cast<std::size_t>(pp.face_b)];
+    ex.cell_a = pp.cell_a;
+    ex.cell_b = pp.cell_b;
+    s3_bc_.periodic.push_back(ex);
+  }
+  s3_geom_.volume = mesh_.volume;
+  s3_geom_.inv_volume = mesh_.inv_volume;
+  s3_geom_.min_volume = 0.0;
+  for (double v : mesh_.volume) {
+    if (s3_geom_.min_volume == 0.0 || v < s3_geom_.min_volume)
+      s3_geom_.min_volume = v;
+  }
+  s3_geom_.centroid = mesh_.centroid;
+  s3_geom_.face_centroid = face_centroid;
+  s3_assembler_ = std::make_unique<s3::detail::ResidualAssembler>(
+      s3_view_, s3_bc_, s3_gas_, s3_geom_);
+}
+
+void Operator::build_adjacency() {
+  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
+  adj_.assign(nc, {});
+  for (std::size_t fi = 0; fi < mesh_.faces.size(); ++fi) {
+    const s2::FaceGeometry& f = mesh_.faces[fi];
+    if (f.neighbour < 0) continue;
+    Adj a;
+    a.other = f.neighbour;
+    for (int k = 0; k < 3; ++k)
+      a.d[k] = mesh_.centroid[3 * static_cast<std::size_t>(f.neighbour) + k] -
+               mesh_.centroid[3 * static_cast<std::size_t>(f.owner) + k];
+    adj_[static_cast<std::size_t>(f.owner)].push_back(a);
+    Adj b;
+    b.other = f.owner;
+    for (int k = 0; k < 3; ++k) b.d[k] = -a.d[k];
+    adj_[static_cast<std::size_t>(f.neighbour)].push_back(b);
+  }
+  for (const PeriodicPair& pp : mesh_.periodic) {
+    if (pp.cell_a == pp.cell_b) continue;
+    const std::size_t f3a = static_cast<std::size_t>(3 * pp.face_a);
+    const std::size_t f3b = static_cast<std::size_t>(3 * pp.face_b);
+    const std::size_t c3a = static_cast<std::size_t>(3 * pp.cell_a);
+    const std::size_t c3b = static_cast<std::size_t>(3 * pp.cell_b);
+    Adj a;
+    a.other = pp.cell_b;
+    Adj b;
+    b.other = pp.cell_a;
+    for (int k = 0; k < 3; ++k) {
+      a.d[k] = (mesh_.face_centroid[f3a + k] - mesh_.centroid[c3a + k]) +
+               (mesh_.centroid[c3b + k] - mesh_.face_centroid[f3b + k]);
+      b.d[k] = -a.d[k];
+    }
+    adj_[static_cast<std::size_t>(pp.cell_a)].push_back(a);
+    adj_[static_cast<std::size_t>(pp.cell_b)].push_back(b);
+  }
+}
+
+void Operator::build_face_distances() {
+  const std::size_t nf = mesh_.faces.size();
+  d_owner_.assign(nf, 0.0);
+  d_other_.assign(nf, 0.0);
+  for (std::size_t fi = 0; fi < nf; ++fi) {
+    const s2::FaceGeometry& f = mesh_.faces[fi];
+    const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+    auto dist = [&](long long cell) {
+      double s = 0.0;
+      for (int k = 0; k < 3; ++k)
+        s += (mesh_.face_centroid[3 * fi + k] -
+              mesh_.centroid[3 * static_cast<std::size_t>(cell) + k]) *
+             n[k];
+      return s;
+    };
+    if (f.owner >= 0) d_owner_[fi] = dist(f.owner);
+    if (f.neighbour >= 0) d_other_[fi] = dist(f.neighbour);
+  }
+}
+
+long long Operator::wall_second_cell(long long face, long long first) const {
+  const s2::FaceGeometry& f = mesh_.faces[static_cast<std::size_t>(face)];
+  const double n[3] = {-f.s[0] / f.area, -f.s[1] / f.area, -f.s[2] / f.area};
+  double best = -1.0;
+  long long pick = -1;
+  for (const Adj& a : adj_[static_cast<std::size_t>(first)]) {
+    const double len = std::sqrt(a.d[0] * a.d[0] + a.d[1] * a.d[1] +
+                                 a.d[2] * a.d[2]);
+    if (!(len > 0.0)) continue;
+    const double c = (a.d[0] * n[0] + a.d[1] * n[1] + a.d[2] * n[2]) / len;
+    if (c > best) {
+      best = c;
+      pick = a.other;
+    }
+  }
+  return best > 0.75 ? pick : -1;
+}
+
+// Third cell along the inward wall normal: neighbour of the second cell that is
+// most aligned with the inward normal and is not the wall owner.
+long long Operator::wall_third_cell(long long face, long long first) const {
+  const long long second = wall_second_cell(face, first);
+  if (second < 0) return -1;
+  const s2::FaceGeometry& f = mesh_.faces[static_cast<std::size_t>(face)];
+  const double n[3] = {-f.s[0] / f.area, -f.s[1] / f.area, -f.s[2] / f.area};
+  double best = -1.0;
+  long long pick = -1;
+  for (const Adj& a : adj_[static_cast<std::size_t>(second)]) {
+    if (a.other == first) continue;
+    const double len = std::sqrt(a.d[0] * a.d[0] + a.d[1] * a.d[1] +
+                                 a.d[2] * a.d[2]);
+    if (!(len > 0.0)) continue;
+    const double c = (a.d[0] * n[0] + a.d[1] * n[1] + a.d[2] * n[2]) / len;
+    if (c > best) {
+      best = c;
+      pick = a.other;
+    }
+  }
+  return best > 0.75 ? pick : -1;
+}
+
+void Operator::compute_primitives(const std::vector<s2::Conservative>& states,
+                                  s2::Diagnostics& diag) {
+  if (states.size() != static_cast<std::size_t>(mesh_.n_cells))
+    fail(ErrCode::CountMismatch, "state count mismatch", "residual");
+  for (long long c = 0; c < mesh_.n_cells; ++c) {
+    const s2::Conservative& u = states[static_cast<std::size_t>(c)];
+    if (!std::isfinite(u.rho) || !std::isfinite(u.rho_u) ||
+        !std::isfinite(u.rho_v) || !std::isfinite(u.rho_w) ||
+        !std::isfinite(u.rho_E))
+      fail(ErrCode::NonFiniteState, "non-finite conservative state",
+           "cell=" + std::to_string(c));
+    if (!(u.rho > 0.0))
+      fail(ErrCode::NonPositiveState, "non-positive density",
+           "cell=" + std::to_string(c));
+    try {
+      prim_[static_cast<std::size_t>(c)] = detail::to_primitive(u, gas_);
+    } catch (const S5Error& e) {
+      throw S5Error(e.code, e.what(), e.context + " cell=" + std::to_string(c));
+    }
+  }
+}
+
+void Operator::compute_gradients() {
+  using s3::detail::least_squares_gradient;
+  std::vector<std::array<double, 3>> offsets;
+  std::vector<double> dq;
+  for (long long c = 0; c < mesh_.n_cells; ++c) {
+    const auto& nb = adj_[static_cast<std::size_t>(c)];
+    offsets.clear();
+    offsets.reserve(nb.size());
+    for (const Adj& a : nb)
+      offsets.push_back({a.d[0], a.d[1], a.d[2]});
+    auto grad_of = [&](auto value_of, Grad& out) {
+      dq.clear();
+      dq.reserve(nb.size());
+      const double base = value_of(prim_[static_cast<std::size_t>(c)]);
+      for (const Adj& a : nb)
+        dq.push_back(value_of(prim_[static_cast<std::size_t>(a.other)]) - base);
+      if (offsets.empty()) {
+        out.g[0] = out.g[1] = out.g[2] = 0.0;
+        out.usable = false;
+        return;
+      }
+      int rank = 0;
+      const std::array<double, 3> g =
+          least_squares_gradient(offsets, dq, &rank);
+      out.g[0] = g[0];
+      out.g[1] = g[1];
+      out.g[2] = g[2];
+      out.usable = rank > 0;
+    };
+    grad_of([](const Prim& w) { return w.u; },
+            grad_u_[static_cast<std::size_t>(c)]);
+    grad_of([](const Prim& w) { return w.v; },
+            grad_v_[static_cast<std::size_t>(c)]);
+    grad_of([](const Prim& w) { return w.w; },
+            grad_w_[static_cast<std::size_t>(c)]);
+    grad_of([](const Prim& w) { return w.T; },
+            grad_T_[static_cast<std::size_t>(c)]);
+  }
+}
+
+const std::vector<s2::Flux>& Operator::residual(
+    const std::vector<s2::Conservative>& states, s2::Diagnostics& diag) {
+  compute_primitives(states, diag);
+  s3::FluxParams params;
+  params.recon = opt_.recon;
+  const std::vector<s2::Flux>& inv =
+      s3_assembler_->assemble(states, opt_.scheme, params, diag, true);
+  residual_ = inv;
+  compute_gradients();
+
+  boundary_flux_ = s2::Flux{};
+  wall_measures_.clear();
+  const auto& U = states;
+  for (std::size_t fi = 0; fi < mesh_.faces.size(); ++fi) {
+    const s2::FaceGeometry& f = mesh_.faces[fi];
+    const BcType t = mesh_.bc[fi];
+    if (t == BcType::Interior) {
+      const std::size_t a = static_cast<std::size_t>(f.owner);
+      const std::size_t b = static_cast<std::size_t>(f.neighbour);
+      const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+      double gu[3], gv[3], gw[3], gT[3];
+      for (int k = 0; k < 3; ++k) {
+        gu[k] = 0.5 * (grad_u_[a].g[k] + grad_u_[b].g[k]);
+        gv[k] = 0.5 * (grad_v_[a].g[k] + grad_v_[b].g[k]);
+        gw[k] = 0.5 * (grad_w_[a].g[k] + grad_w_[b].g[k]);
+        gT[k] = 0.5 * (grad_T_[a].g[k] + grad_T_[b].g[k]);
+      }
+      const double uf = 0.5 * (prim_[a].u + prim_[b].u);
+      const double vf = 0.5 * (prim_[a].v + prim_[b].v);
+      const double wf = 0.5 * (prim_[a].w + prim_[b].w);
+      const s2::Flux Fv =
+          detail::visc_flux(n, f.area, gu, gv, gw, gT, uf, vf, wf, gas_);
+      residual_[a].mass -= Fv.mass;
+      residual_[a].mx -= Fv.mx;
+      residual_[a].my -= Fv.my;
+      residual_[a].mz -= Fv.mz;
+      residual_[a].energy -= Fv.energy;
+      residual_[b].mass += Fv.mass;
+      residual_[b].mx += Fv.mx;
+      residual_[b].my += Fv.my;
+      residual_[b].mz += Fv.mz;
+      residual_[b].energy += Fv.energy;
+    } else if (t == BcType::Periodic) {
+      continue;  // inviscid pair handled by S3; viscous pair below
+    } else if (t == BcType::NoSlipWall) {
+      WallMeasure meas;
+      const s2::Flux out = wall_flux(static_cast<long long>(fi), meas);
+      const std::size_t a = static_cast<std::size_t>(f.owner);
+      detail::add(residual_[a], out);
+      detail::add(boundary_flux_, out);
+      wall_measures_.push_back(meas);
+    } else if (t == BcType::SlipWall) {
+      const s2::Flux out = slip_flux(static_cast<long long>(fi));
+      detail::add(residual_[static_cast<std::size_t>(f.owner)], out);
+      detail::add(boundary_flux_, out);
+    } else {  // inflow / outflow / farfield
+      const s2::Flux out = bc_flux(static_cast<long long>(fi));
+      detail::add(residual_[static_cast<std::size_t>(f.owner)], out);
+      detail::add(boundary_flux_, out);
+    }
+  }
+
+  // Viscous periodic pairs (the inviscid pair was applied once by S3).
+  for (const PeriodicPair& pp : mesh_.periodic) {
+    if (pp.cell_a == pp.cell_b) continue;
+    const std::size_t a = static_cast<std::size_t>(pp.cell_a);
+    const std::size_t b = static_cast<std::size_t>(pp.cell_b);
+    const s2::FaceGeometry& f =
+        mesh_.faces[static_cast<std::size_t>(pp.face_a)];
+    const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+    double gu[3], gv[3], gw[3], gT[3];
+    for (int k = 0; k < 3; ++k) {
+      gu[k] = 0.5 * (grad_u_[a].g[k] + grad_u_[b].g[k]);
+      gv[k] = 0.5 * (grad_v_[a].g[k] + grad_v_[b].g[k]);
+      gw[k] = 0.5 * (grad_w_[a].g[k] + grad_w_[b].g[k]);
+      gT[k] = 0.5 * (grad_T_[a].g[k] + grad_T_[b].g[k]);
+    }
+    const double uf = 0.5 * (prim_[a].u + prim_[b].u);
+    const double vf = 0.5 * (prim_[a].v + prim_[b].v);
+    const double wf = 0.5 * (prim_[a].w + prim_[b].w);
+    const s2::Flux Fv =
+        detail::visc_flux(n, f.area, gu, gv, gw, gT, uf, vf, wf, gas_);
+    residual_[a].mx -= Fv.mx;
+    residual_[a].my -= Fv.my;
+    residual_[a].mz -= Fv.mz;
+    residual_[a].energy -= Fv.energy;
+    residual_[b].mx += Fv.mx;
+    residual_[b].my += Fv.my;
+    residual_[b].mz += Fv.mz;
+    residual_[b].energy += Fv.energy;
+  }
+
+  if (opt_.source) {
+    for (long long c = 0; c < mesh_.n_cells; ++c) {
+      const s2::Flux s =
+          opt_.source(c, U[static_cast<std::size_t>(c)]);
+      if (!detail::finite_flux(s))
+        fail(ErrCode::NonFiniteState, "non-finite source", "cell=" + std::to_string(c));
+      residual_[static_cast<std::size_t>(c)].mass -= s.mass;
+      residual_[static_cast<std::size_t>(c)].mx -= s.mx;
+      residual_[static_cast<std::size_t>(c)].my -= s.my;
+      residual_[static_cast<std::size_t>(c)].mz -= s.mz;
+      residual_[static_cast<std::size_t>(c)].energy -= s.energy;
+    }
+  }
+  for (long long c = 0; c < mesh_.n_cells; ++c)
+    if (!detail::finite_flux(residual_[static_cast<std::size_t>(c)]))
+      fail(ErrCode::NonFiniteState, "non-finite residual",
+           "cell=" + std::to_string(c));
+  return residual_;
+}
+
+s2::Flux Operator::wall_flux(long long face, WallMeasure& meas) const {
+  const std::size_t fi = static_cast<std::size_t>(face);
+  const s2::FaceGeometry& f = mesh_.faces[fi];
+  const std::size_t c1 = static_cast<std::size_t>(f.owner);
+  const int wi = mesh_.wall_index[fi];
+  const WallGroup& wg = mesh_.walls[static_cast<std::size_t>(wi)];
+  const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+  const double d1 = d_owner_[fi];
+  const long long c2l = wall_second_cell(face, f.owner);
+  double d2 = 0.0;
+  if (c2l >= 0) {
+    const std::size_t c2 = static_cast<std::size_t>(c2l);
+    double dist = 0.0;
+    for (int k = 0; k < 3; ++k)
+      dist += (mesh_.centroid[3 * c2 + k] - mesh_.centroid[3 * c1 + k]) *
+              (-n[k]);
+    d2 = d1 + dist;
+  }
+  const long long c3l = wall_third_cell(static_cast<long long>(fi), f.owner);
+  double d3 = 0.0;
+  if (c2l >= 0 && c3l >= 0) {
+    const std::size_t c2 = static_cast<std::size_t>(c2l);
+    const std::size_t c3 = static_cast<std::size_t>(c3l);
+    double dist = 0.0;
+    for (int k = 0; k < 3; ++k)
+      dist += (mesh_.centroid[3 * c3 + k] - mesh_.centroid[3 * c2 + k]) *
+              (-n[k]);
+    d3 = d2 + dist;
+  }
+
+  const double uw[3] = {wg.moving ? wg.velocity[0] : 0.0,
+                        wg.moving ? wg.velocity[1] : 0.0,
+                        wg.moving ? wg.velocity[2] : 0.0};
+  const Prim& q1 = prim_[c1];
+  double G[3][3];
+  const double* cell_g[3] = {grad_u_[c1].g, grad_v_[c1].g, grad_w_[c1].g};
+  for (int i = 0; i < 3; ++i) {
+    const double* gi = cell_g[i];
+    const double phi_w = uw[i];
+    const double phi1 = (i == 0 ? q1.u : (i == 1 ? q1.v : q1.w));
+    const double phi2 =
+        c2l >= 0 ? (i == 0 ? prim_[static_cast<std::size_t>(c2l)].u
+                           : (i == 1 ? prim_[static_cast<std::size_t>(c2l)].v
+                                     : prim_[static_cast<std::size_t>(c2l)].w))
+                 : phi1;
+    const double phi3 =
+        c3l >= 0 ? (i == 0 ? prim_[static_cast<std::size_t>(c3l)].u
+                           : (i == 1 ? prim_[static_cast<std::size_t>(c3l)].v
+                                     : prim_[static_cast<std::size_t>(c3l)].w))
+                 : phi2;
+    const double b = c3l >= 0
+                         ? detail::wall_derivative_avg(phi_w, phi1, d1, phi2,
+                                                       d2, phi3, d3)
+                         : detail::wall_derivative(phi_w, phi1, d1, phi2, d2,
+                                                   c2l >= 0);
+    const double gn = gi[0] * n[0] + gi[1] * n[1] + gi[2] * n[2];
+    for (int j = 0; j < 3; ++j)
+      G[i][j] = (gi[j] - gn * n[j]) - b * n[j];
+  }
+  double m[3];
+  detail::stress_velocity(n, G[0], G[1], G[2], gas_.mu, m);
+  double qn = 0.0;
+  if (wg.isothermal) {
+    const double T2 = c2l >= 0 ? prim_[static_cast<std::size_t>(c2l)].T : q1.T;
+    const double T3 = c3l >= 0 ? prim_[static_cast<std::size_t>(c3l)].T : T2;
+    const double dT =
+        c3l >= 0 ? detail::wall_derivative_avg(wg.T_wall, q1.T, d1, T2, d2, T3,
+                                               d3)
+                 : detail::wall_derivative(wg.T_wall, q1.T, d1, T2, d2,
+                                           c2l >= 0);
+    // q . n = -kappa dT/dn and dT/dn = -dT/ds.
+    qn = gas_.kappa * dT;
+  } else {
+    qn = 0.0;  // adiabatic: exact +0.0
+  }
+  const double work = uw[0] * m[0] + uw[1] * m[1] + uw[2] * m[2];
+  s2::Flux out;
+  out.mass = 0.0;
+  out.mx = (q1.p * n[0] - m[0]) * f.area;
+  out.my = (q1.p * n[1] - m[1]) * f.area;
+  out.mz = (q1.p * n[2] - m[2]) * f.area;
+  out.energy = (qn - work) * f.area;
+  meas.face = face;
+  meas.wall = wi;
+  meas.isothermal = wg.isothermal;
+  meas.T_face = wg.isothermal ? wg.T_wall : q1.T;
+  meas.Q_w = qn;
+  meas.W_w = -work;
+  meas.tau_n = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+  meas.mass_flux = out.mass;  // exact +0.0: no penetration
+  meas.velocity_wall[0] = uw[0];
+  meas.velocity_wall[1] = uw[1];
+  meas.velocity_wall[2] = uw[2];
+  return out;
+}
+
+s2::Flux Operator::slip_flux(long long face) const {
+  const std::size_t fi = static_cast<std::size_t>(face);
+  const s2::FaceGeometry& f = mesh_.faces[fi];
+  const std::size_t a = static_cast<std::size_t>(f.owner);
+  const Prim& w = prim_[a];
+  const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+  const double un = w.u * n[0] + w.v * n[1] + w.w * n[2];
+  Prim g = w;
+  g.u = w.u - 2.0 * un * n[0];
+  g.v = w.v - 2.0 * un * n[1];
+  g.w = w.w - 2.0 * un * n[2];
+  const s2::Conservative gc = detail::to_conservative(g, gas_);
+  const s2::Conservative lc = detail::to_conservative(w, gas_);
+  return detail::rusanov(lc, w, gc, g, f);
+}
+
+s2::Flux Operator::bc_flux(long long face) const {
+  const std::size_t fi = static_cast<std::size_t>(face);
+  const s2::FaceGeometry& f = mesh_.faces[fi];
+  const std::size_t a = static_cast<std::size_t>(f.owner);
+  const Prim& w = prim_[a];
+  const BcType t = mesh_.bc[fi];
+  Prim face_w;
+  if (t == BcType::SubsonicOutflow) {
+    face_w = w;
+    face_w.p = opt_.p_back;
+    face_w.rho = w.rho;
+    face_w.T = face_w.p / (face_w.rho * gas_.R);
+    face_w.a = std::sqrt(gas_.gamma * face_w.p / face_w.rho);
+  } else {
+    face_w.rho = opt_.inflow.p / (gas_.R * opt_.inflow.T);
+    face_w.u = opt_.inflow.u;
+    face_w.v = opt_.inflow.v;
+    face_w.w = opt_.inflow.w;
+    face_w.p = opt_.inflow.p;
+    face_w.T = opt_.inflow.T;
+    face_w.a = std::sqrt(gas_.gamma * face_w.p / face_w.rho);
+  }
+  if (!(face_w.rho > 0.0) || !std::isfinite(face_w.rho))
+    fail(ErrCode::InvalidParameter, "invalid boundary primitive",
+         "face=" + std::to_string(face));
+  const s2::Conservative state =
+      detail::to_conservative(face_w, gas_);
+  const s2::Conservative owner_state = detail::to_conservative(w, gas_);
+  s2::Flux out = detail::rusanov(owner_state, w, state, face_w, f);
+  // Viscous flux with zero normal extrapolation from the owner cell.
+  const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+  double G[3][3], gT[3];
+  for (int k = 0; k < 3; ++k) {
+    G[0][k] = grad_u_[a].g[k];
+    G[1][k] = grad_v_[a].g[k];
+    G[2][k] = grad_w_[a].g[k];
+    gT[k] = grad_T_[a].g[k];
+  }
+  const s2::Flux Fv =
+      detail::visc_flux(n, f.area, G[0], G[1], G[2], gT, w.u, w.v, w.w, gas_);
+  out.mass -= Fv.mass;
+  out.mx -= Fv.mx;
+  out.my -= Fv.my;
+  out.mz -= Fv.mz;
+  out.energy -= Fv.energy;
+  return out;
+}
+
+void Operator::cell_gradient(long long cell, double gu[3], double gv[3],
+                             double gw[3], double gT[3]) const {
+  if (cell < 0 || cell >= mesh_.n_cells)
+    fail(ErrCode::CountMismatch, "cell index out of range", "gradient");
+  const std::size_t c = static_cast<std::size_t>(cell);
+  for (int k = 0; k < 3; ++k) {
+    gu[k] = grad_u_[c].g[k];
+    gv[k] = grad_v_[c].g[k];
+    gw[k] = grad_w_[c].g[k];
+    gT[k] = grad_T_[c].g[k];
+  }
+}
+
+s2::Flux Operator::face_viscous_flux(long long face) const {
+  if (face < 0 || static_cast<std::size_t>(face) >= mesh_.faces.size())
+    fail(ErrCode::CountMismatch, "face index out of range", "viscous flux");
+  const s2::FaceGeometry& f = mesh_.faces[static_cast<std::size_t>(face)];
+  if (f.neighbour < 0)
+    fail(ErrCode::InvalidParameter,
+         "face_viscous_flux requires an interior or periodic-owner face",
+         "viscous flux");
+  const std::size_t a = static_cast<std::size_t>(f.owner);
+  const std::size_t b = static_cast<std::size_t>(f.neighbour);
+  const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+  double gu[3], gv[3], gw[3], gT[3];
+  for (int k = 0; k < 3; ++k) {
+    gu[k] = 0.5 * (grad_u_[a].g[k] + grad_u_[b].g[k]);
+    gv[k] = 0.5 * (grad_v_[a].g[k] + grad_v_[b].g[k]);
+    gw[k] = 0.5 * (grad_w_[a].g[k] + grad_w_[b].g[k]);
+    gT[k] = 0.5 * (grad_T_[a].g[k] + grad_T_[b].g[k]);
+  }
+  const double uf = 0.5 * (prim_[a].u + prim_[b].u);
+  const double vf = 0.5 * (prim_[a].v + prim_[b].v);
+  const double wf = 0.5 * (prim_[a].w + prim_[b].w);
+  return detail::visc_flux(n, f.area, gu, gv, gw, gT, uf, vf, wf, gas_);
+}
+
+void Operator::stable_dt_all(const std::vector<s2::Conservative>& states,
+                             double cfl, std::vector<double>& dt) const {
+  if (!(cfl > 0.0) || !std::isfinite(cfl))
+    fail(ErrCode::InvalidParameter, "cfl must be positive");
+  if (states.size() != static_cast<std::size_t>(mesh_.n_cells))
+    fail(ErrCode::CountMismatch, "state count mismatch", "stable_dt_all");
+  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
+  std::vector<double> speed_sum(nc, 0.0);
+  std::vector<Prim> w(nc);
+  for (std::size_t c = 0; c < nc; ++c)
+    w[c] = detail::to_primitive(states[c], gas_);
+  for (const s2::FaceGeometry& f : mesh_.faces) {
+    const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+    const Prim& a = w[static_cast<std::size_t>(f.owner)];
+    double wave = std::fabs(a.u * n[0] + a.v * n[1] + a.w * n[2]) + a.a;
+    if (f.neighbour >= 0) {
+      const Prim& b = w[static_cast<std::size_t>(f.neighbour)];
+      wave = std::fmax(wave, std::fabs(b.u * n[0] + b.v * n[1] + b.w * n[2]) +
+                                 b.a);
+    }
+    speed_sum[static_cast<std::size_t>(f.owner)] += wave * f.area;
+    if (f.neighbour >= 0)
+      speed_sum[static_cast<std::size_t>(f.neighbour)] += wave * f.area;
+  }
+  dt.assign(nc, 0.0);
+  for (std::size_t c = 0; c < nc; ++c) {
+    const Prim& q = w[c];
+    const double nu = gas_.mu / q.rho;
+    const double alpha = gas_.kappa / (q.rho * gas_.cp());
+    const double h = mesh_.h[c];
+    const double dt_diff = cfl * h * h / (2.0 * (nu + alpha));
+    const double dt_ac = cfl * mesh_.volume[c] / speed_sum[c];
+    dt[c] = std::fmin(dt_ac, dt_diff);
+    if (!std::isfinite(dt[c]) || !(dt[c] > 0.0))
+      fail(ErrCode::InvalidParameter, "non-positive local dt", "stable_dt_all");
+  }
+}
+
+double Operator::stable_dt(const std::vector<s2::Conservative>& states,
+                           double cfl, s2::Diagnostics& diag) const {
+  if (!(cfl > 0.0) || !std::isfinite(cfl))
+    fail(ErrCode::InvalidParameter, "cfl must be positive");
+  if (states.size() != static_cast<std::size_t>(mesh_.n_cells))
+    fail(ErrCode::CountMismatch, "state count mismatch", "stable_dt");
+  double dt = std::numeric_limits<double>::infinity();
+  std::vector<double> speed_sum(static_cast<std::size_t>(mesh_.n_cells), 0.0);
+  std::vector<Prim> w(static_cast<std::size_t>(mesh_.n_cells));
+  for (long long c = 0; c < mesh_.n_cells; ++c) {
+    w[static_cast<std::size_t>(c)] =
+        detail::to_primitive(states[static_cast<std::size_t>(c)], gas_);
+  }
+  for (const s2::FaceGeometry& f : mesh_.faces) {
+    const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+    const Prim& a = w[static_cast<std::size_t>(f.owner)];
+    double wave = std::fabs(a.u * n[0] + a.v * n[1] + a.w * n[2]) + a.a;
+    if (f.neighbour >= 0) {
+      const Prim& b = w[static_cast<std::size_t>(f.neighbour)];
+      wave = std::fmax(wave, std::fabs(b.u * n[0] + b.v * n[1] + b.w * n[2]) +
+                                 b.a);
+    }
+    speed_sum[static_cast<std::size_t>(f.owner)] += wave * f.area;
+    if (f.neighbour >= 0)
+      speed_sum[static_cast<std::size_t>(f.neighbour)] += wave * f.area;
+  }
+  for (long long c = 0; c < mesh_.n_cells; ++c) {
+    const Prim& q = w[static_cast<std::size_t>(c)];
+    const double nu = gas_.mu / q.rho;
+    const double alpha = gas_.kappa / (q.rho * gas_.cp());
+    const double h = mesh_.h[static_cast<std::size_t>(c)];
+    const double dt_diff = cfl * h * h / (2.0 * (nu + alpha));
+    const double dt_ac = cfl * mesh_.volume[static_cast<std::size_t>(c)] /
+                         speed_sum[static_cast<std::size_t>(c)];
+    dt = std::fmin(dt, std::fmin(dt_ac, dt_diff));
+  }
+  if (!std::isfinite(dt) || !(dt > 0.0))
+    fail(ErrCode::InvalidParameter, "non-positive or non-finite dt", "stable_dt");
+  return dt;
+}
+
+}  // namespace s5

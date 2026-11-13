@@ -356,3 +356,65 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   層流参照は新たに NASA GRC ディレクトリのみを候補とし、datasets は read-only。
 - S4 は acceptance **BLOCKED** のまま close 済み。S4→S5 依存の扱いと S5 実装開始可否は
   人間判断待ち。GPPS/S10 は未参照・未着手。
+
+## S5 本番実装（2026-11-14）
+
+- 人間がチャットで **S5 criteria（Revision 2、SHA-256 `1301a63a…5402`、938 行）を承認**し、
+  **S5 本番実装の開始を許可**した。制限時間 8 時間、実行中は人間へ指示を聞かず、
+  サブエージェント 2 体まで（合計 3）並列可。criteria 本文バイトは変更していない。
+- 実装は additive。`programs/src/s5_navier/`（kernel/mesh/operator/time/verify/blasius/CLI）、
+  `programs/tests/s5/acceptance.py`、unit test 3 本、`programs/CMakeLists.txt` への S5 target 追加のみ。
+  S1–S4 の tracked source・公開 API・test は変更なし（`git diff --name-only HEAD` で確認）。
+- 主要決定（criteria に合わせ測定前に固定）:
+  - 界面 flux はケース別。MMS（A-01/A-02）は Rusanov、低 Mach 定常 C-01〜C-05/C-07 と
+    Blasius は Roe。recon は `Upwind4` 固定。`Operator` は Rusanov/Roe/Central を許可。
+  - 定常ケースは physical SSP-RK2（C-01/C-04 `T_final=1e-2 s`、C-02/C-03 `1e-3 s`）。
+    C-05 のみ local pseudo-time（record only、最大 20000 step）。
+  - 壁勾配は G3（セル平均整合 3 次、2 次場に厳密）。壁符号は `Q_w=q·n`、
+    `W_w=-(τ·u_w)·n`、壁 energy `Q_w+W_w`、壁 momentum `p n - τ·n`。
+  - Blasius JSON は `cases.S5-C-06` と `blasius.S5-R-07`。`p_obs` は実効格子比
+    `h_eff=sqrt(1/(nx*ny))`。非有限は sentinel `1e308`＋計数。
+- 独立レビュー 2 件（criteria/acceptance 対応、S5 コア）を実行し、次を修正:
+  1. 境界 Rusanov の散逸項に `face.area` 欠落（M1）。`0.5*wave*face.area` に修正し、
+     面積同次性の unit test（`test_rusanov_area_scaling`）を追加。
+  2. `s3::S3Error` が `advance` の catch をすり抜け、abort 後も状態が変わる問題（C2）。
+     S3Error 捕捉を追加し、後処理残差を state 確定前に評価して abort 時は状態非変更に。
+  3. `identity_05` の生値（`velocity_rel`/`mass_flux_max_abs`）、`conservation_05` の `D_m`、
+     MMS の `grids`、C-01 の `v/w` 配列、Blasius の step cap/`record_status` を追記。
+- 測定（`results/S5/`、現行 binary で再生成）:
+  - identity: I-01〜I-12 と R-01〜R-06、P-04/P-06 はすべて pass。I-05 は
+    `mass_flux_max_abs=0`、`velocity_rel=0`。R-05 は最終 step 調整ありで全保存 `<=1e-12`。
+  - MMS: A-01 `p_obs=3.517`、A-02 `p_obs=1.992`（必須 1.8、extra 1.9 達成）。
+    A-03 は比 `46.77/11.44` と `3.979/3.995` で単調。A-04a は Couette 2 次場の
+    exactness `e_Q_max=8.41e-11 <=1e-9`（丸め床のため次数は `order_meaningful=false` と明記）。
+    A-04b は `p_obs=3.997 >=1.5`（extra 1.8 達成）。
+  - cases: C-01/C-02/C-03/C-04 は pass（finest で C-01 `u=1.22e-9`, `T=8.0e-9`,
+    `tau=1.85e-8`, `Q=4.5e-5`、C-02 `T=3.78e-16`, `u_over_a0=0`, `D_heat=6.1e-18`、
+    C-03 全 0、C-04 `D_E/D_heat~5.3e-17`）。C-05 は record only、C-07 は abort・
+    state 非変更・clipping なしで pass。
+- **Blasius は未完了で fail（正直記録）**: `S5_BLAS_MAXSTEPS=5000` の有界実行で
+  residual 比が 64x48 で `3.33e6`、128x64 で `2.92e6`、256x96 で `1.68e6` へ増加し、
+  pseudo-time 反復が発散。`aborted=true`, `converged=false`,
+  `record_status=incomplete_step_cap`。C-06b/c/d/e と C-06 集約は fail、
+  R-07 は `d_mass=4.31`, `d_mom=56.63`, `d_energy=5.89`（閾値 `1e-10`）。
+  full gate は最大 400000 step、finest 約 0.15 s/step で約 16.7 h となり 8 時間内に
+  完走不能。単に遅いのではなく反復が発散しており、特性 BC/陰解法なしの完了は主張しない。
+- acceptance（`results/S5/acceptance.json`）: criteria SHA 一致、参照 SHA 7/7 OK、
+  S4 は **BLOCKED** のまま。
+  - P-01 **fail**: cases/Blasius の計測 test は label `measure5` のみで、
+    `ctest -L s5` は全 S5 test を実行しない（criteria の skip 0 全実行を満たさない）。
+  - P-02/P-03/P-04/P-05/P-06/P-07 は pass（S1–S4 diff なし、TOML 未編集、
+    regression 記録・参照完全性 OK）。
+  - data/identity/MMS/Couette/熱伝導の必須 ID は pass。C-06b/c/d/e・C-06・R-07 は fail。
+  - `all_required_pass=false`、`s5_pass_claimable=false`。S4 BLOCKED により criteria §10 が
+    S5 PASS を禁じる。閾値緩和・skip/pending の pass 読み替え・S1–S4 の改変はなし。
+- 参考資料（datasets、read-only）: NASA GRC laminar flat plate（`u/cf/fplam`、7/7 SHA）、
+  Poinsot–Lele 019（粘性境界）、Mavriplis 031（LS 勾配）、Diskin–Thomas 032（格子不規則性）、
+  Choudhary 033（BC の code verification）、Sejekan–Ollivier-Gooch 034（拡散 flux 再構成）、
+  Noriega 035（非直交 BC 検証）。GPPS/S10 は参照・着手していない。
+- 既知の限界: 流入/流出/遠方は非特性の Rusanov ghost（レビュー C3）で反射し得る。
+  G3 入力の点値/セル平均差の理論的注意（C1）はあるが、測定 A-04b は 4.0 次。
+  Blasius の local pseudo-time 発散は、特性 BC・陰解法・CFL 再検討を要する。
+- 検証コマンド: `uvx cmake --build build -j$(nproc) --target s5_navier_cli`（成功）、
+  `ctest -L s5` は 5/5 pass、`python3 programs/tests/s5/acceptance.py --root .` は
+  exit 1（not claimable）。ローカルコミットのみ、push しない。

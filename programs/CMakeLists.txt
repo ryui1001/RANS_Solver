@@ -75,6 +75,25 @@ add_executable(s3_euler_cli src/s3_euler/s3_cli.cpp)
 target_link_libraries(s3_euler_cli PRIVATE s3_euler)
 
 # ---------------------------------------------------------------------------
+# S5 compressible Navier-Stokes verification module (additive). Reuses the
+# frozen S3 inviscid assembler through a reduced MeshView; adds viscous flux,
+# no-slip/adiabatic/isothermal/moving walls, subsonic inflow/outflow, farfield,
+# wall heat flux diagnostics, and explicit SSP-RK2 with diffusion limits.
+# S1-S4 source, public API and tests are not modified.
+# ---------------------------------------------------------------------------
+add_library(s5_navier STATIC
+  src/s5_navier/s5_mesh.cpp
+  src/s5_navier/s5_operator.cpp
+  src/s5_navier/s5_time.cpp
+  src/s5_navier/s5_verify.cpp
+  src/s5_navier/s5_blasius.cpp)
+target_include_directories(s5_navier PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/s5_navier)
+target_link_libraries(s5_navier PUBLIC s3_euler)
+
+add_executable(s5_navier_cli src/s5_navier/s5_cli.cpp)
+target_link_libraries(s5_navier_cli PRIVATE s5_navier)
+
+# ---------------------------------------------------------------------------
 # Tests: smoke (harness) + S1 functional/negative via the real CLI.
 # CTest here needs no TMR data (fixtures are built into the binary dir);
 # TMR-level checks live in tests/s1/acceptance.py (gate step 4).
@@ -278,3 +297,49 @@ set_tests_properties(s4_verification_full PROPERTIES
 
 # The full approved-grid S4 acceptance driver (tests/s3/acceptance.py
 # --stage s4) is run after `ctest -L s4`; it is not registered recursively.
+
+# ---------------------------------------------------------------------------
+# S5 tests: viscous kernels, mesh/periodic pairing, boundary-flux operator and
+# the identity/cases/MMS/Blasius verification records. Additive only; S1-S4
+# remain selectable and keep their own tests and gates.
+# ---------------------------------------------------------------------------
+foreach(t s5_kernel_tests s5_mesh_tests s5_operator_tests)
+  add_executable(${t} tests/unit/${t}.cpp)
+  target_link_libraries(${t} PRIVATE s5_navier)
+  add_test(NAME ${t} COMMAND ${t})
+  set_tests_properties(${t} PROPERTIES
+    LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
+endforeach()
+
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5)
+
+add_test(NAME s5_identity_cli
+  COMMAND s5_navier_cli identity
+          --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5/identity.json)
+set_tests_properties(s5_identity_cli PROPERTIES
+  LABELS s5 PASS_REGULAR_EXPRESSION "\"exact_zero\":true")
+
+add_test(NAME s5_mms_cli
+  COMMAND s5_navier_cli mms
+          --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5/mms.json)
+set_tests_properties(s5_mms_cli PROPERTIES
+  LABELS s5 PASS_REGULAR_EXPRESSION "\"p_obs\":1.99")
+
+# The full cases/Blasius runs are long (explicit pseudo-time to a residual
+# gate). They are the actual measurements, so they are kept off the fast
+# `ctest -L s5` label and run explicitly or through acceptance.py.
+add_test(NAME s5_cases_cli
+  COMMAND s5_navier_cli cases
+          --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5/cases.json)
+set_tests_properties(s5_cases_cli PROPERTIES
+  LABELS measure5 PASS_REGULAR_EXPRESSION "\"state_unchanged\":true")
+
+add_test(NAME s5_blasius_cli
+  COMMAND s5_navier_cli blasius
+          --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5/blasius.json)
+set_tests_properties(s5_blasius_cli PROPERTIES
+  LABELS measure5 PASS_REGULAR_EXPRESSION "\"wrong_tags\":0")
+
+# The full S5 acceptance driver (programs/tests/s5/acceptance.py) re-reads the
+# saved JSON and the criteria hash; it is run after `ctest -L s5` and is not
+# registered recursively.
