@@ -318,15 +318,41 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
 ## S5 criteria proposal（2026-11-13）
 
 - 人間が S5 criteria の決定・作成のみを許可した。S5 実装の開始許可ではない。
-- `docs/s5_criteria_proposal.md` を draft として作成した。SHA-256 は
-  `5f6f56401d4876ca21e222902a3e8d77787f7db1341f6defe1fc0cced970c8a1`。
+- **Revision 1**（commit `74957cb`）: `docs/s5_criteria_proposal.md` を draft として作成。
+  SHA-256 は `5f6f56401d4876ca21e222902a3e8d77787f7db1341f6defe1fc0cced970c8a1`。
+  Couette・熱伝導・quiescent no-slip box・1D shear MMS・2D 熱伝導 MMS を gate 候補とし、
+  Poiseuille/Blasius/Sutherland/壁熱流束次数は record only とした。
+
+### S5 criteria proposal Revision 2（2026-11-13）
+
+- 人間方針を受けて草案を改訂した。SHA-256 は
+  `1301a63a430e1a3f9749d5a186c98c5bb9d515c50796c41f0fe77199f5295402`（938 行）。
   status は `draft / pending_human_approval`、`implementation_authorized=false`、
-  `production_default=pending_human_decision`。
-- 内容は粘性流束・熱伝導・no-slip/adiabatic/isothermal 壁・層流 verification。
-  Couette（下 adiabatic・上 isothermal、移動壁）、熱伝導、quiescent no-slip box、
-  1D shear MMS、2D 熱伝導 MMS を gate 候補とし、Poiseuille/Blasius/Sutherland/壁熱流束次数は
-  record only とした。外部データを gate の前提にしない。
-- 層流参照データはローカルに無く、TMR の flat plate は乱流のため S5 参照に使わない。
-  `numerical_verification.toml` は編集せず、S1–S4 の criteria・状態も変更していない。
-- S4 は acceptance BLOCKED のまま close 済み。S4→S5 依存の扱いと S5 実装開始可否は
+  `production_default=pending_human_decision` のまま。承認ではない。
+- 変更点:
+  1. `S5-A-01`（粘性 MMS）・`S5-A-02`（熱伝導 MMS）の観測次数 **1.8 以上を必須**、
+     **1.9 以上を extra**（記録、1.9 未達だけでは不合格にしない）に変更。格子細分化ごとの
+     誤差減少は必須のまま。次数を正しく測る条件（源項の独立解析生成・residual-based・
+     `Upwind4`・初期セル平均投影・3 格子・単調性）を §6.1 に明記。
+  2. Blasius 平板流れを **record only から必須 gate へ変更**。参照は
+     `datasets/benchmarks/nasa_grc_laminar_flat_plate/`（NASA GRC、7/7 SHA OK、
+     温度・熱流束なし、TMR 乱流は不使用）。速度分布と壁面摩擦 `cf` を比較。
+     非圧縮 Blasius と圧縮性 NS の差を `D_ref_model/D_data/D_interp/D_domain_bc/
+     D_discretization/D_iter` に分解し、参照差を数値誤差と混同しない判定を §1.6/§5.7 に定義。
+     η 換算・`v/U` 換算・`cf` 定義をデータで数値検証済み（`f'''+ff''=0`, `f''(0)=0.4696`）。
+  3. 壁面熱流束の **格子細分化精度検証を必須 gate**（`S5-A-04`）に追加。直交平板候補手法
+     G1（2 次片側差分）/G2（セル平均再構成）/G3（LS+Dirichlet 制約）、G4 を cross-check とし、
+     主手法は未決定。A-04a（Couette 厳密 `Q_w`）と A-04b（1D 非線形熱伝導 MMS、解析 `Q_w`）で
+     `N=32/64/128/256`。必須次数は提案 `1.5`、extra `1.8`、**1.8/1.9 は自動適用しない**（人間判断）。
+     非直交補正は S5 では future/record とし、検証なしに 2 次精度を主張しない。
+  4. Poiseuille は **record only を維持**し、圧縮性ソルバーと非圧縮参照の条件差
+     （`Ma`, `Br`, 密度変化, body force, 周期圧力勾配）を記録する。
+- 必須 gate 一覧は proposal §9.1、extra は §9.2、record only は §9.3。Blasius の新機能
+  （亜音速流入/流出/遠方 BC・壁区分け・境界層格子・定常収束・比較出力）とコスト/リスクは §15.2。
+- Blasius の比較位置・許容（速度 2%/1%、cf 3%/2% 提案）、格子系列、収束条件、
+  壁熱流束次数閾値、壁勾配法、流入/流出 BC 式は **未確定**であり、§12 の人間承認前は
+  確定として扱わない。測定値に合わせて閾値を緩めない。
+- `numerical_verification.toml` は編集せず、S1–S4 の criteria・結果・状態も変更していない。
+  層流参照は新たに NASA GRC ディレクトリのみを候補とし、datasets は read-only。
+- S4 は acceptance **BLOCKED** のまま close 済み。S4→S5 依存の扱いと S5 実装開始可否は
   人間判断待ち。GPPS/S10 は未参照・未着手。
