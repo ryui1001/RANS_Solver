@@ -947,6 +947,18 @@ def evaluate_c06(entry, sid, failures, evidence):
         sub_evidence["S5-C-06f_record_status"] = status
         if not as_nonempty_str(status):
             f.append(f"{sid}: S5-C-06f record_status missing")
+        mach = as_numeric_list(lookup_ci(e, ("mach_values",)))
+        sub_evidence["S5-C-06f_mach_values"] = mach
+        if mach is None:
+            f.append(f"{sid}: S5-C-06f mach_values missing")
+        components = lookup_ci(e, ("components",))
+        sub_evidence["S5-C-06f_components"] = components
+        if not (isinstance(components, list) and len(components) > 0):
+            f.append(f"{sid}: S5-C-06f decomposition components missing")
+        interp = lookup_ci(e, ("interpolation",))
+        sub_evidence["S5-C-06f_interpolation"] = interp
+        if not as_nonempty_str(interp):
+            f.append(f"{sid}: S5-C-06f interpolation missing")
     sub_failures["S5-C-06f"] = f
 
     evidence["sub_verdicts"] = sub_verdicts
@@ -1014,10 +1026,10 @@ def evaluate_mms(entry, sid, failures, evidence):
                         f"{REFINE_RATIO_REQUIRED}")
         check_true(sid, entry, evidence, failures, "monotone", ("monotone",))
     elif sid == "S5-A-04":
-        check_true(sid, entry, evidence, failures, "A-04a_pass",
-                   ("A-04a_pass",))
-        check_true(sid, entry, evidence, failures, "A-04b_pass",
-                   ("A-04b_pass",))
+        # The stored aggregate pass flags are recorded, never trusted; the
+        # decision is recomputed below from the raw exactness and order values.
+        evidence["A-04a_pass_stored"] = lookup_ci(entry, ("A-04a_pass",))
+        evidence["A-04b_pass_stored"] = lookup_ci(entry, ("A-04b_pass",))
         check_true(sid, entry, evidence, failures, "one_nine_not_applied",
                    ("one_nine_not_applied",))
         # A-04a: Couette quadratic exactness.  Roundoff makes the measured

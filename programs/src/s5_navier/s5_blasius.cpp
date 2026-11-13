@@ -369,7 +369,8 @@ const double kEta[7] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0};
 // Run one grid: mesh, uniform freestream initial state, local pseudo-time
 // steady solve, final-state diagnostics and sampling.
 // ---------------------------------------------------------------------------
-GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps) {
+GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
+                    double cfl) {
   GridResult r;
   r.nx = nx;
   r.ny = ny;
@@ -439,7 +440,7 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps) {
   Operator op(mesh, c.gas, opts);
 
   StepControl ctl;
-  ctl.cfl = 0.6;
+  ctl.cfl = cfl;
   ctl.local_time = true;  // steady pseudo-time relaxation, not physical time
   ctl.residual_tol = 1e-8;
   ctl.max_steps = max_steps;
@@ -802,10 +803,19 @@ std::string run_blasius_json(const VerifyOptions& opt) {
       max_steps = std::min<long long>(max_steps, v);
     }
   }
+  // Solver-internal pseudo-time CFL.  The criteria do not fix the CFL; the
+  // value actually used is recorded in JSON.  A lower value may be needed for
+  // the unlimited Upwind4 reconstruction near the leading edge.
+  double cfl = 0.6;
+  if (const char* s = std::getenv("S5_BLAS_CFL")) {
+    const double v = std::atof(s);
+    if (v > 0.0 && v <= 0.6) cfl = v;
+  }
   std::vector<GridResult> grids;
   grids.reserve(3);
   for (int gi = 0; gi < 3; ++gi)
-    grids.push_back(run_grid(grid_n[gi][0], grid_n[gi][1], c, max_steps));
+    grids.push_back(run_grid(grid_n[gi][0], grid_n[gi][1], c, max_steps,
+                             cfl));
 
   double cf_table_formula_max_rel = 0.0;
   for (GridResult& r : grids) {
@@ -999,7 +1009,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"scheme\":\"Rusanov\",\"reconstruction\":\"Upwind4\",";
   s << "\"wall_gradient\":\"G3\",\"wall_temperature\":\"adiabatic\",";
   s << "\"local_time\":true,\"fixed_dt\":" << o.num(0.0) << ",";
-  s << "\"cfl\":" << o.num(0.6) << ",";
+  s << "\"cfl\":" << o.num(cfl) << ",";
   s << "\"residual_tol\":" << o.num(1e-8) << ",";
   s << "\"max_steps\":" << max_steps << ",";
   s << "\"pseudo_time\":\"steady_local_time\",";

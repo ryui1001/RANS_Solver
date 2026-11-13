@@ -409,7 +409,8 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   - `all_required_pass=false`、`s5_pass_claimable=false`。S4 BLOCKED により criteria §10 が
     S5 PASS を禁じる。閾値緩和・skip/pending の pass 読み替え・S1–S4 の改変はなし。
 - 参考資料（datasets、read-only）: NASA GRC laminar flat plate（`u/cf/fplam`、7/7 SHA）、
-  Poinsot–Lele 019（粘性境界）、Mavriplis 031（LS 勾配）、Diskin–Thomas 032（格子不規則性）、
+  Chima 012（定常特性 BC）、Poinsot–Lele 019（NSCBC/LODI 粘性境界）、Blazek 026（セル中心 FVM・
+  勾配・時間積分）、Mavriplis 031（LS 勾配）、Diskin–Thomas 032（格子不規則性）、
   Choudhary 033（BC の code verification）、Sejekan–Ollivier-Gooch 034（拡散 flux 再構成）、
   Noriega 035（非直交 BC 検証）。GPPS/S10 は参照・着手していない。
 - 既知の限界: 流入/流出/遠方は非特性の Rusanov ghost（レビュー C3）で反射し得る。
