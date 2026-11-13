@@ -508,7 +508,9 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
     xc[static_cast<std::size_t>(i)] = mesh.centroid[3 * static_cast<std::size_t>(i)];
   for (int j = 0; j < ny; ++j)
     yc[static_cast<std::size_t>(j)] =
-        mesh.centroid[3 * static_cast<std::size_t>(nx) * static_cast<std::size_t>(j)];
+        mesh.centroid[3 * static_cast<std::size_t>(nx) *
+                          static_cast<std::size_t>(j) +
+                      1];  // y coordinate (offset 0 was x; harness defect)
 
   auto locate = [](const std::vector<double>& nodes, double v, int& idx,
                    double& frac) {
@@ -804,18 +806,33 @@ std::string run_blasius_json(const VerifyOptions& opt) {
     }
   }
   // Solver-internal pseudo-time CFL.  The criteria do not fix the CFL; the
-  // value actually used is recorded in JSON.  A lower value may be needed for
-  // the unlimited Upwind4 reconstruction near the leading edge.
-  double cfl = 0.6;
+  // value actually used is recorded in JSON.  Diagnostics (2026-11-14):
+  // 0.4 and 0.5 go unstable on the 64x48 grid, 0.3 is stable and converges
+  // faster per step than 0.2, so 0.3 is the default.
+  double cfl = 0.3;
   if (const char* s = std::getenv("S5_BLAS_CFL")) {
     const double v = std::atof(s);
     if (v > 0.0 && v <= 0.6) cfl = v;
   }
+  // Diagnostic-only grid selector (0=64x48, 1=128x64, 2=256x96).  A single
+  // grid cannot satisfy the C-06 series; runs using it are diagnostics and are
+  // never promoted to measured evidence.
+  int grid_only = -1;
+  if (const char* s = std::getenv("S5_BLAS_GRID")) {
+    const int v = std::atoi(s);
+    if (v >= 0 && v <= 2) grid_only = v;
+  }
   std::vector<GridResult> grids;
   grids.reserve(3);
-  for (int gi = 0; gi < 3; ++gi)
+  for (int gi = 0; gi < 3; ++gi) {
+    if (grid_only >= 0 && gi != grid_only) continue;
     grids.push_back(run_grid(grid_n[gi][0], grid_n[gi][1], c, max_steps,
                              cfl));
+  }
+  if (grids.empty()) {
+    throw S5Error(ErrCode::InvalidParameter,
+                  "no grid selected for Blasius run");
+  }
 
   double cf_table_formula_max_rel = 0.0;
   for (GridResult& r : grids) {
@@ -864,18 +881,24 @@ std::string run_blasius_json(const VerifyOptions& opt) {
     r.e_l2_cf = ncf > 0 ? std::sqrt(sumc2 / static_cast<double>(ncf)) : 0.0;
   }
 
-  const double d1_u = max_difference(grids[1].u_over_U, grids[0].u_over_U);
-  const double d2_u = max_difference(grids[2].u_over_U, grids[1].u_over_U);
-  const double d1_cf = max_difference(grids[1].cf, grids[0].cf);
-  const double d2_cf = max_difference(grids[2].cf, grids[1].cf);
-  const double p_obs_u =
-      observed_order(d1_u, d2_u, grids[0].h_eff, grids[1].h_eff);
-  const double p_obs_cf =
-      observed_order(d1_cf, d2_cf, grids[0].h_eff, grids[1].h_eff);
-  const bool decrease_u = d2_u < d1_u;
-  const bool decrease_cf = d2_cf < d1_cf;
+  // Self-difference series needs all three grids.  Diagnostic runs may use a
+  // subset (S5_BLAS_GRID), so the series is left at zero rather than indexing
+  // past the end.
+  double d1_u = 0.0, d2_u = 0.0, d1_cf = 0.0, d2_cf = 0.0;
+  double p_obs_u = 0.0, p_obs_cf = 0.0;
+  bool decrease_u = false, decrease_cf = false;
+  if (grids.size() == 3) {
+    d1_u = max_difference(grids[1].u_over_U, grids[0].u_over_U);
+    d2_u = max_difference(grids[2].u_over_U, grids[1].u_over_U);
+    d1_cf = max_difference(grids[1].cf, grids[0].cf);
+    d2_cf = max_difference(grids[2].cf, grids[1].cf);
+    p_obs_u = observed_order(d1_u, d2_u, grids[0].h_eff, grids[1].h_eff);
+    p_obs_cf = observed_order(d1_cf, d2_cf, grids[0].h_eff, grids[1].h_eff);
+    decrease_u = d2_u < d1_u;
+    decrease_cf = d2_cf < d1_cf;
+  }
 
-  const GridResult& finest = grids[2];
+  const GridResult& finest = grids.back();
 
   // Decomposition (proposal §1.6). All are record fields; the gate does not
   // consume them. Estimates are labelled in the JSON keys.

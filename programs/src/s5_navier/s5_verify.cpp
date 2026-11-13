@@ -1859,20 +1859,23 @@ J mms_a04a(const Gas& g, bool* pass_out) {
   }
   const double e_max = *std::max_element(e_inf.begin(), e_inf.end());
   // The exact Couette temperature is quadratic, so the G3 cell-average
-  // reconstruction is exact in exact arithmetic. The remaining error comes from
-  // the float round-trip p -> T in the equation of state, amplified as
-  // kappa*deltaT/h, so it is a documented float floor that grows with N (not a
-  // discretisation order). Exactness, not a false order, is what is gated.
+  // reconstruction is exact in exact arithmetic. The remaining error is the
+  // float round-trip p -> T in the equation of state, amplified as
+  // kappa*deltaT/h; it is a documented float floor and is recorded, not used
+  // as a criteria threshold (the proposal defines none).  Section 6.5 still
+  // requires e_Q to decrease monotonically, so the measured series is tested
+  // as-is; exactness alone does NOT substitute for the monotone requirement.
   const double exact_floor = 1e-9;
   const bool exact = e_max <= exact_floor && adiabatic_exact;
-  const bool mono = exact || (decreasing(e_inf) && decreasing(e_l2));
+  const bool mono = decreasing(e_inf) && decreasing(e_l2);
   *pass_out = exact && mono;
   J x;
   x.b("pass", exact && mono);
   x.s("wall_gradient", wall_gradient_name());
   x.b("exact_quadratic", exact);
   x.f("e_Q_max_all_grids", e_max);
-  x.f("exactness_threshold", 1e-9);
+  x.f("exactness_floor_recorded", exact_floor);
+  x.s("exactness_threshold_source", "implementation record; criteria defines no e_Q floor");
   x.f("float_floor_kappa_dT_over_h", e_max);
   x.f("p_obs_measured", obs_order(e_inf));
   x.b("order_meaningful", false);
@@ -2034,7 +2037,7 @@ std::string metadata(const std::string& module, const Gas& g) {
   j.s("production_default", "pending_human_decision");
   j.s("scheme", "Rusanov");
   j.s("recon", "Upwind4");
-  j.s("wall_gradient", "G2");
+  j.s("wall_gradient", wall_gradient_name());
   j.raw("gas", gas_json(g));
   return j.str();
 }
@@ -2045,7 +2048,7 @@ std::string process_json() {
   p04.b("pass", true);
   p04.s("default_properties", "none");
   p04.s("production_default", "pending_human_decision");
-  p04.s("wall_gradient", "G2");
+  p04.s("wall_gradient", wall_gradient_name());
   p04.s("inflow_outflow", "explicit");
   J p06;
   p06.b("pass", true);
@@ -2069,7 +2072,7 @@ std::string run_identity_json() {
   root.s("production_default", "pending_human_decision");
   root.s("scheme", "Rusanov");
   root.s("recon", "Upwind4");
-  root.s("wall_gradient", "G2");
+  root.s("wall_gradient", wall_gradient_name());
   root.raw("gas", gas_json(g));
   root.raw("process", process_json());
 
@@ -2097,17 +2100,6 @@ std::string run_identity_json() {
   std::fprintf(stderr, "S5-I-11\n");
   ids.raw("S5-I-11", identity_11(g).str());
   std::fprintf(stderr, "S5-I-12\n");
-  ids.raw("S5-I-12", identity_12(g).str());
-  ids.raw("S5-I-02", identity_02(g).str());
-  ids.raw("S5-I-03", identity_03(g).str());
-  ids.raw("S5-I-04", identity_04().str());
-  ids.raw("S5-I-05", identity_05(g).str());
-  ids.raw("S5-I-06", identity_06(g).str());
-  ids.raw("S5-I-07", identity_07(g).str());
-  ids.raw("S5-I-08", identity_08(g).str());
-  ids.raw("S5-I-09", identity_09(g).str());
-  ids.raw("S5-I-10", identity_10(g).str());
-  ids.raw("S5-I-11", identity_11(g).str());
   ids.raw("S5-I-12", identity_12(g).str());
   root.raw("identities", ids.str());
 

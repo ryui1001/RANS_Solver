@@ -730,12 +730,34 @@ def evaluate_case(entry, sid, failures, evidence):
         elif any(step <= 0.0 for step in steps):
             failures.append(
                 f"{sid}: steps must be positive (advanced to T_final)")
+        # C-01a..d are recomputed from the finest-grid arrays and the stored
+        # boundary flags; the entry's own gate booleans are not trusted.
+        def leq(key, limit):
+            value = finest.get(key)
+            return value is not None and value <= limit
+        derived = {
+            "C_01a": all(leq(k, TOL_COUETTE_VEL) for k in
+                         ("u_max_rel", "v_max_rel", "w_max_rel")),
+            "C_01b": all(leq(k, TOL_COUETTE_SCALAR) for k in
+                         ("T_max_rel", "rho_max_rel")),
+            "C_01c": leq("tau_rel", TOL_COUETTE_VEL)
+                      and leq("Q_iso_rel", TOL_COUETTE_SCALAR),
+        }
+        evidence["C_01a_derived"] = derived["C_01a"]
+        evidence["C_01b_derived"] = derived["C_01b"]
+        evidence["C_01c_derived"] = derived["C_01c"]
+        for gate, ok in derived.items():
+            if not ok:
+                failures.append(f"{sid}: {gate} not achieved on the finest grid")
         check_true(sid, entry, evidence, failures, "adiabatic_exact_zero",
                    ("adiabatic_exact_zero",))
         check_true(sid, entry, evidence, failures,
                    "isothermal_T_face_exact", ("isothermal_T_face_exact",))
-        for gate in ("C_01a", "C_01b", "C_01c", "C_01d"):
-            check_true(sid, entry, evidence, failures, gate, (gate,))
+        evidence["C_01d_derived"] = bool(
+            as_true(lookup_ci(entry, ("adiabatic_exact_zero",)))
+            and as_true(lookup_ci(entry, ("isothermal_T_face_exact",))))
+        evidence["C_01d_note"] = (
+            "boundary-exactness flags are solver-reported behavioural outcomes")
         evidence["finest"] = finest
     elif sid == "S5-C-02":
         check_grid_series(sid, entry, evidence, failures, GRIDS_C02,
@@ -858,8 +880,23 @@ def evaluate_c06(entry, sid, failures, evidence):
         check_number(sid, e, sub_evidence, f, "freestream_rel",
                      ("freestream_rel",), limit=TOL_BOUNDARY,
                      nonnegative=True)
-        check_true(sid, e, sub_evidence, f, "wall_topology_ok",
-                   ("wall_topology_ok",))
+        # wall_topology_ok is recomputed from the per-grid topology census
+        # (each grid tagged, no wrong BC, no non-adiabatic plate face).
+        topo = lookup_ci(e, ("grid_topo",))
+        topo_ok = isinstance(topo, list) and len(topo) == 3
+        if topo_ok:
+            for g in topo:
+                if not isinstance(g, dict):
+                    topo_ok = False
+                    break
+                if (g.get("ok") is not True or as_num(g.get("wrong_bc")) != 0.0
+                        or as_num(g.get("nonadiabatic")) != 0.0
+                        or (as_num(g.get("plate_faces")) or 0.0) <= 0.0):
+                    topo_ok = False
+                    break
+        sub_evidence["wall_topology_ok_derived"] = topo_ok
+        if not topo_ok:
+            f.append(f"{sid}: wall topology census is not clean on all grids")
     sub_failures["S5-C-06a"] = f
     sub_verdicts["S5-C-06a"] = verdict_status(f, required=True)
 
@@ -1024,7 +1061,9 @@ def evaluate_mms(entry, sid, failures, evidence):
                     failures.append(
                         f"{sid}: ratio_{series} {ratio:.6g} < "
                         f"{REFINE_RATIO_REQUIRED}")
-        check_true(sid, entry, evidence, failures, "monotone", ("monotone",))
+        # Monotonicity is recomputed from the ratio series (each >= 1.05);
+        # the stored flag is recorded but never trusted.
+        evidence["monotone_stored"] = lookup_ci(entry, ("monotone",))
     elif sid == "S5-A-04":
         # The stored aggregate pass flags are recorded, never trusted; the
         # decision is recomputed below from the raw exactness and order values.
@@ -1032,29 +1071,50 @@ def evaluate_mms(entry, sid, failures, evidence):
         evidence["A-04b_pass_stored"] = lookup_ci(entry, ("A-04b_pass",))
         check_true(sid, entry, evidence, failures, "one_nine_not_applied",
                    ("one_nine_not_applied",))
-        # A-04a: Couette quadratic exactness.  Roundoff makes the measured
-        # order meaningless, so exactness is the gate and the order is only
-        # recorded (order_meaningful=false is the honest state).
+        # A-04a: criteria section 6.5 requires e_Q to decrease monotonically as
+        # the grid is refined, for both walls.  The stored `monotone` flag is
+        # not consulted: it is recomputed from the raw series.  The exactness
+        # floor is recorded but is NOT a criteria threshold (the proposal has
+        # none), so it is not gated here.
         a = find_sub_entry(entry, "A-04a")
         if not isinstance(a, dict):
             failures.append(f"{sid}: A-04a block missing")
         else:
-            exact = as_num(get_field(a, ("e_Q_max_all_grids",)))
-            evidence["A-04a_e_Q_max"] = exact
-            check_true(sid, a, evidence, failures, "exact_quadratic",
-                       ("exact_quadratic",))
-            threshold = as_num(get_field(a, ("exactness_threshold",)))
-            evidence["A-04a_threshold"] = threshold
-            if exact is None or threshold is None:
-                failures.append(f"{sid}: A-04a exactness values missing")
-            elif exact > threshold:
-                failures.append(
-                    f"{sid}: A-04a e_Q_max={exact!r} > {threshold!r}")
-            meaningful = lookup_ci(a, ("order_meaningful",))
-            evidence["A-04a_order_meaningful"] = meaningful
-            if meaningful is None:
-                failures.append(
-                    f"{sid}: A-04a order_meaningful is not recorded")
+            grids = normalise_grid(lookup_ci(a, ("grid_N",)))
+            evidence["A-04a_grid_N"] = (
+                [list(g) for g in grids] if grids else None)
+            for label in ("e_Q_inf", "e_Q_l2"):
+                errors = as_numeric_list(get_field(a, (label,)))
+                evidence[f"A-04a_{label}"] = errors
+                if grids is None or errors is None \
+                        or len(grids) != len(errors):
+                    failures.append(f"{sid}: A-04a {label} series malformed")
+                    continue
+                if any(err < 0.0 for err in errors):
+                    failures.append(f"{sid}: A-04a {label} is negative")
+                    continue
+                strict_decreasing(errors, f"A-04a {label}", sid, failures)
+                if len(errors) < 2:
+                    failures.append(f"{sid}: A-04a {label} too short")
+                    continue
+                orders = observed_orders(grids, errors)
+                evidence[f"A-04a_p_obs_{label}"] = orders
+                if orders is None or not orders:
+                    failures.append(
+                        f"{sid}: A-04a {label} p_obs cannot be recomputed")
+                    continue
+                p_min = min(orders)
+                evidence[f"A-04a_p_obs_min_{label}"] = p_min
+                if p_min < WALL_ORDER_REQUIRED:
+                    failures.append(
+                        f"{sid}: A-04a {label} p_obs_min={p_min:.6g} < "
+                        f"{WALL_ORDER_REQUIRED}")
+            evidence["A-04a_order_meaningful_recorded"] = lookup_ci(
+                a, ("order_meaningful",))
+            evidence["A-04a_exact_recorded"] = lookup_ci(
+                a, ("exact_quadratic",))
+            evidence["A-04a_e_Q_max_recorded"] = as_num(
+                get_field(a, ("e_Q_max_all_grids",)))
         # A-04b: quadratic wall-flux order; required p_obs >= 1.5.
         b = find_sub_entry(entry, "A-04b")
         if not isinstance(b, dict):

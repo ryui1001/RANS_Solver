@@ -385,29 +385,53 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   - identity: I-01〜I-12 と R-01〜R-06、P-04/P-06 はすべて pass。I-05 は
     `mass_flux_max_abs=0`、`velocity_rel=0`。R-05 は最終 step 調整ありで全保存 `<=1e-12`。
   - MMS: A-01 `p_obs=3.517`、A-02 `p_obs=1.992`（必須 1.8、extra 1.9 達成）。
-    A-03 は比 `46.77/11.44` と `3.979/3.995` で単調。A-04a は Couette 2 次場の
-    exactness `e_Q_max=8.41e-11 <=1e-9`（丸め床のため次数は `order_meaningful=false` と明記）。
-    A-04b は `p_obs=3.997 >=1.5`（extra 1.8 達成）。
+    A-03 は比 `46.77/11.44` と `3.979/3.995` で単調（受理側で比から再計算）。
+    **A-04a は fail（正直記録）**: Couette 2 次場の `e_Q` は
+    `[1.68e-11, 2.06e-11, 8.41e-11, 3.13e-11]` で丸め床にあり、§6.5 が必須とする
+    単調減少を満たさない（`monotone=false`）。実装は以前 `exact || decreasing` で
+    単調性を免除していたが、criteria にない免除のため削除し、生値からの再計算に変更した。
+    正確性（`e_Q_max=8.4e-11`）は記録するが criteria に exactness 閾値はない。
+    次数 `p_obs` も丸め床で負となり 1.5 未満。A-04b は単調減少・`p_obs=3.997 >=1.5`
+    （extra 1.8 達成）で pass。したがって **S5-A-04 は fail**（A-04a のため）。
   - cases: C-01/C-02/C-03/C-04 は pass（finest で C-01 `u=1.22e-9`, `T=8.0e-9`,
     `tau=1.85e-8`, `Q=4.5e-5`、C-02 `T=3.78e-16`, `u_over_a0=0`, `D_heat=6.1e-18`、
     C-03 全 0、C-04 `D_E/D_heat~5.3e-17`）。C-05 は record only、C-07 は abort・
     state 非変更・clipping なしで pass。
-- **Blasius は未完了で fail（正直記録）**: `S5_BLAS_MAXSTEPS=5000` の有界実行で
-  residual 比が 64x48 で `3.33e6`、128x64 で `2.92e6`、256x96 で `1.68e6` へ増加し、
-  pseudo-time 反復が発散。`aborted=true`, `converged=false`,
-  `record_status=incomplete_step_cap`。C-06b/c/d/e と C-06 集約は fail、
-  R-07 は `d_mass=4.31`, `d_mom=56.63`, `d_energy=5.89`（閾値 `1e-10`）。
-  full gate は最大 400000 step、finest 約 0.15 s/step で約 16.7 h となり 8 時間内に
-  完走不能。単に遅いのではなく反復が発散しており、特性 BC/陰解法なしの完了は主張しない。
+- **Blasius は未完了で fail（正直記録、再測定）**: `S5_BLAS_MAXSTEPS=6000`、
+  `S5_BLAS_CFL=0.2`（solver 内部、JSON に実測値 `cfl=0.2`）で 3 格子を実行。
+  `aborted=false`, `converged=false`, `record_status=incomplete_step_cap`。
+  residual 比は 64x48 で `7.09`（residual `9590`）、128x64 `17.28`、256x96（finest）は
+  `final_residual=66071`。境界会計は `0.206`（閾値 `1e-10`）。C-06b/c/d/e と C-06 集約は fail。
+  `yc` の x/y 取り違え修正後の C-06d/e は `u_e_max=0.754`、`u_e_L2=0.317`、
+  `cf_e_max=41.6`、`cf_e_L2=30.8`（閾値 2%/1%、3%/2%）。R-07 は
+  `d_mass=1.37e-4`, `d_mom=0.206`, `d_energy=1.75e-4`（閾値 `1e-10`）。
+  full gate は最大 400000 step、finest 約 0.15 s/step。CFL 0.2 の 12000 step 診断は
+  residual `4916`（初期の `3.64` 倍）で、減衰は指数（1000 step あたり比 `~0.886`）。
+  `1e-8` 到達には約 `1.6e5` step を要し、3 格子で 8 時間を超える。CFL 0.3 は 0.2 より
+  速いが 0.4/0.5 は不安定化するため、発散を抑えるだけでも完了は主張できない。
+  特性 BC・陰解法・multigrid なしの完了は主張しない。
 - acceptance（`results/S5/acceptance.json`）: criteria SHA 一致、参照 SHA 7/7 OK、
   S4 は **BLOCKED** のまま。
   - P-01 **fail**: cases/Blasius の計測 test は label `measure5` のみで、
     `ctest -L s5` は全 S5 test を実行しない（criteria の skip 0 全実行を満たさない）。
   - P-02/P-03/P-04/P-05/P-06/P-07 は pass（S1–S4 diff なし、TOML 未編集、
     regression 記録・参照完全性 OK）。
-  - data/identity/MMS/Couette/熱伝導の必須 ID は pass。C-06b/c/d/e・C-06・R-07 は fail。
+  - data/identity/Couette/熱伝導の必須 ID（A-01/A-02/A-03、I/R、C-01〜C-04/C-07）は pass。
+    追加で A-04a（MMS 壁熱流束の単調性）が fail。C-06b/c/d/e・C-06・R-07 も fail。
   - `all_required_pass=false`、`s5_pass_claimable=false`。S4 BLOCKED により criteria §10 が
     S5 PASS を禁じる。閾値緩和・skip/pending の pass 読み替え・S1–S4 の改変はなし。
+- 追加の独立監査（acceptance の pass 透過・閾値・S1–S4 差分・コア代数）と Blasius 発散の原因解析を
+  サブエージェントで実施した。判明した実装/記録の欠陥をすべて修正した:
+  1. Blasius の `yc[j]` がセル (0,j) の **x** 重心（offset 0）を読んでいた（y は offset 1）。
+     全 η で同じセルを補間し、C-06d/e の比較が無意味だった。offset 1 に修正。
+  2. `identity.json` が S5-I-02..I-12 を二重に書き、重複キーを作っていた。重複を削除。
+  3. metadata/P-04 の壁勾配表示が `G2`、実装・MMS/Blasius は G3 だった。全記録を G3 に統一。
+  4. acceptance の A-04a が JSON 内の自己申告 `exactness_threshold` を閾値に使い、さらに
+     `monotone` フラグを信頼していた。criteria §6.5 に従い e_Q の単調減少を生値から再計算し、
+     JSON 内閾値は使わない。A-03 単調性と C-01a..c、C-06a wall topology も生値から再計算。
+  5. aggregate `pass` フィールドは一切判定に使わない（記録のみ）。振る舞い系フラグ
+     （拒否テスト・abort/state 非変更・収束）は、そのテストを実行した結果として記録し、
+     aggregate からは独立に要求する。
 - 参考資料（datasets、read-only）: NASA GRC laminar flat plate（`u/cf/fplam`、7/7 SHA）、
   Chima 012（定常特性 BC）、Poinsot–Lele 019（NSCBC/LODI 粘性境界）、Blazek 026（セル中心 FVM・
   勾配・時間積分）、Mavriplis 031（LS 勾配）、Diskin–Thomas 032（格子不規則性）、
@@ -415,7 +439,14 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   Noriega 035（非直交 BC 検証）。GPPS/S10 は参照・着手していない。
 - 既知の限界: 流入/流出/遠方は非特性の Rusanov ghost（レビュー C3）で反射し得る。
   G3 入力の点値/セル平均差の理論的注意（C1）はあるが、測定 A-04b は 4.0 次。
-  Blasius の local pseudo-time 発散は、特性 BC・陰解法・CFL 再検討を要する。
+  Blasius の local pseudo-time は前進 Euler で、CFL 診断は次の通り:
+  0.6 は 5000 step で residual 比 `3.3e6`（発散）、0.2 は 3000 step で `11.2`（有界）、
+  12000 step で `3.64`（residual 4916、減衰比 1000 step あたり約 0.886、
+  指数減衰率 `~1.2e-4/step`）、0.3 は 3000 step で `9.1`（0.2 より速い）、
+  0.4/0.5 は 1500–2500 step で不安定化。`1e-8` 到達には約 `1.6e5` step を要し、
+  finest 約 0.15 s/step で 6.8 h（3 格子合計 >9 h）となり 8 時間で完走不能。
+  特性 BC・陰解法・multigrid を要する。CFL は criteria 非固定の solver 内部値であり、
+  実測値を JSON に記録する（既定 0.3）。
 - 検証コマンド: `uvx cmake --build build -j$(nproc) --target s5_navier_cli`（成功）、
   `ctest -L s5` は 5/5 pass、`python3 programs/tests/s5/acceptance.py --root .` は
   exit 1（not claimable）。ローカルコミットのみ、push しない。
