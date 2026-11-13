@@ -314,3 +314,19 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   **S5 以降の作業開始は許可されていない**（close は S5 着手の許可ではない）。
 - 段階完了時の push 方針に従い、close 記録のコミット後に push する
   （results/datasets は Git 登録せず、force push もしない）。
+
+## S5 criteria proposal（2026-11-13）
+
+- 人間が S5 criteria の決定・作成のみを許可した。S5 実装の開始許可ではない。
+- `docs/s5_criteria_proposal.md` を draft として作成した。SHA-256 は
+  `5f6f56401d4876ca21e222902a3e8d77787f7db1341f6defe1fc0cced970c8a1`。
+  status は `draft / pending_human_approval`、`implementation_authorized=false`、
+  `production_default=pending_human_decision`。
+- 内容は粘性流束・熱伝導・no-slip/adiabatic/isothermal 壁・層流 verification。
+  Couette（下 adiabatic・上 isothermal、移動壁）、熱伝導、quiescent no-slip box、
+  1D shear MMS、2D 熱伝導 MMS を gate 候補とし、Poiseuille/Blasius/Sutherland/壁熱流束次数は
+  record only とした。外部データを gate の前提にしない。
+- 層流参照データはローカルに無く、TMR の flat plate は乱流のため S5 参照に使わない。
+  `numerical_verification.toml` は編集せず、S1–S4 の criteria・状態も変更していない。
+- S4 は acceptance BLOCKED のまま close 済み。S4→S5 依存の扱いと S5 実装開始可否は
+  人間判断待ち。GPPS/S10 は未参照・未着手。
