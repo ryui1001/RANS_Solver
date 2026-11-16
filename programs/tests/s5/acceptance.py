@@ -142,6 +142,10 @@ S5_REGRESSION = Path("results/S5/regression.json")
 TOML_PATH = Path("programs/tests/criteria/numerical_verification.toml")
 OUTPUT_PATH = Path("results/S5/acceptance.json")
 PROCESS_IDS = ["S5-P-01", "S5-P-02", "S5-P-03", "S5-P-05", "S5-P-07"]
+S5_REQUIRED_CTEST_TESTS = frozenset({
+    "s5_kernel_tests", "s5_mesh_tests", "s5_operator_tests",
+    "s5_identity_cli", "s5_mms_cli", "s5_cases_cli", "s5_blasius_cli",
+})
 
 GRID_KEYS = ("grids", "grid", "n", "N", "ny", "nx", "resolutions",
              "grid_series", "cells")
@@ -1311,6 +1315,22 @@ def count_ctest_tests(text):
                if line.strip().startswith("Test #"))
 
 
+def ctest_test_names(text):
+    return {
+        match.group(1)
+        for match in re.finditer(
+            r"^\s*Test\s+#\d+:\s+(\S+)", text, re.MULTILINE)
+    }
+
+
+def ctest_started_names(text):
+    return {
+        match.group(1)
+        for match in re.finditer(
+            r"^\s*Start\s+\d+:\s+(\S+)", text, re.MULTILINE)
+    }
+
+
 def eval_process_gate(sid, root, context):
     """Tier-0 structural criteria, recomputed from live git/ctest output."""
     failures = []
@@ -1321,28 +1341,49 @@ def eval_process_gate(sid, root, context):
         if ctest is None:
             failures.append("S5-P-01: ctest not found")
             return failures, evidence
-        _, listing = run_cmd([ctest, "--test-dir", "build", "-N", "-L", "s5"],
-                             root)
-        _, listing_m = run_cmd(
+        listing_rc, listing = run_cmd(
+            [ctest, "--test-dir", "build", "-N", "-L", "s5"], root)
+        listing_m_rc, listing_m = run_cmd(
             [ctest, "--test-dir", "build", "-N", "-L", "measure5"], root)
-        n_s5 = count_ctest_tests(listing)
-        n_m = count_ctest_tests(listing_m)
-        evidence["s5_label_tests"] = n_s5
-        evidence["measure5_label_tests"] = n_m
+        s5_names = ctest_test_names(listing)
+        measure5_names = ctest_test_names(listing_m)
+        measure5_only_names = measure5_names - s5_names
+        evidence["s5_label_tests"] = len(s5_names)
+        evidence["s5_label_test_names"] = sorted(s5_names)
+        evidence["measure5_label_tests"] = len(measure5_names)
+        evidence["measure5_label_test_names"] = sorted(measure5_names)
+        evidence["measure5_only_test_names"] = sorted(measure5_only_names)
+        if listing_rc != 0:
+            failures.append("S5-P-01: ctest -N -L s5 failed")
+        if listing_m_rc != 0:
+            failures.append("S5-P-01: ctest -N -L measure5 failed")
+        if not s5_names or "no tests were found" in listing.lower():
+            failures.append("S5-P-01: no tests are registered under label 's5'")
+        missing = sorted(S5_REQUIRED_CTEST_TESTS - s5_names)
+        if missing:
+            failures.append(
+                f"S5-P-01: required S5 tests missing from label 's5': {missing}")
+        if measure5_only_names:
+            failures.append(
+                "S5-P-01: tests registered only under label 'measure5' are "
+                "outside the required s5 run: "
+                f"{sorted(measure5_only_names)}")
+
         rc, out = run_cmd(
             [ctest, "--test-dir", "build", "-L", "s5",
              "--output-on-failure"], root, timeout=900)
         evidence["ctest_s5_exit"] = rc
+        evidence["ctest_s5_started_names"] = sorted(ctest_started_names(out))
         evidence["ctest_s5_tail"] = out[-1500:]
         if rc != 0:
             failures.append("S5-P-01: ctest -L s5 did not pass")
-        if "Skipped" in out or "Not Run" in out:
+        if "skipped" in out.lower() or "not run" in out.lower():
             failures.append("S5-P-01: a test was skipped or not run")
-        if n_m > 0:
+        not_started = sorted(
+            s5_names - set(evidence["ctest_s5_started_names"]))
+        if not_started:
             failures.append(
-                "S5-P-01: the cases/Blasius measurement tests are registered "
-                "only under label 'measure5', so ctest -L s5 does not execute "
-                "every S5 test (criteria requires skip 0 over all tests)")
+                f"S5-P-01: registered S5 tests were not executed: {not_started}")
     elif sid == "S5-P-02":
         rc, out = run_cmd(["git", "diff", "--name-only", "HEAD"], root)
         evidence["git_diff_head"] = out

@@ -677,6 +677,15 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
 - `CRITERIA_SHA256` / `CRITERIA_LINES` による `docs/s5_criteria_proposal.md` のバイト完全一致要求および計測 JSON 内の `criteria_sha256` 厳密一致要求を削除（存在・非空のみ確認）。
 - 数値閾値・保存則・物理基準は変更していない。ローカルコミットのみ。
 
+
+## S5 作業: P-01 のテスト実行漏れ検出（2026-11-16）
+
+- 既存 gate は `ctest -L s5` が0件でも終了コード0なら P-01 を PASS とする欠陥があった。空登録・必須テスト欠落で再現。
+- P-01 で必須7件の登録、登録済み S5 全件の起動、listing の終了コード、skip を確認。`measure5` との両ラベルは許容し、`measure5` のみのテストは FAIL。数値基準は変更していない。
+- 新規 `programs/tests/s5/test_p01_gate.py` の6ケースを GPPS 非共有・ネットワーク遮断の bwrap 内で実行し 6/6 PASS。修正前の4ケースの失敗も同じ隔離下で確認。コマンド: `python3 programs/tests/s5/test_p01_gate.py`（隔離内で対象ディレクトリと CTest を読取専用共有）。
+- 別途隔離コピーのビルドで `ctest --test-dir /build -R '^s5_(kernel|mesh|operator)_tests$' --output-on-failure` は 3/3 PASS、`ctest --test-dir /build -R '^s5_mms_cli$' --output-on-failure` は 1/1 PASS。MMS記録の A-04 は引き続き FAIL。S5全体の受入判定は未再実行。
+
+
 ## 段階承認の正本と許可系統の単純化（2026-11-16）
 
 人間指示に基づき、段階間の手戻りを防ぐため許可系統を以下の 3 点に単純化した。
