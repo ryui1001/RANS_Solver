@@ -303,14 +303,28 @@ Mesh make_flat_plate_mesh(const FlatPlateSpec& spec) {
   require(std::fabs(spec.eta[0]) <= 1e-14, ErrCode::InvalidParameter,
           "eta[0] must be zero");
   const double scale = std::sqrt(2.0 * spec.nu * spec.L / spec.U);
-  // x=0 must be a grid line. Keep dx uniform and choose the number of upstream
-  // cells as ceil(0.2 nx); the resulting inflow plane is ~ -0.2549 L, recorded
-  // in JSON (the proposal's -0.25 L is not exactly attainable at nx=64/128/256).
+  // x=0 must be a grid line. The upstream part stays uniform with the historic
+  // dx = L/(nx - n_up); the downstream part can be geometrically clustered
+  // toward the leading edge (x_cluster = beta > 0), keeping the cell count and
+  // x=L. r = 1 + beta/n_down -> 1 as nx grows, so the refinement family stays
+  // consistent.  x_cluster = 0 reproduces the uniform NASA reference grid.
   const int n_up = static_cast<int>(std::ceil(0.2 * spec.nx));
-  const double dx = spec.L / static_cast<double>(spec.nx - n_up);
+  const int n_down = spec.nx - n_up;
+  const double dx = spec.L / static_cast<double>(n_down);
   std::vector<double> x(static_cast<std::size_t>(spec.nx + 1));
-  for (int i = 0; i <= spec.nx; ++i)
+  for (int i = 0; i <= n_up; ++i)
     x[static_cast<std::size_t>(i)] = dx * (i - n_up);
+  if (spec.x_cluster > 0.0) {
+    const double r = 1.0 + spec.x_cluster / static_cast<double>(n_down);
+    const double denom = std::pow(r, n_down) - 1.0;
+    for (int i = 0; i <= n_down; ++i) {
+      const double t = (std::pow(r, i) - 1.0) / denom;
+      x[static_cast<std::size_t>(n_up + i)] = spec.L * t;
+    }
+  } else {
+    for (int i = 0; i <= n_down; ++i)
+      x[static_cast<std::size_t>(n_up + i)] = spec.L * static_cast<double>(i) / n_down;
+  }
   std::vector<double> y(static_cast<std::size_t>(spec.ny + 1));
   for (int j = 0; j <= spec.ny; ++j) y[static_cast<std::size_t>(j)] = spec.eta[j] * scale;
   std::vector<double> z{0.0, 1.0};  // one cell, unit thickness, periodic

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <sstream>
 
@@ -19,6 +20,131 @@ namespace {
 
 void fail(ErrCode code, const std::string& msg, const std::string& ctx = "") {
   throw S5Error(code, msg, ctx);
+}
+
+// Characteristic (non-reflecting) inflow/outflow/farfield face state.
+//
+// A hard Dirichlet freestream on a subsonic boundary reflects the outgoing
+// acoustic wave back into the domain (only four of five characteristics enter);
+// this is the reflection the criteria section 5.7.4 warns about.  We construct
+// the face state from the one-dimensional Riemann invariants normal to the
+// face: the outgoing invariant is taken from the owner cell, the incoming ones
+// from the freestream (inflow) or from p_back plus the outgoing entropy wave
+// (outflow).  Tangential velocity is the incoming vorticity wave at inflow and
+// the outgoing one at outflow.  A uniform freestream is reproduced exactly, so
+// S5-I-11 / C-06a freestream checks are unchanged.
+Prim bc_face_state(const Prim& w, const Gas& gas, const Freestream& fs,
+                   double p_back, const double n[3], BcType t) {
+  const double un = w.u * n[0] + w.v * n[1] + w.w * n[2];
+  const double gm1 = gas.gamma - 1.0;
+  const double rho_in = fs.p / (gas.R * fs.T);
+  if (!(rho_in > 0.0) || !std::isfinite(rho_in))
+    fail(ErrCode::InvalidParameter, "invalid freestream density", "bc");
+  const double c_in = std::sqrt(gas.gamma * fs.p / rho_in);
+  const double un_in = fs.u * n[0] + fs.v * n[1] + fs.w * n[2];
+  const bool farfield = (t == BcType::Farfield);
+  const bool inflow = (t == BcType::SubsonicInflow) ||
+                      (farfield && un_in < 0.0);
+  // Diagnostic alternate closure (S5_BC_MODE=1): hard freestream Dirichlet on
+  // the incoming part and zero-gradient extrapolation elsewhere.  This is the
+  // classical subsonic inflow/outflow/farfield closure (reflective, so it is
+  // not the production default); it exists to isolate whether the Newton
+  // left-null mode comes from the characteristic invariants themselves.  A
+  // uniform freestream is reproduced exactly by both closures.
+  static const int bc_mode = [] {
+    const char* s = std::getenv("S5_BC_MODE");
+    return s ? std::atoi(s) : 0;
+  }();
+  if (bc_mode == 1) {
+    Prim f;
+    if (inflow) {
+      f.rho = rho_in;
+      f.p = fs.p;
+      f.T = fs.T;
+      f.a = c_in;
+      f.u = fs.u;
+      f.v = fs.v;
+      f.w = fs.w;
+    } else {
+      f = w;  // zero-gradient extrapolation
+    }
+    return f;
+  }
+  Prim f;
+  if (inflow) {
+    // Four characteristics enter: entropy s=p/rho^gamma, tangential velocity
+    // and the (q-c) Riemann invariant J- = q - 2c/(gamma-1), all from the
+    // freestream.  The (q+c) invariant J+ = q + 2c/(gamma-1) leaves through the
+    // owner cell.  A uniform freestream is reproduced exactly.
+    const double s_in = fs.p / std::pow(rho_in, gas.gamma);
+    const double j_plus = un + 2.0 * w.a / gm1;    // outgoing, from interior
+    const double j_minus = un_in - 2.0 * c_in / gm1;  // incoming, freestream
+    const double un_f = 0.5 * (j_plus + j_minus);
+    const double c_f = 0.25 * gm1 * (j_plus - j_minus);
+    if (!(c_f > 0.0) || !std::isfinite(c_f))
+      fail(ErrCode::InvalidParameter, "non-positive characteristic speed",
+           "inflow");
+    const double rho = std::pow(c_f * c_f / (gas.gamma * s_in), 1.0 / gm1);
+    if (!(rho > 0.0) || !std::isfinite(rho))
+      fail(ErrCode::InvalidParameter, "invalid characteristic density",
+           "inflow");
+    f.p = rho * c_f * c_f / gas.gamma;
+    f.T = f.p / (rho * gas.R);
+    f.a = c_f;
+    f.rho = rho;
+    // Incoming vorticity wave: tangential velocity from the freestream.
+    const double vt[3] = {fs.u - un_in * n[0], fs.v - un_in * n[1],
+                          fs.w - un_in * n[2]};
+    f.u = un_f * n[0] + vt[0];
+    f.v = un_f * n[1] + vt[1];
+    f.w = un_f * n[2] + vt[2];
+  } else if (t == BcType::SubsonicOutflow) {
+    // Only the (q-c) wave enters; p_back fixes it.  Entropy and vorticity leave
+    // with the owner state, so a uniform freestream is reproduced exactly.
+    const double s_i = w.p / std::pow(w.rho, gas.gamma);
+    const double rho_b = std::pow(p_back / s_i, 1.0 / gas.gamma);
+    if (!(rho_b > 0.0) || !std::isfinite(rho_b))
+      fail(ErrCode::InvalidParameter, "invalid outflow density", "outflow");
+    const double c_b = std::sqrt(gas.gamma * p_back / rho_b);
+    const double j_plus = un + 2.0 * w.a / gm1;  // outgoing
+    const double un_f = j_plus - 2.0 * c_b / gm1;
+    const double vt[3] = {w.u - un * n[0], w.v - un * n[1], w.w - un * n[2]};
+    f.rho = rho_b;
+    f.p = p_back;
+    f.T = p_back / (rho_b * gas.R);
+    f.a = c_b;
+    f.u = un_f * n[0] + vt[0];
+    f.v = un_f * n[1] + vt[1];
+    f.w = un_f * n[2] + vt[2];
+  } else {
+    // Farfield outflow: J- from the freestream (incoming), J+ from the interior
+    // (outgoing), entropy and tangential velocity from the interior.
+    const double s_i = w.p / std::pow(w.rho, gas.gamma);
+    const double j_plus = un + 2.0 * w.a / gm1;
+    const double j_minus = un_in - 2.0 * c_in / gm1;
+    const double un_f = 0.5 * (j_plus + j_minus);
+    const double c_f = 0.25 * gm1 * (j_plus - j_minus);
+    if (!(c_f > 0.0) || !std::isfinite(c_f))
+      fail(ErrCode::InvalidParameter, "non-positive characteristic speed",
+           "farfield");
+    const double rho = std::pow(c_f * c_f / (gas.gamma * s_i), 1.0 / gm1);
+    if (!(rho > 0.0) || !std::isfinite(rho))
+      fail(ErrCode::InvalidParameter, "invalid characteristic density",
+           "farfield");
+    f.p = rho * c_f * c_f / gas.gamma;
+    f.T = f.p / (rho * gas.R);
+    f.a = c_f;
+    f.rho = rho;
+    const double vt[3] = {w.u - un * n[0], w.v - un * n[1], w.w - un * n[2]};
+    f.u = un_f * n[0] + vt[0];
+    f.v = un_f * n[1] + vt[1];
+    f.w = un_f * n[2] + vt[2];
+  }
+  if (!(f.rho > 0.0) || !(f.p > 0.0) || !(f.T > 0.0) ||
+      !std::isfinite(f.u) || !std::isfinite(f.v) || !std::isfinite(f.w) ||
+      !std::isfinite(f.a))
+    fail(ErrCode::InvalidParameter, "invalid characteristic face state", "bc");
+  return f;
 }
 
 }  // namespace
@@ -598,37 +724,41 @@ s2::Flux Operator::bc_flux(long long face) const {
   const std::size_t a = static_cast<std::size_t>(f.owner);
   const Prim& w = prim_[a];
   const BcType t = mesh_.bc[fi];
-  Prim face_w;
-  if (t == BcType::SubsonicOutflow) {
-    face_w = w;
-    face_w.p = opt_.p_back;
-    face_w.rho = w.rho;
-    face_w.T = face_w.p / (face_w.rho * gas_.R);
-    face_w.a = std::sqrt(gas_.gamma * face_w.p / face_w.rho);
-  } else {
-    face_w.rho = opt_.inflow.p / (gas_.R * opt_.inflow.T);
-    face_w.u = opt_.inflow.u;
-    face_w.v = opt_.inflow.v;
-    face_w.w = opt_.inflow.w;
-    face_w.p = opt_.inflow.p;
-    face_w.T = opt_.inflow.T;
-    face_w.a = std::sqrt(gas_.gamma * face_w.p / face_w.rho);
-  }
-  if (!(face_w.rho > 0.0) || !std::isfinite(face_w.rho))
-    fail(ErrCode::InvalidParameter, "invalid boundary primitive",
-         "face=" + std::to_string(face));
+  const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+  Prim face_w = bc_face_state(w, gas_, opt_.inflow, opt_.p_back, n, t);
   const s2::Conservative state =
       detail::to_conservative(face_w, gas_);
   const s2::Conservative owner_state = detail::to_conservative(w, gas_);
   s2::Flux out = detail::rusanov(owner_state, w, state, face_w, f);
-  // Viscous flux with zero normal extrapolation from the owner cell.
-  const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+  // Viscous flux.  The cell least-squares gradient is built from interior
+  // neighbours only, so it is blind to the characteristic face state: a
+  // spatially uniform offset of the conservative state would give a zero
+  // normal derivative and hence no boundary viscous flux, leaving the steady
+  // operator with a near-null uniform mode (measured: rho_w / rho_E ratios
+  // 1e-6 relative to rho=1.8).  Blazek (§9.5) replaces the normal derivative
+  // at a boundary face by the one-sided difference to the face state,
+  // d(phi)/dn = (phi_face - phi_owner)/d1, while retaining the tangential
+  // part of the cell gradient.  A uniform freestream still gives a zero
+  // one-sided difference, so exactness is preserved.
   double G[3][3], gT[3];
   for (int k = 0; k < 3; ++k) {
     G[0][k] = grad_u_[a].g[k];
     G[1][k] = grad_v_[a].g[k];
     G[2][k] = grad_w_[a].g[k];
     gT[k] = grad_T_[a].g[k];
+  }
+  const double d1 = d_owner_[fi];
+  if (d1 > 0.0) {
+    const double phi_owner[4] = {w.u, w.v, w.w, w.T};
+    const double phi_face[4] = {face_w.u, face_w.v, face_w.w, face_w.T};
+    double* Gg[4] = {G[0], G[1], G[2], gT};
+    for (int i = 0; i < 4; ++i) {
+      const double gn =
+          Gg[i][0] * n[0] + Gg[i][1] * n[1] + Gg[i][2] * n[2];
+      const double dphidn = (phi_face[i] - phi_owner[i]) / d1;
+      const double corr = dphidn - gn;
+      for (int k = 0; k < 3; ++k) Gg[i][k] += corr * n[k];
+    }
   }
   const s2::Flux Fv =
       detail::visc_flux(n, f.area, G[0], G[1], G[2], gT, w.u, w.v, w.w, gas_);

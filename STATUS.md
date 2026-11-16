@@ -450,3 +450,61 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
 - 検証コマンド: `uvx cmake --build build -j$(nproc) --target s5_navier_cli`（成功）、
   `ctest -L s5` は 5/5 pass、`python3 programs/tests/s5/acceptance.py --root .` は
   exit 1（not claimable）。ローカルコミットのみ、push しない。
+
+## 2026-11-16 続き: Blasius 大規模改修（特性 BC・陰解法・前縁クラスタリング）
+
+承認済みの 3 手法を実装して再測定した。新規実装はすべて S5 配下のみ。
+
+### 実装
+- 特性 BC（`s5_operator.cpp` `bc_face_state`）: 一様流を厳密再現する 1D Riemann
+  不変量 BC。inflow は J+ を内部・J-/エントロピー/接線速度を freestream、outflow は
+  `p_back` + 内部エントロピー、farfield は `u_n` 符号で切替（`un_in` 基準）。
+  再測定 `freestream_rel=2.3e-14`、wall topology 3 格子 `ok`・`wrong_bc=0`。
+- Newton–Krylov（新規 `s5_newton.cpp`）: 残差の厳密 FD Jacobian（行列フリー）、
+  行スケーリング `sqrt(1/V)`、Jacobi 右前処理、positivity/decrease ラインサーチ、
+  収束ノルムは criteria と同じ体積重み付き `||R/V||`。Warm start は LU-SGS 疑似時間。
+- 前縁クラスタリング（`s5_mesh.cpp` `x_cluster`）: 固定セル数で壁法直交分布を変更。
+- LU-SGS 対角の文献修正: `D=0.5*sum(lambda_c)+sum(lambda_v)`（旧 factor-2 を修正）、
+  後退 sweep の粘性 off-diagonal 符号反転。`precond=2/5`（LU-SGS/壁法線 line）も実装。
+- 固定 CFL 疑似時間（`S5_NEWTON_PTCFIX`）と SER 版（`S5_NEWTON_PTC`）。
+
+### 実測（正直記録）
+- 3 格子（64x48 / 128x64 / 256x96）、40 step、warm=200、Jacobi、GMRES(20,40,tol=1e-3)、
+  PTCFIX=200 で `residual_ratio = 0.002665 / 0.002327 / 0.002810`、`converged=false`、
+  合計 582 s。旧 Nov14 基線（7.09 / 8.50 / 17.28）より約 1000 倍良いが **1e-8 未達**。
+- 64x48 で 200 step まで延長: step 120 以降 `alpha=2^-12` で `ratio=0.001053` に固定。
+- 参照比較（256x96、40 step）: `u_e_max=0.7027`, `u_e_L2=0.2981`,
+  `cf_e_max=29.78`, `cf_e_l2=21.97`（未収束のため物理解として未完成）。
+  `boundary_account_max=0.401`（閾値 `1e-10`）、`self_convergence` は差が増加。
+- 原因解析（実測）: 線形性は厳密（`|J(2v)-2J(v)|/|J(v)|=0`）。しかし生の Jacobian に
+  空間一様な near-null モードがある: `rho_w` ratio `1.1e-6`、`rho_E` ratio `6.9e-6`
+  （`rho`=1.8 基準）。残差の `rho_E` 一様成分 `cos(b)≈0.0048` が床（≈0.5%）と一致する。
+  GMRES は step 2 以降 `lin_res≈1` で解けず、ラインサーチが `alpha=2^-12` へ崩壊する。
+  これはソルバ性能でなく、離散定常問題の境界条件が一様エネルギー/ z 運動量モードを
+  強く固定しない（不整合）ことによる。1e-8 はこの不整合を除去しない限り到達不能。
+  対照: warm 無しの一様初期は `ratio=0.981` で停滞、warm=2000 は GMRES 即停滞。
+- 採用しなかった/効果なし: 多重格子・壁法線 line 前処理・LU-SGS sweep 前処理は
+  この near-null モードのため改善せず（むしろ悪化）。数値の non-convergence は隠さない。
+
+### acceptance（`results/S5/acceptance.json`、criteria SHA 一致・938 行）
+- **P-01 pass**: 計測 test を label `s5` へ移し、全 7 test が実行（`measure5=0`、
+  exit 0、246.7 s、skip/Not Run なし）。計測 test は P-01 予算内に収めるため
+  `S5_VERIFY_CAP=8000`（C-01 は 17 s で pass、余裕 `u_max_rel≈1.2e-9`）と
+  `S5_BLAS_MAXSTEPS=40` を使用。cap は閾値・gate を変えない記録用の上限。
+- C-06a pass（`wrong_tags=0`, `heat_flux_outside_plate=0`, `freestream_rel=2.3e-14`,
+  topology 3 格子 OK）。**C-06b/c/d/e fail**（収束・境界会計・self-convergence・
+  参照精度）。C-06f は record。**R-07 fail**（`d_mass=9.7e-4`, `d_mom=0.418`,
+  `d_energy=1.37e-3`、閾値 `1e-10`）。
+- cases は C-01/C-02/C-03/C-04/C-07 pass、C-05 record（`S5_VERIFY_CAP=8000` でも
+  C-01 finest `u=1.2e-9`、余裕あり）。A-04a は浮動小数床で単調性が破れ fail
+  （原理的に pass 不可、既知）。identity/mms/I/R/P-02..P-07 は pass。
+- `all_required_pass=false`、`s5_pass_claimable=false`。S4 は **BLOCKED** のまま
+  （criteria §10 により S5 PASS を主張しない）。閾値緩和・skip の pass 読み替え・
+  S1–S4 の改変はなし。A-04a の床は正直に fail のまま。
+
+### 検証コマンド
+- `uvx cmake -S programs -B build` / `uvx cmake --build build -j$(nproc) --target s5_navier_cli`
+  （成功、`-Wnarrowing` 警告 2 件のみ）
+- `ctest --test-dir build -L s5 --output-on-failure` → 7/7 pass、246.7 s
+- `python3 programs/tests/s5/acceptance.py` → exit 1（not claimable、上記の正直な fail）
+- ローカルコミットのみ、push しない。datasets は read-only、sudo/Strata/GPPS/S10 なし。

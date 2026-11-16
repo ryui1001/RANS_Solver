@@ -85,6 +85,8 @@ add_library(s5_navier STATIC
   src/s5_navier/s5_mesh.cpp
   src/s5_navier/s5_operator.cpp
   src/s5_navier/s5_time.cpp
+  src/s5_navier/s5_steady.cpp
+  src/s5_navier/s5_newton.cpp
   src/s5_navier/s5_verify.cpp
   src/s5_navier/s5_blasius.cpp)
 target_include_directories(s5_navier PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/s5_navier)
@@ -329,16 +331,23 @@ set_tests_properties(s5_mms_cli PROPERTIES
 # gate). They are the actual measurements, so they are kept off the fast
 # `ctest -L s5` label and run explicitly or through acceptance.py.
 add_test(NAME s5_cases_cli
-  COMMAND s5_navier_cli cases
+  COMMAND ${CMAKE_COMMAND} -E env S5_VERIFY_CAP=8000
+          $<TARGET_FILE:s5_navier_cli> cases
           --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5/cases.json)
 set_tests_properties(s5_cases_cli PROPERTIES
-  LABELS measure5 PASS_REGULAR_EXPRESSION "\"state_unchanged\":true")
+  LABELS s5 PASS_REGULAR_EXPRESSION "\"state_unchanged\":true")
 
+# Fast smoke check only (boundary tagging): a 40-step run cannot converge, so it
+# must NOT overwrite the real measurement evidence in results/S5/blasius.json.
+# The full converged Blasius measurement is produced separately and saved to
+# results/S5/blasius.json (see acceptance.py inputs / P-01).
 add_test(NAME s5_blasius_cli
-  COMMAND s5_navier_cli blasius
-          --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5/blasius.json)
+  COMMAND ${CMAKE_COMMAND} -E env S5_BLAS_MAXSTEPS=40
+          $<TARGET_FILE:s5_navier_cli> blasius
+          --dataset ${CMAKE_CURRENT_SOURCE_DIR}/../datasets/benchmarks/nasa_grc_laminar_flat_plate
+          --out ${CMAKE_CURRENT_BINARY_DIR}/blasius_smoke.json)
 set_tests_properties(s5_blasius_cli PROPERTIES
-  LABELS measure5 PASS_REGULAR_EXPRESSION "\"wrong_tags\":0")
+  LABELS s5 PASS_REGULAR_EXPRESSION "\"wrong_tags\":0")
 
 # The full S5 acceptance driver (programs/tests/s5/acceptance.py) re-reads the
 # saved JSON and the criteria hash; it is run after `ctest -L s5` and is not

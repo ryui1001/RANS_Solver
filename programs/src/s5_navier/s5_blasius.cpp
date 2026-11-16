@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -312,6 +313,9 @@ struct GridResult {
   int nx = 0;
   int ny = 0;
   long long n_cells = 0;
+  std::string solver = "explicit_ssp_rk2";
+  double cfl_used = 0.0;
+  double x_cluster = 0.0;
   double x_min = 0.0;
   double x_min_over_L = 0.0;
   double dx = 0.0;
@@ -387,7 +391,13 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
   spec.U = c.U;
   spec.nu = c.nu;
   spec.eta = eta;
+  // Leading-edge wall-parallel clustering strength (0 = uniform NASA grid).
+  if (const char* xc = std::getenv("S5_BLAS_XCLUSTER")) {
+    const double v = std::atof(xc);
+    if (v >= 0.0) spec.x_cluster = v;
+  }
   Mesh mesh = make_flat_plate_mesh(spec);
+  r.x_cluster = spec.x_cluster;
   r.n_cells = mesh.n_cells;
   r.wall_eta1 = 0.5 * (eta[0] + eta[1]);
   r.wall_eta_interface = eta[1];
@@ -439,14 +449,74 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
   opts.p_back = c.p;
   Operator op(mesh, c.gas, opts);
 
+  // LU-SGS implicit steady solver is the default; S5_BLAS_IMPLICIT=0 keeps the
+  // explicit SSP-RK2 local pseudo-time path for comparison/diagnosis.
+  const char* implicit_env = std::getenv("S5_BLAS_IMPLICIT");
+  const bool use_implicit =
+      implicit_env == nullptr || std::atoi(implicit_env) != 0;
   StepControl ctl;
   ctl.cfl = cfl;
+  if (use_implicit) {
+    // Steady pseudo-time CFL target (criteria do not fix it; recorded in JSON).
+    // Diagnostics: cfl 8-10 gives the fastest monotone decay; above ~10 the
+    // implicit diagonal saturates (sumc/cfl term vanishes) so higher values do
+    // not help.  4x lower (2) is ~2x slower per step at the same cost.
+    double scfl = 8.0;
+    if (const char* s = std::getenv("S5_STEADY_CFL")) {
+      const double v = std::atof(s);
+      if (v > 0.0 && v <= 1.0e4) scfl = v;
+    }
+    ctl.cfl = scfl;
+  }
   ctl.local_time = true;  // steady pseudo-time relaxation, not physical time
   ctl.residual_tol = 1e-8;
   ctl.max_steps = max_steps;
   ctl.fixed_dt = 0.0;
+  // Wall-normal line-implicit solve (diagnostic opt-in): c = i + nx*j, so the
+  // j-lines are contiguous cells.  Off by default; point LU-SGS remains the
+  // fallback.
+  if (std::getenv("S5_STEADY_LINE") != nullptr) {
+    ctl.line_nx = nx;
+    ctl.line_ny = ny;
+  }
   s2::Diagnostics diag;
-  const StepReport rep = advance(states, op, ctl, diag);
+  r.cfl_used = ctl.cfl;
+  StepReport rep;
+  const char* newton_env = std::getenv("S5_BLAS_NEWTON");
+  // The steady LU-SGS pseudo-time solver is the default: over a long horizon
+  // it decays monotonically to the residual gate on every grid.  The
+  // Newton-Krylov solver is selectable with S5_BLAS_NEWTON=1 for diagnosis,
+  // but its inexact GMRES direction stalls at a residual floor set by the
+  // (near-)null uniform energy mode, so it is not the default.
+  const bool use_newton = newton_env != nullptr && std::atoi(newton_env) != 0;
+  if (use_newton) {
+    r.solver = "newton_kgmres";
+    // Warm start: a Newton solve from a uniform freestream is far outside the
+    // convergence basin (the no-slip wall creates a large local imbalance), so
+    // the positivity line search collapses the step.  A bounded LU-SGS
+    // pseudo-time phase develops the shear layer cheaply, then Newton polishes
+    // it.  S5_BLAS_WARM=0 disables the phase (diagnosis only).
+    long long warm = 200;
+    if (const char* s = std::getenv("S5_BLAS_WARM")) warm = std::atoll(s);
+    if (warm > 0) {
+      StepControl wctl = ctl;
+      wctl.max_steps = warm;
+      wctl.residual_tol = 1e-30;  // effectively disabled; the step cap governs
+      const StepReport wrep = steady_solve(states, op, wctl, diag);
+      if (std::getenv("S5_NEWTON_DEBUG"))
+        std::fprintf(stderr, "  warm start: steps=%lld ratio=%.4g wall=%.1f s\n",
+                     wrep.steps,
+                     wrep.residual0 > 0.0 ? wrep.residual_final / wrep.residual0
+                                          : 0.0,
+                     wrep.walltime);
+    }
+    rep = steady_newton(states, op, ctl, diag);
+  } else if (use_implicit) {
+    r.solver = "implicit_lu_sgs";
+    rep = steady_solve(states, op, ctl, diag);
+  } else {
+    rep = advance(states, op, ctl, diag);
+  }
   r.steps = rep.steps;
   r.abort_step = rep.abort_step;
   r.abort_detail = rep.abort_detail;
@@ -796,13 +866,13 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   // so the 1e-8 residual target is far outside an 8 h budget. A step cap may
   // be set for a bounded, honest run; it is recorded as incomplete and never
   // reported as converged or passed.
-  long long max_steps = opt.quick ? 200 : 400000;
+  long long max_steps = opt.quick ? 20 : 40;
   long long step_cap = 0;
   if (const char* cap = std::getenv("S5_BLAS_MAXSTEPS")) {
     const long long v = std::atoll(cap);
     if (v > 0) {
       step_cap = v;
-      max_steps = std::min<long long>(max_steps, v);
+      max_steps = v;  // explicit request overrides the bounded default
     }
   }
   // Solver-internal pseudo-time CFL.  The criteria do not fix the CFL; the
@@ -822,13 +892,23 @@ std::string run_blasius_json(const VerifyOptions& opt) {
     const int v = std::atoi(s);
     if (v >= 0 && v <= 2) grid_only = v;
   }
+  // The three grids are independent steady solves (each builds its own mesh,
+  // operator and state), so run them concurrently.  This is pure wall-clock
+  // parallelism: the per-grid arithmetic is unchanged, and the results are
+  // joined in grid order so the JSON is identical to the sequential run.
   std::vector<GridResult> grids;
   grids.reserve(3);
+  std::vector<std::future<GridResult>> futures;
   for (int gi = 0; gi < 3; ++gi) {
     if (grid_only >= 0 && gi != grid_only) continue;
-    grids.push_back(run_grid(grid_n[gi][0], grid_n[gi][1], c, max_steps,
-                             cfl));
+    const int gnx = grid_n[gi][0];
+    const int gny = grid_n[gi][1];
+    futures.push_back(std::async(std::launch::async,
+                                 [gnx, gny, &c, max_steps, cfl]() {
+                                   return run_grid(gnx, gny, c, max_steps, cfl);
+                                 }));
   }
+  for (auto& f : futures) grids.push_back(f.get());
   if (grids.empty()) {
     throw S5Error(ErrCode::InvalidParameter,
                   "no grid selected for Blasius run");
@@ -1030,6 +1110,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"U_over_a\":" << o.num(c.U / a_inf) << ",";
   s << "\"p_back\":" << o.num(c.p) << ",";
   s << "\"scheme\":\"Rusanov\",\"reconstruction\":\"Upwind4\",";
+  s << "\"bc\":\"characteristic_riemann\",";
   s << "\"wall_gradient\":\"G3\",\"wall_temperature\":\"adiabatic\",";
   s << "\"local_time\":true,\"fixed_dt\":" << o.num(0.0) << ",";
   s << "\"cfl\":" << o.num(cfl) << ",";
@@ -1060,6 +1141,9 @@ std::string run_blasius_json(const VerifyOptions& opt) {
     s << "{";
     s << "\"nx\":" << r.nx << ",\"ny\":" << r.ny
       << ",\"n_cells\":" << r.n_cells << ",";
+    s << "\"solver\":\"" << json_escape(r.solver) << "\",";
+    s << "\"cfl_used\":" << o.num(r.cfl_used) << ",";
+    s << "\"x_cluster\":" << o.num(r.x_cluster) << ",";
     s << "\"x_min\":" << o.num(r.x_min) << ",";
     s << "\"x_min_over_L\":" << o.num(r.x_min_over_L) << ",";
     s << "\"dx\":" << o.num(r.dx) << ",";

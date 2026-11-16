@@ -141,6 +141,11 @@ struct FlatPlateSpec {
   double L = 0.3048;       // [m]
   double U = 39.5326;      // [m/s]
   double nu = 6.042817e-5; // [m^2/s]
+  // Leading-edge clustering strength along x (wall-parallel). 0 = uniform
+  // (NASA reference grid). A positive beta uses a geometric distribution
+  // r = 1 + beta/n_down on [0, L], keeping x=0 a grid line and the upstream
+  // uniform; r -> 1 as nx grows, so the grid family stays refinement-consistent.
+  double x_cluster = 0.0;
   std::vector<double> eta; // ny+1 NASA eta nodes, eta[0]=0
 };
 Mesh make_flat_plate_mesh(const FlatPlateSpec& spec);
@@ -212,6 +217,7 @@ class Operator {
   const std::vector<WallMeasure>& wall_measures() const { return wall_measures_; }
   const Mesh& mesh() const { return mesh_; }
   const Gas& gas() const { return gas_; }
+  const Options& options() const { return opt_; }
 
  private:
   struct Adj {
@@ -278,6 +284,14 @@ struct StepControl {
   // and its boundary-flux integral is not a conservation quantity; the Blasius
   // steady solve records it as "local_time" explicitly.
   bool local_time = false;
+  // Wall-normal line-implicit option (steady_solve only).  When both are > 0 the
+  // mesh is assumed structured with cell id = i + nx*j (k=0), so the wall-normal
+  // j-lines are the contiguous cells (i, i+nx, i+2*nx, ...).  The LU-SGS point
+  // sweeps are then replaced by a scalar tridiagonal (Thomas) solve along each
+  // line, which treats the stiff wall-normal diffusion implicitly instead of
+  // through a Jacobi-like diagonal.  -1 disables it (default).
+  int line_nx = -1;
+  int line_ny = -1;
 };
 
 struct StepReport {
@@ -300,6 +314,33 @@ struct StepReport {
 
 StepReport advance(std::vector<s2::Conservative>& states, Operator& op,
                    const StepControl& control, s2::Diagnostics& diag);
+
+// Steady-state implicit solver: LU-SGS sweeps with a spectral-radius
+// approximate Jacobian and local pseudo-time. Uses the same residual operator
+// as `advance`, so the discretisation is unchanged; only the update is
+// preconditioned. The reported time fields are pseudo-time. Convergence is
+// measured by residual_norm(states)/residual0 <= control.residual_tol.
+StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
+                        const StepControl& control, s2::Diagnostics& diag);
+
+// Steady matrix-free Newton-Krylov solver: the exact Jacobian of the same
+// residual is formed by a directional finite difference and the Newton system
+// is solved inexactly by right-preconditioned GMRES, with a positivity line
+// search. `levels` (finest-first) supplies a geometric-multigrid hierarchy for
+// a V-cycle right preconditioner; the fine-grid discretisation is unchanged.
+// Discretisation unchanged; only the update differs.
+struct GridLevel {
+  Mesh mesh;                  // coarse level mesh (unused for the fine level)
+  int nx = 0, ny = 0;
+  const Mesh* ptr = nullptr;  // set for the finest level to op.mesh()
+};
+StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
+                         const std::vector<GridLevel>& levels,
+                         const StepControl& control, s2::Diagnostics& diag);
+
+// Back-compatible overload: no coarse levels (single-level Newton-Krylov).
+StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
+                         const StepControl& control, s2::Diagnostics& diag);
 
 // Residual L2 norm (volume weighted, all five components, dU/dt units).
 double residual_norm(const Mesh& mesh, const std::vector<s2::Flux>& residual);
