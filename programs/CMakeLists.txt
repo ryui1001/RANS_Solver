@@ -276,6 +276,12 @@ foreach(t s4_reconstruct_tests s4_limiter_boundedness_tests)
     LABELS s4 PASS_REGULAR_EXPRESSION "ALL PASS")
 endforeach()
 
+add_executable(s4_v5_nonlinear_tests tests/unit/s4_v5_nonlinear_tests.cpp)
+target_link_libraries(s4_v5_nonlinear_tests PRIVATE s3_euler)
+add_test(NAME s4_v5_nonlinear_tests COMMAND s4_v5_nonlinear_tests)
+set_tests_properties(s4_v5_nonlinear_tests PROPERTIES
+  LABELS s4 PASS_REGULAR_EXPRESSION "ALL PASS")
+
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../results/S4)
 
 add_test(NAME s4_identity_cli

@@ -96,7 +96,7 @@ double default_T(const Cfg& cfg) {
   if (cfg.id == "V2") return 0.005;
   if (cfg.id == "V3") return 0.005;
   if (cfg.id == "V4") return 0.01;
-  if (cfg.id == "V5") return kLx / sound_speed(kP0, cfg.rho_base);
+  if (cfg.id == "V5" || cfg.id == "V5_nonlinear") return kLx / sound_speed(kP0, cfg.rho_base);
   if (cfg.id == "V6") return 0.1;
   if (cfg.id == "V7") return 0.001;
   throw S3Error(S3ErrCode::InvalidCase, "unknown case id", cfg.id);
@@ -143,6 +143,10 @@ s2::Primitive field_at(const Cfg& cfg, double x, double y, double z, double t) {
     w.w = 0.0;
     w.p = kP0 + cfg.eps * kP0 * cs;
     return w;
+  }
+  if (cfg.id == "V5_nonlinear") {
+    return v5_nonlinear_exact(x, t, cfg.eps, cfg.rho_base, kP0, kLx, kGamma)
+        .state;
   }
   if (cfg.id == "V6") {
     const double X = wrap_periodic(x - kU0 * t, kVortexDomain);
@@ -433,7 +437,10 @@ Metrics evaluate_case(const Cfg& cfg_in, FluxScheme scheme,
   const auto& bc = data.bundle.bc;
   double dx = data.dx;
   const double u0 =
-      (cfg.id == "V2" || cfg.id == "V5" || cfg.id == "V7") ? 0.0 : kU0;
+      (cfg.id == "V2" || cfg.id == "V5" || cfg.id == "V5_nonlinear" ||
+       cfg.id == "V7")
+          ? 0.0
+          : kU0;
   const double p_ref = kP0;
   for (long long i = 0; i < ncell; ++i) {
     const std::size_t k = static_cast<std::size_t>(i);
@@ -535,7 +542,9 @@ Metrics evaluate_case(const Cfg& cfg_in, FluxScheme scheme,
   // discrete solution of the smooth cases (V6 N=128 exact min ratio
   // 0.99881), so judging it at 1e-12 would contradict the approved bands.
   double rho_band_tol = 1e-12;
-  if (cfg.id == "V4" || cfg.id == "V5" || cfg.id == "V6") rho_band_tol = 1e-2;
+  if (cfg.id == "V4" || cfg.id == "V5" || cfg.id == "V5_nonlinear" ||
+      cfg.id == "V6")
+    rho_band_tol = 1e-2;
   m.density_new_extremum =
       (m.rho_min < data.rho_min0 * (1.0 - rho_band_tol)) ||
       (m.rho_max > data.rho_max0 * (1.0 + rho_band_tol));
@@ -575,7 +584,7 @@ Metrics evaluate_case(const Cfg& cfg_in, FluxScheme scheme,
     m.max_p_amp_ratio = max_dp / (0.01 * p_ref);
     m.max_u_amp_ratio = max_du / (0.01 * data.a0);
   }
-  if (cfg.id == "V5") {
+  if (cfg.id == "V5" || cfg.id == "V5_nonlinear") {
     const double c = sound_speed(kP0, cfg.rho_base);
     const double p_amp = cfg.eps * kP0;
     const double u_amp = cfg.eps * kP0 / (cfg.rho_base * c);
@@ -929,6 +938,82 @@ std::string run_epsilon_grid_json(const VerifyOptions& opt) {
 
 }  // namespace
 
+V5NonlinearResult v5_nonlinear_exact(double x, double t, double eps,
+                                     double rho_base, double p0, double Lx,
+                                     double gamma) {
+  if (eps <= 0.0 || rho_base <= 0.0 || p0 <= 0.0 || Lx <= 0.0 || gamma <= 1.0) {
+    throw S3Error(S3ErrCode::InvalidParameter,
+                  "invalid parameter in v5_nonlinear_exact", "V5_nonlinear");
+  }
+  const double c0 = sound_speed(p0, rho_base);
+  const double u_amp = eps * p0 / (rho_base * c0);
+  const double k = 2.0 * kPi / Lx;
+  const double x_unwrapped = x;
+
+  V5NonlinearResult res;
+  double x0 = x_unwrapped - c0 * t;
+  bool converged = false;
+  for (int it = 0; it < 30; ++it) {
+    const double x0_w = wrap_periodic(x0, Lx);
+    const double u0 = u_amp * std::cos(k * x0_w);
+    const double c = c0 + 0.5 * (gamma - 1.0) * u0;
+    const double F = x0 + (u0 + c) * t - x_unwrapped;
+    const double du0_dx0 = -u_amp * k * std::sin(k * x0_w);
+    const double dF = 1.0 + du0_dx0 * 0.5 * (gamma + 1.0) * t;
+    if (dF <= 0.0) {
+      throw S3Error(S3ErrCode::StepAbort,
+                    "characteristic crossing in V5_nonlinear", "V5_nonlinear");
+    }
+    if (std::fabs(F) < 1e-15) {
+      res.x0 = x0;
+      res.F = F;
+      res.iterations = it;
+      converged = true;
+      break;
+    }
+    const double dx0 = F / dF;
+    x0 -= dx0;
+    if (std::fabs(dx0) < 1e-15 && std::fabs(F) < 1e-15) {
+      res.x0 = x0;
+      res.F = F;
+      res.iterations = it + 1;
+      converged = true;
+      break;
+    }
+  }
+  if (!converged) {
+    const double x0_w = wrap_periodic(x0, Lx);
+    const double u0 = u_amp * std::cos(k * x0_w);
+    const double c = c0 + 0.5 * (gamma - 1.0) * u0;
+    const double F = x0 + (u0 + c) * t - x_unwrapped;
+    if (std::fabs(F) < 1e-15) {
+      res.x0 = x0;
+      res.F = F;
+      res.iterations = 30;
+      converged = true;
+    }
+  }
+  if (!converged) {
+    throw S3Error(S3ErrCode::StepAbort,
+                  "Newton solver failed to converge in V5_nonlinear",
+                  "V5_nonlinear");
+  }
+
+  const double x0_w = wrap_periodic(res.x0, Lx);
+  const double u0 = u_amp * std::cos(k * x0_w);
+  const double c = c0 + 0.5 * (gamma - 1.0) * u0;
+  const double c_ratio = c / c0;
+
+  res.state.rho = rho_base * std::pow(c_ratio, 2.0 / (gamma - 1.0));
+  res.state.u = u0;
+  res.state.v = 0.0;
+  res.state.w = 0.0;
+  res.state.p = p0 * std::pow(c_ratio, 2.0 * gamma / (gamma - 1.0));
+  res.state.T = res.state.p / (res.state.rho * 287.05);
+  res.state.a = c;
+  return res;
+}
+
 std::string run_verification_json(const VerifyOptions& opt) {
   if (opt.eps_grid > 0) return run_epsilon_grid_json(opt);
   const s2::IdealGas gas{kGamma, 287.05};
@@ -1045,9 +1130,10 @@ std::string run_verification_json(const VerifyOptions& opt) {
     std::string id;
     const char* metric;
   };
-  const ConvCase convs[3] = {{"V4", "e_rho_l1"},
+  const ConvCase convs[4] = {{"V4", "e_rho_l1"},
                              {"V5", "e_rho_l2"},
-                             {"V6", "e_rho_l2"}};
+                             {"V6", "e_rho_l2"},
+                             {"V5_nonlinear", "e_rho_l2"}};
   for (const ConvCase& cc : convs) {
     j.key(cc.id); j.obj();
     for (FluxScheme s : diss) {
@@ -1055,8 +1141,9 @@ std::string run_verification_json(const VerifyOptions& opt) {
       std::vector<int> ns;
       const std::vector<int> base =
           cc.id == "V4" ? std::vector<int>{32, 64, 128}
-                        : (cc.id == "V5" ? std::vector<int>{64, 128, 256}
-                                         : std::vector<int>{32, 64, 128});
+                        : ((cc.id == "V5" || cc.id == "V5_nonlinear")
+                               ? std::vector<int>{64, 128, 256}
+                               : std::vector<int>{32, 64, 128});
       for (int n : base) {
         if (n > capn(n)) continue;  // clamped quick mode
         Metrics m = run(cc.id, n, s);
@@ -1077,6 +1164,20 @@ std::string run_verification_json(const VerifyOptions& opt) {
     for (int n : {64, 128, 256}) {
       if (n > capn(n)) continue;
       Metrics m = run("V5", n, s);
+      err.push_back(m.e_p_l2);
+      ns.push_back(n);
+    }
+    j.key(scheme_name(s));
+    emit_series(j, build_series(ns, err));
+  }
+  j.endObj();
+  j.key("V5_nonlinear_pressure"); j.obj();
+  for (FluxScheme s : diss) {
+    std::vector<double> err;
+    std::vector<int> ns;
+    for (int n : {64, 128, 256}) {
+      if (n > capn(n)) continue;
+      Metrics m = run("V5_nonlinear", n, s);
       err.push_back(m.e_p_l2);
       ns.push_back(n);
     }

@@ -233,6 +233,19 @@ struct VerifyOptions {
   int eps_grid = 0;
 };
 
+// S4-A-02 nonlinear isentropic simple wave exact solution.
+struct V5NonlinearResult {
+  s2::Primitive state;
+  double x0 = 0.0;
+  double F = 0.0;
+  int iterations = 0;
+};
+
+V5NonlinearResult v5_nonlinear_exact(double x, double t, double eps = 1e-4,
+                                     double rho_base = 1.225,
+                                     double p0 = 101325.0, double Lx = 1.0,
+                                     double gamma = 1.4);
+
 std::string run_verification_json(const VerifyOptions& opt);
 // Diagnostic-only S4 convergence record (V5/V6). It never writes the gated
 // verify.json and is not read by the acceptance gate.
