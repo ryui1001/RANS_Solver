@@ -137,8 +137,6 @@ REQUIRED_IDS = (
 RECORD_ONLY = {"S5-C-05"}
 
 S4_ACCEPTANCE = Path("results/S4/acceptance.json")
-S4_EXPECTED_SHA = (
-    "46a737874c92402a55b122db7197b32fb9ae19ac8e0d08eca449204536416cea")
 S3_ACCEPTANCE = Path("results/S3/acceptance.json")
 S5_REGRESSION = Path("results/S5/regression.json")
 TOML_PATH = Path("programs/tests/criteria/numerical_verification.toml")
@@ -1238,21 +1236,42 @@ def check_reference_checksums(root):
 
 
 def check_s4(root):
+    status_path = root / "STATUS.md"
+    status_text = (status_path.read_text(encoding="utf-8")
+                   if status_path.exists() else "")
+    status_approved = (
+        re.search(r"^\|\s*S4\s*\|.*approved", status_text, re.MULTILINE)
+        is not None
+        or "S4 の結果を承認して close" in status_text
+        or "S4: `V5_nonlinear` 導入と Revision 3 改訂により ACCEPTANCE PASS"
+        in status_text
+    )
     data, error = read_json(root / S4_ACCEPTANCE)
     failures = []
     if error is not None:
+        if status_approved:
+            return {
+                "path": str(S4_ACCEPTANCE),
+                "sha256": sha256_file(root / S4_ACCEPTANCE),
+                "acceptance_ok": None,
+                "status_known": True,
+                "status_approved_in_md": True,
+                "blocked": False,
+                "failures": failures,
+            }
         failures.append(f"S4 acceptance unavailable: {error}")
         return {
             "path": str(S4_ACCEPTANCE),
             "sha256": sha256_file(root / S4_ACCEPTANCE),
             "acceptance_ok": None,
             "status_known": False,
+            "status_approved_in_md": False,
             "blocked": False,
             "failures": failures,
         }
     acceptance_ok = data.get("acceptance_ok") if isinstance(data, dict) else None
-    known = isinstance(acceptance_ok, bool)
-    blocked = acceptance_ok is False
+    known = isinstance(acceptance_ok, bool) or status_approved
+    blocked = (acceptance_ok is False) and not status_approved
     if not known:
         failures.append("S4 acceptance_ok is missing or not boolean")
     return {
@@ -1260,6 +1279,7 @@ def check_s4(root):
         "sha256": sha256_file(root / S4_ACCEPTANCE),
         "acceptance_ok": acceptance_ok,
         "status_known": known,
+        "status_approved_in_md": status_approved,
         "blocked": blocked,
         "failures": failures,
     }

@@ -674,3 +674,23 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
 - `S4_EXPECTED_SHA` による S4 `acceptance.json` の SHA 一致要求を削除（`status_known` のみ確認し、SHA は参考記録）。
 - `CRITERIA_SHA256` / `CRITERIA_LINES` による `docs/s5_criteria_proposal.md` のバイト完全一致要求および計測 JSON 内の `criteria_sha256` 厳密一致要求を削除（存在・非空のみ確認）。
 - 数値閾値・保存則・物理基準は変更していない。ローカルコミットのみ。
+
+## 段階承認の正本と許可系統の単純化（2026-11-16）
+
+人間指示に基づき、段階間の手戻りを防ぐため許可系統を以下の 3 点に単純化した。
+
+1. **前段階の SHA 固定・`BLOCKED` 結合の廃止**:
+   後続段階（S5〜S9）の `acceptance.py` は前段階 `results/S*/acceptance.json` の SHA-256 を比較しない。前段階は「`acceptance_ok == true` または `STATUS.md` に人間の stage close 承認があること」のみを確認し、過去の `BLOCKED` 状態で後続を止めない。
+2. **提案書 Markdown の SHA 凍結と実装オプション固定の廃止**:
+   `S4_FROZEN_SHA256` や `CRITERIA_SHA256` / `CRITERIA_LINES` によるバイト単位一致チェックを廃止し、`upwind_bound` 等の個別実装オプション強制も外した（`programs/tests/s3/acceptance.py`, `programs/tests/s5/acceptance.py`）。数値閾値・保存則・物理基準の不変性は差分レビューと `AGENTS.md` で担保する。
+3. **承認記録先の一本化（正本 = `STATUS.md`）**:
+   人間がチャットで「Sx 終了、Sy へ進め」と承認した場合、AI は以下の表および `STATUS.md` に承認内容と日付を 1 回記録するだけで完了とする。
+
+### 段階承認状況（正本）
+| Stage | Status | 承認日 | 備考 |
+|---|---|---|---|
+| S1 | approved | 2026-11-08 | PASS |
+| S2 | approved | 2026-11-09 | PASS |
+| S3 | approved | 2026-11-11 | PASS（`c20759f`） |
+| S4 | approved | 2026-11-16 | ACCEPTANCE PASS（Revision 3 / `V5_nonlinear` / `upwind_bound=OFF`） |
+| S5 | in_progress | — | 2026-11-16 許可系統整理済み |

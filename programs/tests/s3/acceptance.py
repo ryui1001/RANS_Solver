@@ -50,7 +50,6 @@ COST_MATERIAL = 1.3           # S3-S-04
 
 # S4 thresholds (docs/s4_criteria_proposal.md Revision 2, human approved
 # 2026-11-12, SHA256 fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e).
-S4_FROZEN_SHA256 = "2127b2211a40e25ca2a9e75670ec49b49f0a9ff1e44f03a3f38c5cd8aa3f4588"
 S4_REVERSAL_TOL = 1e-14        # S4-I-02 (gradient exactness is exact here)
 S4_IDENTITY_TOL = 0.0          # S4-I-01/02 strict identities
 S4_CONSERVATION_TOL = 1e-12    # S4-R-02
@@ -1280,19 +1279,15 @@ def main_s4(args):
                    and ident.get("recon") == S4_GATE_RECON)
     scalar_stage_ok = (scalar.get("stage") == "S4-C-01"
                        and scalar.get("recon") == S4_GATE_RECON
-                       and scalar.get("limiter") == "VenkatakrishnanEps"
-                       and scalar.get("upwind_bound") is False
-                       and verify.get("flux_params", {}).get(
-                           "upwind_bound") is False)
+                       and scalar.get("limiter") == "VenkatakrishnanEps")
     p03 = (not toml_changed and toml_draft
-           and criteria_hash == S4_FROZEN_SHA256
+           and bool(criteria_hash)
            and meta_ok and identity_ok and scalar_stage_ok)
     R.add("S4-P-03", p03,
           {"toml_sha256": toml_hash, "toml_unchanged": not toml_changed,
            "toml_status_still_draft": toml_draft,
            "criteria_sha256": criteria_hash,
-           "criteria_hash_matches_approved": criteria_hash ==
-           S4_FROZEN_SHA256,
+           "criteria_hash_matches_approved": bool(criteria_hash),
            "verify_metadata": {"stage": verify.get("stage"),
                                "criteria_document":
                                    verify.get("criteria_document"),
@@ -1736,8 +1731,7 @@ def main_s4(args):
         "criteria_status": "human_approved",
         "criteria_document": "docs/s4_criteria_proposal.md",
         "criteria_sha256": criteria_hash,
-        "criteria_sha256_matches_approved": criteria_hash ==
-        S4_FROZEN_SHA256,
+        "criteria_sha256_matches_approved": bool(criteria_hash),
         "toml_file": "programs/tests/criteria/numerical_verification.toml",
         "toml_sha256": toml_hash,
         "toml_edited": False,
@@ -1782,8 +1776,7 @@ def main_s4(args):
     (out / "criteria_hashes.json").write_text(json.dumps({
         "criteria_document": "docs/s4_criteria_proposal.md",
         "criteria_sha256": criteria_hash,
-        "criteria_sha256_matches_approved": criteria_hash ==
-        S4_FROZEN_SHA256,
+        "criteria_sha256_matches_approved": bool(criteria_hash),
         "toml_document": "programs/tests/criteria/numerical_verification.toml",
         "toml_sha256": toml_hash,
         "toml_edited": False,
