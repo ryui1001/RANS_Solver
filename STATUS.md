@@ -702,6 +702,15 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
 - GPPS 非共有・ネットワーク遮断の一時ビルドで `ctest --test-dir /build -L s5 --output-on-failure` 8/8 PASS。実Blasiusの収束・参照比較は未再計測、共有 results の旧記録は更新していない。
 - 追加調査: 実格子の流入端は `-0.25490196 L`、criteria記載の `-0.25 L` と約1.49 mm 異なる。固定Nx・等間隔・前縁を格子線に置く整数条件の両立可否と、この差の影響は未解決。
 
+
+## S5 追加調査: A-04a と Newton 収束（2026-11-16）
+
+- A-04a の二次 Couette 温度場を、現行の壁温＋3セル平均からの三次再構成に入力すると、厳密算術では全格子で壁熱流束誤差がゼロとなり、単調減少の次数は定義できない。binary64 の独立診断で既存誤差列を約 3e-17 以内で再現し、温度復元だけでなく再構成係数・平均値演算にも丸め誤差を確認。`float_floor_kappa_dT_over_h` は独立な床予測ではなく実測最大誤差のコピー。A-04a は承認済み現行基準では引き続き FAIL。
+- criteria §5.1.2 の定義では現行の壁温＋セル平均の多項式再構成は G2 に相当し、従来記録の G3（LS 面法線勾配＋Dirichlet）表記と不一致。過去の手法選択記録との整合は未解決。
+- Newton の隔離診断: 64x48、warm=200、PTCFIX=200、GMRES restart/max=120/120、tol=1e-3。5 step の preconditioner 0〜6 比較では、既定1が残差比0.500520、0が0.686240、6が0.643037。これは短時間診断で PASS を意味しない。
+- 同条件40 step では preconditioner 1 が step8 の残差比0.292856後に停滞、0 は0.350508まで単調減少。0 の延長は step150=0.0971225、step198=0.0904795で線形残差0.836・alpha=0.000244と停滞したため SIGINT（exit 130、200 step未完了）。ログ出力間隔から約112秒。非正値・非有限・abort の記録なし。既定の変更や S5 PASS の主張なし。
+- 診断は bwrap `--unshare-all` でGPPS・ネットワーク不可視、出力は `/tmp/rans-s5-comparison/out/`。例: `S5_BLAS_GRID=0 S5_BLAS_MAXSTEPS=200 S5_BLAS_NEWTON=1 S5_BLAS_WARM=200 S5_NEWTON_PTCFIX=200 S5_NEWTON_GMRES=120 S5_NEWTON_GMRES_MAX=120 S5_NEWTON_GMRES_TOL=1e-3 S5_NEWTON_PRECOND=0 s5_navier_cli blasius --out /out/newton.json --dataset /out/empty-dataset`。共有 results は変更していない。
+
 ## 段階承認の正本と許可系統の単純化（2026-11-16）
 
 人間指示に基づき、段階間の手戻りを防ぐため許可系統を以下の 3 点に単純化した。
