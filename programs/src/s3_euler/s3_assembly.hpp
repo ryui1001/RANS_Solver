@@ -54,7 +54,28 @@ class ResidualAssembler {
   void build_stencils();
   void build_gradient_stencils();
   void build_face_distances();
+  void build_accumulation_links();
   void compute_primitive_gradients(const FluxParams& params);
+  // Threaded gradient/limiter sweep; defined in s3_parallel.cpp and only called
+  // when threads_ > 1. Writes one distinct cell_lim_/prim_grad_ entry per
+  // iteration and reads immutable inputs, so it carries no reduction and is
+  // bitwise identical to the serial sweep.
+  void compute_primitive_gradients_parallel(const FluxParams& params);
+  // Two-pass parallel assembly (threads_ > 1 only), defined in s3_parallel.cpp
+  // and kept out of line: inlining the parallel copy of the face loop into
+  // assemble() made assemble() grow from 6596 to 8438 bytes and cost the serial
+  // path 15% (measured, V6_128).
+  //
+  // It carries its own per-face evaluation instead of sharing the serial
+  // loop's lambda. Sharing looked tidier, but a body with two callers is
+  // inlined differently by GCC: the serial loop then lost 1.4% (shared
+  // out-of-line function) to 5.3% (shared lambda) even though the arithmetic is
+  // identical. Each loop now has exactly one caller again, so the serial path
+  // keeps its original code generation. The two bodies are the same text on
+  // purpose; s4-bench (V5_256/V6_64/V6_128 checksums) pins their equivalence.
+  [[gnu::noinline]] const std::vector<s2::Flux>& assemble_two_pass(
+      const std::vector<s2::Conservative>& states, FluxScheme scheme,
+      const FluxParams& params, s2::Diagnostics& diag);
   void cache_face_normals();
   bool scan_contact(const std::vector<s2::Conservative>& states);  // initial only
 
@@ -81,6 +102,23 @@ class ResidualAssembler {
   std::vector<double> d_same_;          // (face_c - cell_c(neighbour)) . n
   std::vector<double> d_periodic_;      // periodic neighbour distance
   bool face_distances_built_ = false;
+  // Thread count for the per-cell sweeps and the two-pass face assembly.
+  // 1 (the default) keeps the historical fused serial face loop; S3_THREADS
+  // opts into the parallel path, which is bitwise identical (see
+  // build_accumulation_links()).
+  int threads_ = 1;
+  // Two-pass accumulation, used only when threads_ > 1. The links of one cell
+  // list exactly the contributions the serial face loop would add to it, in
+  // the serial order: regular faces in ascending face index, then periodic
+  // exchanges in ascending exchange index. sign is +1 for the owner/cell_a and
+  // -1 for the neighbour/cell_b, so the per-cell sum reproduces the serial
+  // accumulation bitwise.
+  bool links_built_ = false;
+  std::vector<int> link_start_;          // CSR offsets, one per cell + 1
+  std::vector<int> link_index_;          // face index, or -(exchange index)-1
+  std::vector<signed char> link_sign_;
+  std::vector<s2::Flux> face_flux_;      // per-face flux, parallel path
+  std::vector<s2::Flux> exchange_flux_;  // per periodic pair, parallel path
   // Evaluated once from the initial state; never re-scanned from later stages.
   bool initial_contact_mode_ = false;
   bool initial_contact_scanned_ = false;

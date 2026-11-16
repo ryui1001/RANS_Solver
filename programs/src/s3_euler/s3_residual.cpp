@@ -18,8 +18,11 @@
 #include "s3_euler.hpp"
 
 #include <array>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "s3_assembly.hpp"
@@ -32,6 +35,38 @@ namespace {
 [[noreturn]] void fail(S3ErrCode code, const std::string& msg,
                        const std::string& ctx) {
   throw S3Error(code, msg, ctx);
+}
+
+// Thread count for the per-cell sweeps of the residual assembly (primitive
+// conversion in assemble() and the primitive-gradient sweep in
+// compute_primitive_gradients()). Those loops write one distinct element per
+// iteration and only read immutable inputs, so they contain no reduction and
+// the result is bitwise independent of the thread count. The face/residual
+// sweep keeps its serial accumulation order, which *is* bitwise relevant.
+//
+// Default: 1 -> the historical serial behaviour, so the S3/S4 gate runs and the
+// recorded checksums are unaffected. Override with the environment variable
+// S3_THREADS=<n>; it is parsed once (function-local static), a malformed value
+// falls back to 1, and the result is clamped to [1, hardware_concurrency].
+// Deliberately not omp_get_max_threads()/OMP_NUM_THREADS, so an unrelated
+// OpenMP-aware environment cannot change the numerical output. Without OpenMP
+// (-fopenmp absent) the pragmas below are compiled out and this is serial.
+int cell_threads() {
+  static const int threads = [] {
+    long long want = 1;
+    if (const char* env = std::getenv("S3_THREADS")) {
+      char* end = nullptr;
+      errno = 0;
+      const long long parsed = std::strtoll(env, &end, 10);
+      if (end != env && errno == 0) want = parsed;
+    }
+    const unsigned hw = std::thread::hardware_concurrency();
+    const long long upper = hw > 0 ? static_cast<long long>(hw) : 1LL;
+    if (want < 1) want = 1;
+    if (want > upper) want = upper;
+    return static_cast<int>(want);
+  }();
+  return threads;
 }
 
 void check_finite_flux(const s2::Flux& f, const char* where, long long index) {
@@ -108,6 +143,7 @@ ResidualAssembler::ResidualAssembler(const s2::MeshView& view,
   d_periodic_.assign(bc_.periodic.size(), 0.0);
   prim_.resize(static_cast<std::size_t>(view.n_cells));
   residual_.assign(static_cast<std::size_t>(view.n_cells), s2::Flux{});
+  threads_ = cell_threads();
 }
 
 ResidualAssembler::ResidualAssembler(const s2::MeshView& view,
@@ -343,24 +379,37 @@ void ResidualAssembler::compute_primitive_gradients(const FluxParams& params) {
   // Zero-filling every stage is unnecessary: unusable stencils keep stale
   // values that no face reads (the face loop checks usable()).
   if (prim_grad_.size() != nc) prim_grad_.assign(nc, {});
+  auto init_h = [this](long long c) {
+    h_cell_[static_cast<std::size_t>(c)] =
+        std::cbrt(geom_->volume[static_cast<std::size_t>(c)]);
+  };
   if (h_cell_.size() != nc) {
     h_cell_.resize(nc);
-    for (std::size_t c = 0; c < nc; ++c)
-      h_cell_[c] = std::cbrt(geom_->volume[c]);
+    for (long long c = 0; c < view_.n_cells; ++c) init_h(c);
   }
+  // Validate the limiter configuration once, before the sweep, so the common
+  // per-cell path cannot throw: build_cell_geometry() has already rejected
+  // non-positive volumes, so cbrt(V) > 0 there. The threaded sweep additionally
+  // guards its per-cell body (a caller can still supply a CellGeometry whose
+  // volumes violate that), see compute_primitive_gradients_parallel().
+  (void)make_cell_limiter(params.limiter, params.limiter_k, 1.0);
   cell_lim_.resize(nc);
-  for (std::size_t c = 0; c < nc; ++c)
-    cell_lim_[c] = make_cell_limiter(params.limiter, params.limiter_k,
-                                     h_cell_[c]);
+  auto make_lim = [this, &params](long long c) {
+    cell_lim_[static_cast<std::size_t>(c)] = make_cell_limiter(
+        params.limiter, params.limiter_k,
+        h_cell_[static_cast<std::size_t>(c)]);
+  };
   // One stencil sweep producing all five primitive gradients. The per-component
   // accumulation order (k ascending, then the inv row product) is identical to
   // apply_gradient_stencil, so the result is bitwise unchanged. Self entries
   // (a periodic pair whose image is the cell itself) have dq == 0 by
   // construction; skipping them cannot change the sum, while their geometric
-  // offsets still contribute to the precomputed A^T A inverse.
-  for (long long c = 0; c < view_.n_cells; ++c) {
+  // offsets still contribute to the precomputed A^T A inverse. Cells are
+  // independent (each writes only prim_grad_[c]), so the sweep is bitwise
+  // independent of the thread count.
+  auto grad_cell = [this](long long c) {
     const GradientStencil& st = grad_stencil_[static_cast<std::size_t>(c)];
-    if (!st.usable()) continue;
+    if (!st.usable()) return;
     const s2::Primitive& qc = prim_[static_cast<std::size_t>(c)];
     double b[3][5] = {{0.0, 0.0, 0.0, 0.0, 0.0},
                       {0.0, 0.0, 0.0, 0.0, 0.0},
@@ -385,6 +434,17 @@ void ResidualAssembler::compute_primitive_gradients(const FluxParams& params) {
         gv[q][i] = st.inv[static_cast<std::size_t>(3 * i + 0)] * b[0][q] +
                    st.inv[static_cast<std::size_t>(3 * i + 1)] * b[1][q] +
                    st.inv[static_cast<std::size_t>(3 * i + 2)] * b[2][q];
+  };
+  // Threaded sweep, per-cell independent (s3_parallel.cpp). Every cell writes
+  // only its own prim_grad_/cell_lim_ entry, so the result is bitwise
+  // independent of the thread count.
+  if (threads_ > 1 && !limiter_diag_enabled()) {
+    compute_primitive_gradients_parallel(params);
+    return;
+  }
+  for (long long c = 0; c < view_.n_cells; ++c) {
+    make_lim(c);
+    grad_cell(c);
   }
 }
 
@@ -502,9 +562,19 @@ const std::vector<s2::Flux>& ResidualAssembler::assemble(
 
   const std::size_t nc = static_cast<std::size_t>(view_.n_cells);
   if (prim_.size() != nc) prim_.resize(nc);
-  for (std::size_t c = 0; c < nc; ++c)
-    prim_[c] = detail::to_primitive_unchecked(states[c], gas_);
   if (residual_.size() != nc) residual_.resize(nc);
+  // Two-pass parallel assembly (S3_THREADS > 1 and no limiter diagnostics): it
+  // redoes the primitive conversion, the residual reset and the gradient sweep
+  // itself, under threads, then accumulates in the serial order. The serial
+  // path below is unchanged and stays bitwise identical (the equivalence is
+  // documented in build_accumulation_links(), s3_parallel.cpp).
+  if (threads_ > 1 && !limiter_diag_enabled())
+    return assemble_two_pass(states, scheme, params, diag);
+  // Per-cell conversion: each iteration writes only prim_[c] and reads the
+  // shared, already-validated `states` plus the immutable gas.
+  for (long long c = 0; c < view_.n_cells; ++c)
+    prim_[static_cast<std::size_t>(c)] = detail::to_primitive_unchecked(
+        states[static_cast<std::size_t>(c)], gas_);
   std::fill(residual_.begin(), residual_.end(), s2::Flux{});
 
   const bool use4 =
