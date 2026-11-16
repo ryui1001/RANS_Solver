@@ -367,6 +367,18 @@ add_test(NAME s5_blasius_cli
 set_tests_properties(s5_blasius_cli PROPERTIES
   LABELS s5 PASS_REGULAR_EXPRESSION "\"wrong_tags\":0")
 
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME s5_blasius_grid_labels
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_blasius_grid_labels.py
+          $<TARGET_FILE:s5_navier_cli>
+          ${CMAKE_CURRENT_SOURCE_DIR}/../datasets/benchmarks/nasa_grc_laminar_flat_plate
+          ${CMAKE_CURRENT_BINARY_DIR}/blasius_grid_labels.json)
+set_tests_properties(s5_blasius_grid_labels PROPERTIES
+  LABELS s5
+  PASS_REGULAR_EXPRESSION "PASS: reference/C-06 labels follow the finest grid"
+  TIMEOUT 200)
+
 # The full S5 acceptance driver (programs/tests/s5/acceptance.py) re-reads the
 # saved JSON and the criteria hash; it is run after `ctest -L s5` and is not
 # registered recursively.

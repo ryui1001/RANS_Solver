@@ -1426,6 +1426,11 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   }
 
   const GridResult& finest = grids.back();
+  const std::string measurement_grid =
+      std::to_string(finest.nx) + "x" + std::to_string(finest.ny);
+  // R-07 values are component-wise maxima over the selected grid set.
+  const std::string r07_grid_label =
+      grids.size() == 1 ? measurement_grid : "all_grids";
 
   // Decomposition (proposal §1.6). All are record fields; the gate does not
   // consume them. Estimates are labelled in the JSON keys.
@@ -1678,7 +1683,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "],";
 
   s << "\"reference_comparison\":{";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << measurement_grid << "\",";
   s << "\"e_max_u\":" << o.num(finest.e_max_u) << ",";
   s << "\"e_l2_u\":" << o.num(finest.e_l2_u) << ",";
   s << "\"e_max_cf\":" << o.num(finest.e_max_cf) << ",";
@@ -1811,7 +1816,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"u_e_L2\":" << o.num(finest.e_l2_u) << ",";
   s << "\"converged\":" << B(finest.converged) << ",";
   s << "\"refreshed\":" << B(finest.refreshed) << ",";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << measurement_grid << "\",";
   s << "\"thresholds\":{\"e_max\":" << o.num(0.02)
     << ",\"e_l2\":" << o.num(0.01) << "}";
   s << "},";
@@ -1822,7 +1827,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"cf_e_L2\":" << o.num(finest.e_l2_cf) << ",";
   s << "\"converged\":" << B(finest.converged) << ",";
   s << "\"refreshed\":" << B(finest.refreshed) << ",";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << measurement_grid << "\",";
   s << "\"thresholds\":{\"e_max\":" << o.num(0.03)
     << ",\"e_l2\":" << o.num(0.02) << "}";
   s << "},";
@@ -1853,7 +1858,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"d_mass\":" << o.num(worst_mass) << ",";
   s << "\"d_mom\":" << o.num(worst_mom) << ",";
   s << "\"d_energy\":" << o.num(worst_energy) << ",";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << r07_grid_label << "\",";
   s << "\"per_grid\":[";
   for (std::size_t gi = 0; gi < grids.size(); ++gi) {
     const GridResult& r = grids[gi];
