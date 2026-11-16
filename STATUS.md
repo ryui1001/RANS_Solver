@@ -711,6 +711,14 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
 - 同条件40 step では preconditioner 1 が step8 の残差比0.292856後に停滞、0 は0.350508まで単調減少。0 の延長は step150=0.0971225、step198=0.0904795で線形残差0.836・alpha=0.000244と停滞したため SIGINT（exit 130、200 step未完了）。ログ出力間隔から約112秒。非正値・非有限・abort の記録なし。既定の変更や S5 PASS の主張なし。
 - 診断は bwrap `--unshare-all` でGPPS・ネットワーク不可視、出力は `/tmp/rans-s5-comparison/out/`。例: `S5_BLAS_GRID=0 S5_BLAS_MAXSTEPS=200 S5_BLAS_NEWTON=1 S5_BLAS_WARM=200 S5_NEWTON_PTCFIX=200 S5_NEWTON_GMRES=120 S5_NEWTON_GMRES_MAX=120 S5_NEWTON_GMRES_TOL=1e-3 S5_NEWTON_PRECOND=0 s5_navier_cli blasius --out /out/newton.json --dataset /out/empty-dataset`。共有 results は変更していない。
 
+
+## S5 作業: Newton 前処理の尺度整合（2026-11-16）
+
+- GMRES は行・列スケールされた系を解くが、LU-SGS 系（mode 2–4）と壁法線 line（mode 5）の右前処理にはその逆変換が欠けていた。生空間の近似逆の前後に行・列スケールの逆変換を適用。mode 0/1/6 の既存動作と既定値は保持し、criteria は無変更。
+- 独立した既知行列によるdispatch・変換テストを追加。旧raw mapは期待と誤差0.903396で RED、修正後は GREEN。NaN/Inf 拒否とmode 0/1/6の旧式一致も確認。
+- 64x48、warm=200、PTC=200、GMRES=120/120、tol=1e-3の mode 2 診断は修正後200 stepで残差比0.00398021、線形残差0.00165、全step alpha=1、非abort・非有限なし、約67.8秒。step capで未収束（基準1e-8）。mode 5 は短時間比較で改善せず。正式結果や既定値は更新していない。
+- GPPS 非共有・ネットワーク遮断の一時ビルドで `ctest --test-dir /build -L s5 --output-on-failure` は 9/9 PASS（Blasius は40-step smoke）。既存narrowing警告2件あり。
+
 ## 段階承認の正本と許可系統の単純化（2026-11-16）
 
 人間指示に基づき、段階間の手戻りを防ぐため許可系統を以下の 3 点に単純化した。

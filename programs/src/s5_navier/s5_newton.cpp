@@ -915,30 +915,14 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         std::getenv("S5_NEWTON_PRECOND") ? std::atoi(std::getenv("S5_NEWTON_PRECOND")) : 1;
     pre.mode = (precond == 3) ? 1 : ((precond == 4) ? 2 : 0);
     auto papply = [&](const Vec& v, Vec& out) {
-      // Right preconditioner for the column-scaled, row-scaled operator
-      // A = S J D.  Its diagonal is row_w[c] * diag(J)_kk * scale[k], so the
-      // Jacobi inverse must divide by all three factors.  The row_w factor
-      // was previously missing, which made the Jacobi preconditioner
-      // inconsistent with the row-scaled system (GMRES then stalled at
-      // lin_res~1 while the unpreconditioned solve still made progress).
-      if (precond == 0) {
-        out = v;
-      } else if (precond == 1) {
-        pre.apply_scalar(v, out);
-        for (std::size_t c = 0; c < nc; ++c)
-          for (int k = 0; k < NV; ++k)
-            out[NV * c + k] /= row_w[c] * scale[k];
-      } else if (precond == 6) {
-        // Block-Jacobi: out = row_w^-1 * Dcol^-1 * J_cc^-1 v.
-        pre.apply_block(v, out);
-        for (std::size_t c = 0; c < nc; ++c)
-          for (int k = 0; k < NV; ++k)
-            out[NV * c + k] /= row_w[c] * scale[k];
-      } else if (precond == 5) {
-        pre.apply_line(v, out);
-      } else {
-        pre.apply(v, out);
-      }
+      // Right preconditioner for A = S J D. The shared dispatch helper keeps
+      // the production mode selection testable and applies the S,D factors.
+      newton_detail::apply_newton_preconditioner(
+          precond, v, out, row_w, scale, NV,
+          [&](const Vec& rhs, Vec& result) { pre.apply_scalar(rhs, result); },
+          [&](const Vec& rhs, Vec& result) { pre.apply_block(rhs, result); },
+          [&](const Vec& rhs, Vec& result) { pre.apply(rhs, result); },
+          [&](const Vec& rhs, Vec& result) { pre.apply_line(rhs, result); });
     };
 
     // Right-preconditioned product of the row-scaled PTC system. For
