@@ -606,3 +606,32 @@ A-02 は本記録の対象外で、未着手・未変更。criteria・閾値・`
   そのため S4 gate の再実行・`results/S4` の差替えは行っていない（S4 は BLOCKED のまま）。
   OFF を本番既定にする変更も未実施（`pending_human_decision` のまま）。
 - 残課題: S4-A-02（未着手）。S5-P-05 と `s5_pass_claimable` の矛盾も未解決。
+
+### S4 本番既定の方針: `upwind_bound = OFF`（文書上の規定、2026-11-16）
+
+人間がチャットで「文書で OFF 規定に変更する」と指示した。**文書のみの変更**。
+コード・既定値（`muscl2_upwind_bound = true`）・`acceptance.py`・`results/S4`・
+`docs/s4_criteria_proposal.md`（frozen SHA `fc7b920b…`）は変更していない。
+S4 の gate 判定は BLOCKED のまま（A-02 未解決、`S4-P-03` が ON を要求する点も未改訂）。
+A-02 は本件の対象外で未着手。
+
+規定: S4 の MUSCL2 + VK-ε（K=1.0）の本番既定は `upwind_bound = OFF`。
+
+理由（測定前の選択規則「ON 優先、ON 失敗かつ OFF が通る場合のみ OFF」に沿う）:
+- 導入目的（ac9ef24）: 局所極値のスロープを 0 にして scalar 最大値原理を守る。
+  これは strict な旧 S4-C-01 に対応していた。criteria §15 で C-01 は C-01a/b（`C_obs<=1`、
+  `ov` の減衰）に改訂され、厳密な最大値原理は要件でなくなった。
+- 副作用: 滑らかな極値で 1 次精度化し、A-03/A-05/E-01/C-03 が fail（ON）。
+- OFF の結果: C-03/A-03/A-05/E-01 が pass（docs/s4_implementation.md の測定）。
+  C-02（V2/V3、`verify_vkeps_off.json` を gate の判定式で再評価）は pass（ON と同一値）。
+  C-01a/b（`upwind_bound` を OFF にした作業用コピーで測定、gate の判定式を適用）は pass:
+  bump ov 5.42e-4/1.46e-5/0、C_obs 0.032/0.0034/0。方形波 ov 8.20e-3/4.64e-3（減衰比 0.57 <= 0.75）、
+  C_obs 0.52/0.59。原本ソースは未変更で、結果は gate の記録には入れていない。
+
+制約・注意:
+- OFF は改訂後 C-01 が許す範囲の overshoot を許す（方形波 ov は ON 比で約 8% 大）。
+  厳密な単調性が必要な用途（衝撃波・強い不連続、後続段階の安定性）では ON を再検討する。
+  S4 の検証範囲にはそうした流れは含まれない。
+- OFF でも A-02 は fail（V5 `p_obs` 1.676 vs 1.9）。
+- 実コード既定の変更、gate の OFF 構成での再実行、`S4-P-03` / S5-P-05 の整合は、
+  別途 criteria・gate 改訂の人間承認が必要（未実施）。
