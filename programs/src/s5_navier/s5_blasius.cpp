@@ -445,6 +445,7 @@ struct FASLevel {
 
 std::unique_ptr<FASLevel> make_fas_level(int nx, int ny, const Cond& c,
                                          double x_cluster,
+                                         const std::vector<double>& eta,
                                          const s2::Conservative& u0) {
   auto lv = std::make_unique<FASLevel>();
   lv->nx = nx;
@@ -458,7 +459,7 @@ std::unique_ptr<FASLevel> make_fas_level(int nx, int ny, const Cond& c,
   spec.L = c.L;
   spec.U = c.U;
   spec.nu = c.nu;
-  spec.eta = eta_nodes(ny);
+  spec.eta = eta;
   spec.x_cluster = x_cluster;
   lv->mesh = std::make_unique<Mesh>(make_flat_plate_mesh(spec));
   Options opts;
@@ -733,15 +734,27 @@ bool run_fas(std::vector<s2::Conservative>& states, const Cond& c, int nx,
   }();
 
   std::vector<std::unique_ptr<FASLevel>> lev;
+  // Nested y-nodes: coarse level l uses every 2^l-th fine eta node.  Re-running
+  // eta_nodes(ny/2) produces a *different* wall-normal distribution, which made
+  // the coarse discretisation diverge strongly from the fine one (measured FAS
+  // tau >> restricted fine residual).  Nesting keeps the hierarchy consistent.
+  const std::vector<double> eta_fine = eta_nodes(ny);
   int lnx = nx;
   int lny = ny;
-  lev.push_back(make_fas_level(lnx, lny, c, x_cluster, u0));
+  int stride = 1;
+  auto eta_for = [&](int stride_l) {
+    std::vector<double> e;
+    for (int j = 0; j <= ny; j += stride_l) e.push_back(eta_fine[std::size_t(j)]);
+    return e;
+  };
+  lev.push_back(make_fas_level(lnx, lny, c, x_cluster, eta_for(stride), u0));
   if (lev.front()->u.size() == states.size()) lev.front()->u = states;
   for (int l = 0; l < 3; ++l) {
     if (lev.back()->nx < 16 || lev.back()->ny < 10) break;
     lnx = std::max(8, lev.back()->nx / 2);
     lny = std::max(6, lev.back()->ny / 2);
-    lev.push_back(make_fas_level(lnx, lny, c, x_cluster, u0));
+    stride *= 2;
+    lev.push_back(make_fas_level(lnx, lny, c, x_cluster, eta_for(stride), u0));
     build_fine_to_coarse(*lev[lev.size() - 2], *lev.back());
   }
 

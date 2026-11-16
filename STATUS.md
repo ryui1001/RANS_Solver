@@ -556,6 +556,8 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   補正成分は主に wall-normal 運動量（相対 0.45）で、連続式の残差を増幅する。
 - 対照: 補正の符号反転（`damp=-1`、ratio 357）も、双一次 prolongation
   (`S5_FAS_PROL=1`、20 cycle で 1.7e5) も発散。単純な符号・転送次数の問題ではない。
+- 対照: 粗格子の y 節点を細格子の偶数番号に限定した**入れ子格子**版も同様に発散
+  （4 cycle で ratio 265、補正成分は依然 wall-normal 運動量が主）。
 - 判断: 現行の離散化（Upwind4 + LS 勾配 + 特性 BC、壁法線勾配支配の層）に対し、
   2 倍粗い層の粗格子補正は fine の滑らかな誤差を近似できていない。FAS は
   **opt-in の未成立機能**として残し、既定経路には使わない。閾値・gate・
