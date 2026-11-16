@@ -1,5 +1,7 @@
 # STATUS — GitHub復元後（2026-11-06）
 
+最新状態は末尾の段階承認状況（正本）テーブルを参照。
+
 GitHub https://github.com/ryui1001/RANS_Solver.git からcb01781を復元。
 これは事故前の最新状態ではなく、鍵・loopctl廃止前の古い時点。
 運転停止中。承認/起動状態を事故前から継承したとは扱わない。
@@ -563,7 +565,7 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
   **opt-in の未成立機能**として残し、既定経路には使わない。閾値・gate・
   criteria・`acceptance.py` は変更せず、非収束を隠さない。
 
-### 最終状態
+### 最終状態（2026-11-15 時点・S4 解消前）
 - 既定は LU-SGS 疑似時間。`results/S5/blasius.json` は上記の正直な 100k step
   ベースラインのまま（`converged=false`）。C-06/R-07 は fail のまま、
   A-04a は浮動小数床で原理的に fail、S4 は **BLOCKED**（§10 により S5 PASS を
