@@ -496,7 +496,7 @@ std::string run_s4_identity_json() {
   muscl.recon = Reconstruction::MUSCL2;
   muscl.limiter = Limiter::VenkatakrishnanEps;
   muscl.limiter_k = 1.0;
-  muscl.muscl2_upwind_bound = true;
+  muscl.muscl2_upwind_bound = false;
   validate_flux_params(muscl);
 
   s1::Json j;
@@ -756,7 +756,7 @@ std::string run_s4_scalar_advection_json() {
   j.key("limiter"); j.value("VenkatakrishnanEps");
   j.key("limiter_k"); j.value(1.0);
   j.key("limiter_h"); j.value("dx");
-  j.key("upwind_bound"); j.value(true);
+  j.key("upwind_bound"); j.value(false);
   j.key("phi_formula"); j.value("(r^2+2r+eta2)/(r^2+r+2+eta2)");
   j.key("cfl"); j.value(0.4);
   j.key("t_final"); j.value(1.0);
@@ -779,7 +779,7 @@ std::string run_s4_scalar_advection_json() {
     for (int n : ns) {
       const ScalarCaseResult b =
           run_scalar_case(n, 1.0, square, Limiter::VenkatakrishnanEps, 1.0,
-                          true);
+                          false);
       const bool obs_ok = b.c_obs <= c_h2;
       const bool decay_ok =
           first || (b.ov <= ov_decay * prev_ov + ov_floor);

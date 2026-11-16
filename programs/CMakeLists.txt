@@ -290,7 +290,7 @@ set_tests_properties(s4_scalar_advection_cli PROPERTIES
 
 add_test(NAME s4_verification_full
   COMMAND s3_euler_cli verify --recon MUSCL2
-          --limiter vk-eps --upwind-bound on
+          --limiter vk-eps --upwind-bound off
           --unit-cube ${S1_BIN}/unit_cube_s3.cgns
           --out ${CMAKE_CURRENT_SOURCE_DIR}/../results/S4/verify.json)
 set_tests_properties(s4_verification_full PROPERTIES

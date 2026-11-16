@@ -1281,7 +1281,9 @@ def main_s4(args):
     scalar_stage_ok = (scalar.get("stage") == "S4-C-01"
                        and scalar.get("recon") == S4_GATE_RECON
                        and scalar.get("limiter") == "VenkatakrishnanEps"
-                       and scalar.get("upwind_bound") is True)
+                       and scalar.get("upwind_bound") is False
+                       and verify.get("flux_params", {}).get(
+                           "upwind_bound") is False)
     p03 = (not toml_changed and toml_draft
            and criteria_hash == S4_FROZEN_SHA256
            and meta_ok and identity_ok and scalar_stage_ok)

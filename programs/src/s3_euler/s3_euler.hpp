@@ -77,7 +77,7 @@ struct FluxParams {
   Reconstruction recon = Reconstruction::Upwind4;
   Limiter limiter = Limiter::Unset;
   double limiter_k = 1.0;             // VK-eps K, fixed at 1.0 for the gate
-  bool muscl2_upwind_bound = true;    // optional upwind ratio bound
+  bool muscl2_upwind_bound = false;   // optional upwind ratio bound (default OFF, see STATUS.md 2026-11-16)
 };
 
 struct CellGeometry {
@@ -227,7 +227,7 @@ struct VerifyOptions {
   // it. limiter_k is fixed at 1.0 for the gated VK-eps configuration.
   Limiter limiter = Limiter::Unset;
   double limiter_k = 1.0;
-  bool upwind_bound = true;
+  bool upwind_bound = false;  // default OFF (STATUS.md 2026-11-16)
   // Diagnostic only: > 0 measures the A-04 epsilon scaling at that V5 grid and
   // returns just that record. It must never overwrite the gated verify.json.
   int eps_grid = 0;
