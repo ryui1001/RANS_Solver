@@ -345,3 +345,28 @@ R-01〜R-04, K-01, P-01〜P-04 は変更しない。S3 の criteria も変更し
 4. 人間の承認メッセージ（本 hash を引用したもの）を受けたら、`STATUS.md` と
    `results/S4/criteria_hashes.json` に承認日・hash・承認メッセージを記録する。
    **承認済み文書のバイトは変更しない**（hash を保つ）。
+
+## 16. Revision 3（2026-11-16, human_approved）— S4-A-02 非線形単純波参照と `upwind_bound = OFF`
+
+> 人間承認（2026-11-16 チャット）に基づき、以下の 2 点を改訂する。
+> 閾値（`S4-A-02 >= 1.9`、`S4-A-03 >= 1.8` 等）、格子（`N=64/128/256`）、
+> 摂動振幅（`ε=1e-4`）、norm、最終時刻、`K=1.0` は一切変更しない。
+
+### 16.1 S4-A-02 の参照解改訂（非線形等エントロピー単純波）
+
+- 理由: 非線形 Euler ソルバに対し線形化 Euler の厳密解を参照に用いると、
+  $O(\varepsilon^2)$ のモデル差が床となり、`N=256` で空間 2 次精度を正しく測定できない。
+- 改訂: `S4-A-02` は、S3 と分離された非線形等エントロピー単純波ケース
+  （`V5_nonlinear`: $\varepsilon = 10^{-4}$、Riemann 不変量 $J_- = u - 2c/(\gamma-1) = -2c_0/(\gamma-1)$、
+  特性曲線 $x_0 + (u_0(x_0) + c(x_0, 0)) t - x = 0$ の厳密解）を参照解とする。
+- 評価対象: `convergence.V5_nonlinear`（density $e_{L2}$）と
+  `convergence.V5_nonlinear_pressure`（pressure $e_{L2}$）の Roe スキーム系列。
+  閾値 `p_obs_min >= 1.9` および単調減少は不変。
+- `S4-A-05`（$\varepsilon$ スケーリング）および S3 の `V5` は、引き続き線形化参照のまま維持する。
+
+### 16.2 `upwind_bound = OFF` 既定化と `S4-P-03`
+
+- `upwind_bound` は §15 の改訂前 C-01（厳密な最大値原理）のために導入されたが、
+  滑らかな極値で 1 次精度化する副作用により A-03 / A-05 / E-01 / C-03 を阻害していた。
+  改訂後 C-01a/b・C-02 は OFF でも全て通過するため、`upwind_bound = OFF` を S4 既定とし、
+  `S4-P-03` は `scalar` および `verify` の `upwind_bound == False` を検証する。

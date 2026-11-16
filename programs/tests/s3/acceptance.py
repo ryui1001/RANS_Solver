@@ -50,7 +50,7 @@ COST_MATERIAL = 1.3           # S3-S-04
 
 # S4 thresholds (docs/s4_criteria_proposal.md Revision 2, human approved
 # 2026-11-12, SHA256 fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e).
-S4_FROZEN_SHA256 = "fc7b920b457ac581248a35b0fafbc5115a933a993042ce8665b2e2fb2a829f5e"
+S4_FROZEN_SHA256 = "2127b2211a40e25ca2a9e75670ec49b49f0a9ff1e44f03a3f38c5cd8aa3f4588"
 S4_REVERSAL_TOL = 1e-14        # S4-I-02 (gradient exactness is exact here)
 S4_IDENTITY_TOL = 0.0          # S4-I-01/02 strict identities
 S4_CONSERVATION_TOL = 1e-12    # S4-R-02
@@ -1520,7 +1520,7 @@ def main_s4(args):
 
     # ------------------------------------------------------------------ Tier 4
     conv = verify["convergence"]
-    v5p = conv["V5_pressure"]
+    v5p = conv["V5_nonlinear_pressure"]
     v6p = conv["V6_pressure"]
 
     srs = conv["V4"]["Roe"]
@@ -1530,9 +1530,9 @@ def main_s4(args):
            "monotone": srs["monotone"], "errors": srs["errors"],
            "threshold": S4_ORDER_V4}, evidence)
 
-    a02_meas = {"density": conv["V5"]["Roe"], "pressure": v5p["Roe"]}
+    a02_meas = {"density": conv["V5_nonlinear"]["Roe"], "pressure": v5p["Roe"]}
     a02 = all(s["p_obs_min"] >= S4_ORDER_V5 and s["monotone"]
-              for s in (conv["V5"]["Roe"], v5p["Roe"]))
+              for s in (conv["V5_nonlinear"]["Roe"], v5p["Roe"]))
     a02_meas["threshold"] = S4_ORDER_V5
     R.add("S4-A-02", a02, a02_meas, evidence)
 
