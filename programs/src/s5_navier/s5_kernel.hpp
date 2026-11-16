@@ -106,6 +106,17 @@ inline void stress_velocity(const double n[3], const double gu[3],
     m[i] = tau[i][0] * n[0] + tau[i][1] * n[1] + tau[i][2] * n[2];
 }
 
+// Magnitude of the traction tangent to a wall. `n` is a unit wall normal and
+// `m` is the full traction tau.n; the normal component is removed before taking
+// the norm.
+inline double tangential_traction_norm(const double m[3], const double n[3]) {
+  const double mn = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
+  const double t0 = m[0] - mn * n[0];
+  const double t1 = m[1] - mn * n[1];
+  const double t2 = m[2] - mn * n[2];
+  return std::sqrt(t0 * t0 + t1 * t1 + t2 * t2);
+}
+
 // Viscous flux F_v . n (area scaled): momentum tau.n, energy (tau.u).n - q.n.
 // `u,v,w` are the face velocities used in the work term.
 inline s2::Flux visc_flux(const double n[3], double area,

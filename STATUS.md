@@ -694,6 +694,14 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
 - GPPS 非共有・ネットワーク遮断の一時ビルドで `ctest --test-dir /build -L s5 --output-on-failure` は 8/8 PASS。更新後ライブラリで再リンクした既存 kernel/mesh/operator テストは別途 3/3 PASS。初回 build は CMake 再構成前のため対象未登録で失敗、再構成後に成功。既存 narrowing 警告2件あり。
 - これは線形残差表示の修正であり、Newton の収束改善・S5 PASS を意味しない。Blasius smoke は40 step。共有 results と S5 全体の正式判定は更新していない。
 
+
+## S5 作業: Blasius の壁面せん断（2026-11-16）
+
+- C-06 の摩擦係数は壁面の粘性せん断を要求するが、従来は法線成分を含む全粘性 traction の大きさを使用していた。既存 `tau_n` の意味は保持し、接線 traction `tau_t` を追加して Blasius の Cf と摩擦速度に使用。物理 flux・criteria・閾値は変更していない。
+- 射影、解析的な混合応力を持つ壁面、Cf 補間の独立テストを追加。不正な壁面番号・座標不足を明示的に拒否。旧式で RED、修正後 GREEN を確認。
+- GPPS 非共有・ネットワーク遮断の一時ビルドで `ctest --test-dir /build -L s5 --output-on-failure` 8/8 PASS。実Blasiusの収束・参照比較は未再計測、共有 results の旧記録は更新していない。
+- 追加調査: 実格子の流入端は `-0.25490196 L`、criteria記載の `-0.25 L` と約1.49 mm 異なる。固定Nx・等間隔・前縁を格子線に置く整数条件の両立可否と、この差の影響は未解決。
+
 ## 段階承認の正本と許可系統の単純化（2026-11-16）
 
 人間指示に基づき、段階間の手戻りを防ぐため許可系統を以下の 3 点に単純化した。

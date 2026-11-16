@@ -695,6 +695,7 @@ s2::Flux Operator::wall_flux(long long face, WallMeasure& meas) const {
   meas.Q_w = qn;
   meas.W_w = -work;
   meas.tau_n = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+  meas.tau_t = detail::tangential_traction_norm(m, n);
   meas.mass_flux = out.mass;  // exact +0.0: no penetration
   meas.velocity_wall[0] = uw[0];
   meas.velocity_wall[1] = uw[1];
