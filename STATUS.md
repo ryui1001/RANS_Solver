@@ -571,3 +571,38 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
 - 変更は S5 配下のみ（`s5_blasius.cpp`, `s5_steady.cpp`, `s5_newton.cpp`,
   `s5_mesh.cpp`, `s5_operator.cpp`, `s5_navier.hpp`, `CMakeLists.txt`, STATUS）。
   S1–S4・datasets・criteria・acceptance.py は未変更。ローカルコミットのみ、push しない。
+
+## S4: `upwind_bound` の位置づけと OFF 構成の採用判断（2026-11-16）
+
+人間がチャットで「C-03 / A-03 / A-05 / E-01 は `upwind_bound off` で PASS ならよい」と承認した。
+A-02 は本記録の対象外で、未着手・未変更。criteria・閾値・`acceptance.py` は変更していない。
+
+### `upwind_bound` とは（出典: 過去の文書とコード）
+- 実装: `programs/src/s3_euler/s3_reconstruct.hpp` の `muscl2_component_lim`。
+  ON のとき、limiter に渡す勾配比 `r = (q_n - q_c)/Δ_-` を
+  `min(r, (q_c - q_up)/Δ_-)` に制限する（上流側の差分でも有界化）。
+  `Δ_- = (g·n) d` は非制限の界面増分。既定は ON（`s3_euler.hpp`: `muscl2_upwind_bound = true`）。
+- 導入: コミット 7192624（VK-ε limiter 導入時）。docs/s4_implementation.md の選択規則
+  （測定前に固定）は「ON を優先。ON が失敗し OFF が全基準を通す場合のみ OFF を使う。
+  両方失敗なら BLOCKED」。
+- 目的: 上流側と下流側の勾配が食い違う箇所で、再構成が新しい極値を作らない（TVD 的な
+  局所有界性）ようにする。限定的に有効なのは不連続・急峻な勾配（V2/V3 接触面、
+  スカラー移流 S4-C-01 の方形波）や、VK-ε で `r<=0` も評価するときの過大な増分の抑制。
+- 副作用: 滑らかな極値付近では上流差分が界面増分と逆符号になり、スロープが 0 に落ちて
+  1 次精度化する（docs/s4_implementation.md §3）。この精度低下が A-03/A-05/E-01 の
+  失敗要因。C-03 の `density_new_extremum` も ON で true だった。
+
+### 測定結果（既存、再測定なし。docs/s4_implementation.md の 5 構成表）
+| 構成 | A-03 p | A-05 | E-01 | C-03 | A-02 |
+|---|---|---|---|---|---|
+| VK-ε ON K=1 | 1.71397 (fail) | 12.5997 (fail) | 0.07970 (fail) | fail | 1.84174 (fail) |
+| VK-ε OFF K=1 | 1.97425 (pass) | 9.7054 (pass) | 0.03314 (pass) | pass | 1.67552 (fail) |
+
+### 判断と制約
+- 上記4件は OFF で基準どおり PASS（閾値・ケース・格子・K は無変更）。人間が承認済み。
+  OFF は事前の選択規則に反しない（ON 失敗かつ OFF が当該4件を通す）。
+- 凍結 gate は `S4-P-03` で scalar 段の `upwind_bound is True` を要求し、
+  S5-P-05 は `results/S4/acceptance.json` の SHA と BLOCKED を要求する。
+  そのため S4 gate の再実行・`results/S4` の差替えは行っていない（S4 は BLOCKED のまま）。
+  OFF を本番既定にする変更も未実施（`pending_human_decision` のまま）。
+- 残課題: S4-A-02（未着手）。S5-P-05 と `s5_pass_claimable` の矛盾も未解決。
