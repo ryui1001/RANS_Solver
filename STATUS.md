@@ -508,3 +508,64 @@ S4（least-squares gradient、MUSCL2、Venkatakrishnan limiter、face-normal の
 - `ctest --test-dir build -L s5 --output-on-failure` → 7/7 pass、246.7 s
 - `python3 programs/tests/s5/acceptance.py` → exit 1（not claimable、上記の正直な fail）
 - ローカルコミットのみ、push しない。datasets は read-only、sudo/Strata/GPPS/S10 なし。
+
+## 2026-11-16 追加: 収束加速の試行と不成立の記録（line-implicit / FAS）
+
+前節の後、残る fail（C-06b/c/d/e・R-07）は 3 格子すべての収束
+（`converged_all` かつ `residual_ratio≤1e-8`）と定常境界会計 `≤1e-10` が
+必要条件。そこで減速要因を実測で切り分け、承認済みの手法を最後まで試した。
+
+### 実測ベースライン（正直な記録、`results/S5/blasius.json`）
+- 既定 LU-SGS・100000 step・3 格子: `residual_ratio = 0.0503 / 0.0520 / 0.0490`、
+  `converged=false`、`record_status=incomplete_step_cap`。
+  grid0/1/2 の壁時間 313.7 / 817.8 / 2651.8 s（1 step あたり 0.0031 / 0.0082 /
+  0.0265 s）。**減衰率が格子によらずほぼ同一**（100k step で 1.3 桁）であり、
+  elliptic 低周波モードの O(1/N²) 平滑化律（1 step あたり ~-2.5e-5）が
+  律速であることを示す。1e-8 到達は grid2 で約 70 万 step（~5.2 h）に相当し、
+  残予算では不可能。
+- 対照実験（grid0, 20000 step, 他条件固定）: `S5_STEADY_CFL` = 8/30/100/400 で
+  ratio 0.48229 / 0.44712 / 0.43797 / 0.43501。CFL 増加は 1 割程度で、
+  律速は CFL でない。閾値・gate は変更していない。
+
+### line-implicit（block SGS）: 実装したが効果なし
+- `s5_steady.cpp` に壁法線 j-line の **5x5 block SGS**（`block_apply` + 前進/後退
+  sweep、対角は scalar `diagv`）を実装。scalar 結合・結合ゼロ版は発散し、
+  block 版は妥当に動作したが、grid0 20000 step で ratio `0.48215`（point LU-SGS
+  は `0.48229`）と**数値的に同一**。したがって壁法線粘性は stiffness の主因で
+  はなく、line-implicit は採用しない（`S5_STEADY_LINE` は診断用 opt-in のまま）。
+
+### Newton–Krylov: 代数レベルで破綻（既知）
+- GMRES が零ベクトルを返す（`linear res/b0 = 1`, `|dx| = 12.5`, `alpha` が
+  2^-12 に固定）。GMRES 反復 40/120・前処理・FD 摂動を変えても同じ。
+  線形代数そのものが壊れており、条件数問題ではない。既定は LU-SGS のまま。
+
+### FAS 多重格子: 実装したが不成立（本節の主要な否定的結果）
+- `s5_blasius.cpp` に FAS V-cycle を実装（`S5_FAS`、既定 off）:
+  `make_flat_plate_mesh` の解析的階層（nx,ny → nx/2,ny/2 → …）、細→粗セルの
+  座標包含マップ、体積重み状態制限、残差和制限、FAS tau
+  `rhs = R_c(bar u) - Rbar` を `Operator::Options::source`（V*S）経由で与え、
+  LU-SGS を smoother（pre/post=2, coarse=24）に使う。
+- 実測 1（freestream から）: 5 cycle で ratio 56、20 cycle で 1.45e4、
+  その後 pressure が非正で停止。**発散**。
+- 実測 2（2000 step の warm start, ratio 7.738 から）: 1 cycle で fine 残差が
+  1.05e4 → 6.1e5（**約 60 倍悪化**）。smoother 単独（補正 `damp=0`）は
+  plain smoother の軌跡と完全一致（5 cycle = 20 step で 26.81 対 26.81）なので、
+  smoother ではなく**粗格子補正の転送が原因**。
+- 実測 3（切り分け）: 粗格子 solver 自身は収束している（内部 ratio 0.90 → 0.18）。
+  tau は `Rc ≈ 5.1e4`、`Rbar ≈ 3.3e4` で、制限残差と粗残差のスケール差が大きい。
+  補正成分は主に wall-normal 運動量（相対 0.45）で、連続式の残差を増幅する。
+- 対照: 補正の符号反転（`damp=-1`、ratio 357）も、双一次 prolongation
+  (`S5_FAS_PROL=1`、20 cycle で 1.7e5) も発散。単純な符号・転送次数の問題ではない。
+- 判断: 現行の離散化（Upwind4 + LS 勾配 + 特性 BC、壁法線勾配支配の層）に対し、
+  2 倍粗い層の粗格子補正は fine の滑らかな誤差を近似できていない。FAS は
+  **opt-in の未成立機能**として残し、既定経路には使わない。閾値・gate・
+  criteria・`acceptance.py` は変更せず、非収束を隠さない。
+
+### 最終状態
+- 既定は LU-SGS 疑似時間。`results/S5/blasius.json` は上記の正直な 100k step
+  ベースラインのまま（`converged=false`）。C-06/R-07 は fail のまま、
+  A-04a は浮動小数床で原理的に fail、S4 は **BLOCKED**（§10 により S5 PASS を
+  主張しない）。
+- 変更は S5 配下のみ（`s5_blasius.cpp`, `s5_steady.cpp`, `s5_newton.cpp`,
+  `s5_mesh.cpp`, `s5_operator.cpp`, `s5_navier.hpp`, `CMakeLists.txt`, STATUS）。
+  S1–S4・datasets・criteria・acceptance.py は未変更。ローカルコミットのみ、push しない。

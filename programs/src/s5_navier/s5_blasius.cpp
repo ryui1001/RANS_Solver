@@ -27,11 +27,15 @@
 #include "s5_navier.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -370,6 +374,440 @@ const double kXl[9] = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9};
 const double kEta[7] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0};
 
 // ---------------------------------------------------------------------------
+// MEASURED DEAD END (2026-11-16): this FAS implementation is kept only as a
+// documented, opt-in (S5_FAS, default off) diagnostic.  On this discretisation
+// (Upwind4 + LS gradients + characteristic BCs) the coarse-grid correction does
+// not approximate the fine smooth error: from a 2000-step warm start (ratio
+// 7.7) one cycle raises the fine residual ~60x, and both the sign-flipped and
+// bilinear-prolongation variants diverge.  With the correction disabled
+// (S5_FAS_DAMP=0) the V-cycle reproduces the plain smoother trajectory
+// exactly, so the smoother is fine and the transfer is the failure.  The
+// default solver remains the LU-SGS pseudo-time path.
+// ---------------------------------------------------------------------------
+// FAS multigrid (opt-in via S5_FAS).  Point LU-SGS removes the high-frequency
+// error locally but leaves the elliptic low-frequency mode, whose measured
+// per-step decay (~-2.5e-5, essentially mesh independent) would need ~10^5 to
+// 10^6 steps for a residual ratio of 1e-8 on the finest grid.  FAS transfers
+// the remaining error to a geometric hierarchy of the same analytic mesh
+// family and corrects it there.  The discretisation is unchanged; only the
+// update (a coarse-grid correction appended to the smoother) is added.
+// ---------------------------------------------------------------------------
+
+// Node arrays of the analytic flat-plate family, replicating
+// make_flat_plate_mesh so a fine cell can be located inside a coarse cell
+// without storing the mesh nodes.
+struct LevelGeom {
+  std::vector<double> xn;
+  std::vector<double> yn;
+};
+
+LevelGeom flat_plate_nodes(int nx, int ny, const Cond& c, double x_cluster) {
+  LevelGeom g;
+  const int n_up = static_cast<int>(std::ceil(0.2 * nx));
+  const int n_down = nx - n_up;
+  const double dx = c.L / static_cast<double>(n_down);
+  g.xn.assign(static_cast<std::size_t>(nx) + 1, 0.0);
+  for (int i = 0; i <= n_up; ++i)
+    g.xn[static_cast<std::size_t>(i)] =
+        dx * static_cast<double>(i - n_up);
+  if (x_cluster > 0.0) {
+    const double r = 1.0 + x_cluster / static_cast<double>(n_down);
+    const double denom = std::pow(r, n_down) - 1.0;
+    for (int i = 0; i <= n_down; ++i)
+      g.xn[static_cast<std::size_t>(n_up + i)] =
+          c.L * (std::pow(r, i) - 1.0) / denom;
+  } else {
+    for (int i = 0; i <= n_down; ++i)
+      g.xn[static_cast<std::size_t>(n_up + i)] =
+          c.L * static_cast<double>(i) / n_down;
+  }
+  const std::vector<double> eta = eta_nodes(ny);
+  const double scale = std::sqrt(2.0 * c.nu * c.L / c.U);
+  g.yn.assign(static_cast<std::size_t>(ny) + 1, 0.0);
+  for (int j = 0; j <= ny; ++j)
+    g.yn[static_cast<std::size_t>(j)] =
+        eta[static_cast<std::size_t>(j)] * scale;
+  return g;
+}
+
+struct FASLevel {
+  int nx = 0;
+  int ny = 0;
+  LevelGeom geom;
+  std::unique_ptr<Mesh> mesh;
+  std::unique_ptr<Operator> op;
+  std::vector<s2::Conservative> u;
+  // Integrated target flux V*S of the coarse-grid equation R(u) = rhs.  The
+  // Operator treats Options::source as V*S, so its residual is R - rhs.
+  std::vector<s2::Flux> rhs;
+  std::vector<std::size_t> to_coarse;  // fine cell -> next coarser cell
+};
+
+std::unique_ptr<FASLevel> make_fas_level(int nx, int ny, const Cond& c,
+                                         double x_cluster,
+                                         const s2::Conservative& u0) {
+  auto lv = std::make_unique<FASLevel>();
+  lv->nx = nx;
+  lv->ny = ny;
+  lv->geom = flat_plate_nodes(nx, ny, c, x_cluster);
+  FlatPlateSpec spec;
+  spec.nx = nx;
+  spec.ny = ny;
+  spec.nz = 1;
+  spec.x_min = -0.2549 * c.L;  // recorded intent; the builder chooses dx
+  spec.L = c.L;
+  spec.U = c.U;
+  spec.nu = c.nu;
+  spec.eta = eta_nodes(ny);
+  spec.x_cluster = x_cluster;
+  lv->mesh = std::make_unique<Mesh>(make_flat_plate_mesh(spec));
+  Options opts;
+  opts.gas = c.gas;
+  opts.scheme = s3::FluxScheme::Rusanov;
+  opts.recon = s3::Reconstruction::Upwind4;
+  opts.inflow.p = c.p;
+  opts.inflow.T = c.T;
+  opts.inflow.u = c.U;
+  opts.inflow.v = 0.0;
+  opts.inflow.w = 0.0;
+  opts.p_back = c.p;
+  // The level lives on the heap, so &lv->rhs is stable for the operator's
+  // lifetime; the lambda dereferences it on every residual call.
+  const std::vector<s2::Flux>* rhs = &lv->rhs;
+  opts.source = [rhs](long long cell, const s2::Conservative&) {
+    const std::size_t i = static_cast<std::size_t>(cell);
+    return i < rhs->size() ? (*rhs)[i] : s2::Flux{};
+  };
+  lv->u.assign(static_cast<std::size_t>(lv->mesh->n_cells), u0);
+  lv->rhs.assign(static_cast<std::size_t>(lv->mesh->n_cells), s2::Flux{});
+  lv->op = std::make_unique<Operator>(*lv->mesh, c.gas, opts);
+  return lv;
+}
+
+std::size_t locate_cell(const std::vector<double>& nodes, double v) {
+  const std::size_t ncell = nodes.size() - 1;
+  if (ncell == 0) return 0;
+  if (v <= nodes.front()) return 0;
+  if (v >= nodes.back()) return ncell - 1;
+  const auto it = std::upper_bound(nodes.begin(), nodes.end(), v);
+  const std::size_t k = static_cast<std::size_t>(it - nodes.begin()) - 1;
+  return k < ncell ? k : ncell - 1;
+}
+
+// Fine-to-coarse cell map by coordinate containment (piecewise-constant
+// transfer, which is all a cell-centred FAS correction needs).
+void build_fine_to_coarse(FASLevel& fine, const FASLevel& coarse) {
+  const std::size_t nxf = static_cast<std::size_t>(fine.nx);
+  const std::size_t nxc = static_cast<std::size_t>(coarse.nx);
+  fine.to_coarse.assign(static_cast<std::size_t>(fine.mesh->n_cells), 0);
+  for (int j = 0; j < fine.ny; ++j) {
+    const double yc =
+        0.5 * (fine.geom.yn[static_cast<std::size_t>(j)] +
+               fine.geom.yn[static_cast<std::size_t>(j) + 1]);
+    const std::size_t jc = locate_cell(coarse.geom.yn, yc);
+    for (int i = 0; i < fine.nx; ++i) {
+      const double xc =
+          0.5 * (fine.geom.xn[static_cast<std::size_t>(i)] +
+                 fine.geom.xn[static_cast<std::size_t>(i) + 1]);
+      const std::size_t ic = locate_cell(coarse.geom.xn, xc);
+      fine.to_coarse[static_cast<std::size_t>(i) +
+                     nxf * static_cast<std::size_t>(j)] = ic + nxc * jc;
+    }
+  }
+}
+
+// Volume-weighted state restriction.
+void restrict_state(const FASLevel& fine, FASLevel& coarse) {
+  const std::size_t ncc = static_cast<std::size_t>(coarse.mesh->n_cells);
+  std::vector<double> wsum(ncc, 0.0);
+  std::vector<s2::Conservative> acc(ncc, s2::Conservative{});
+  for (std::size_t c = 0; c < fine.u.size(); ++c) {
+    const std::size_t ci = fine.to_coarse[c];
+    const double V = fine.mesh->volume[c];
+    const s2::Conservative& u = fine.u[c];
+    acc[ci].rho += V * u.rho;
+    acc[ci].rho_u += V * u.rho_u;
+    acc[ci].rho_v += V * u.rho_v;
+    acc[ci].rho_w += V * u.rho_w;
+    acc[ci].rho_E += V * u.rho_E;
+    wsum[ci] += V;
+  }
+  for (std::size_t i = 0; i < ncc; ++i) {
+    const double inv = wsum[i] > 0.0 ? 1.0 / wsum[i] : 0.0;
+    coarse.u[i].rho = acc[i].rho * inv;
+    coarse.u[i].rho_u = acc[i].rho_u * inv;
+    coarse.u[i].rho_v = acc[i].rho_v * inv;
+    coarse.u[i].rho_w = acc[i].rho_w * inv;
+    coarse.u[i].rho_E = acc[i].rho_E * inv;
+  }
+}
+
+// Pure (physical) residual: the operator returns R - V*S, so adding the target
+// back recovers R for any source setting.
+std::vector<s2::Flux> pure_residual(FASLevel& lv, s2::Diagnostics& diag) {
+  std::vector<s2::Flux> R = lv.op->residual(lv.u, diag);
+  for (std::size_t c = 0; c < R.size(); ++c) {
+    R[c].mass += lv.rhs[c].mass;
+    R[c].mx += lv.rhs[c].mx;
+    R[c].my += lv.rhs[c].my;
+    R[c].mz += lv.rhs[c].mz;
+    R[c].energy += lv.rhs[c].energy;
+  }
+  return R;
+}
+
+// One smoother block: the LU-SGS pseudo-time solver started at cfl ~ 1, which
+// is a damped-Jacobi-like smoother on a short step count.
+void smooth_fas(FASLevel& lv, int steps, double cfl) {
+  if (steps <= 0) return;
+  StepControl ctl;
+  ctl.cfl = cfl;
+  ctl.local_time = true;
+  ctl.max_steps = steps;
+  ctl.residual_tol = 1e-30;  // disabled; the step cap governs the smoother
+  s2::Diagnostics diag;
+  steady_solve(lv.u, *lv.op, ctl, diag);
+}
+
+struct FASCfg {
+  int n_pre = 2;
+  int n_post = 2;
+  int n_coarse = 24;
+  double cfl = 8.0;
+  double damp = 1.0;  // correction under-relaxation (diagnostic)
+  int dbg = 0;        // >=2 prints per-level correction diagnostics
+  int bilinear = 0;   // 1 = bilinear correction prolongation
+};
+
+// Recursive V-cycle: pre-smooth, restrict, FAS tau, recurse, prolongate the
+// correction, post-smooth.
+void fas_vcycle(std::vector<std::unique_ptr<FASLevel>>& lev, std::size_t l,
+                const FASCfg& cfg) {
+  FASLevel& cur = *lev[l];
+  if (l + 1 == lev.size()) {
+    smooth_fas(cur, cfg.n_coarse, cfg.cfl);
+    return;
+  }
+  smooth_fas(cur, cfg.n_pre, cfg.cfl);
+  s2::Diagnostics diag;
+  const std::vector<s2::Flux> Rf = pure_residual(cur, diag);
+  const double n_after_pre = residual_norm(*cur.mesh, Rf);
+  auto relnorm = [&](const FASLevel& lv) {
+    double d[5] = {0, 0, 0, 0, 0}, s[5] = {0, 0, 0, 0, 0};
+    (void)lv;
+    return std::array<double, 5>{d[0], d[1], d[2], d[3], d[4]};
+  };
+  FASLevel& coarse = *lev[l + 1];
+  restrict_state(cur, coarse);
+  const std::vector<s2::Conservative> bar = coarse.u;
+  const std::vector<s2::Flux> Rc = pure_residual(coarse, diag);
+  const std::size_t ncc = static_cast<std::size_t>(coarse.mesh->n_cells);
+  std::vector<s2::Flux> Rbar(ncc, s2::Flux{});
+  for (std::size_t c = 0; c < cur.u.size(); ++c) {
+    const std::size_t ci = cur.to_coarse[c];
+    Rbar[ci].mass += Rf[c].mass;
+    Rbar[ci].mx += Rf[c].mx;
+    Rbar[ci].my += Rf[c].my;
+    Rbar[ci].mz += Rf[c].mz;
+    Rbar[ci].energy += Rf[c].energy;
+  }
+  // FAS coarse equation: R_c(u_c) = R_c(bar u) - restricted R_f.  The fixed
+  // point equals the fine solution when the fine residual vanishes.
+  coarse.rhs.assign(ncc, s2::Flux{});
+  for (std::size_t i = 0; i < ncc; ++i) {
+    coarse.rhs[i].mass = Rc[i].mass - Rbar[i].mass;
+    coarse.rhs[i].mx = Rc[i].mx - Rbar[i].mx;
+    coarse.rhs[i].my = Rc[i].my - Rbar[i].my;
+    coarse.rhs[i].mz = Rc[i].mz - Rbar[i].mz;
+    coarse.rhs[i].energy = Rc[i].energy - Rbar[i].energy;
+  }
+  fas_vcycle(lev, l + 1, cfg);
+  if (cfg.dbg >= 2) {
+    double nd = 0.0, nb = 0.0;
+    for (std::size_t i = 0; i < ncc; ++i) {
+      nd += std::fabs(coarse.u[i].rho - bar[i].rho) +
+            std::fabs(coarse.u[i].rho_u - bar[i].rho_u) +
+            std::fabs(coarse.u[i].rho_v - bar[i].rho_v) +
+            std::fabs(coarse.u[i].rho_w - bar[i].rho_w) +
+            std::fabs(coarse.u[i].rho_E - bar[i].rho_E);
+      nb += std::fabs(bar[i].rho) + std::fabs(bar[i].rho_u) +
+            std::fabs(bar[i].rho_v) + std::fabs(bar[i].rho_w) +
+            std::fabs(bar[i].rho_E);
+    }
+    std::fprintf(stderr,
+                 "    FAS level %zu->%zu corr=%.3g tau=%.4g Rc=%.4g Rbar=%.4g\n",
+                 l, l + 1, nb > 0.0 ? nd / nb : 0.0,
+                 residual_norm(*coarse.mesh, coarse.rhs),
+                 residual_norm(*coarse.mesh, Rc),
+                 residual_norm(*coarse.mesh, Rbar));
+  }
+  double dcomp[5] = {0, 0, 0, 0, 0}, scomp[5] = {0, 0, 0, 0, 0};
+  const std::size_t nxc2 = static_cast<std::size_t>(coarse.nx);
+  auto corr_of = [&](std::size_t ci, double k[5]) {
+    k[0] = coarse.u[ci].rho - bar[ci].rho;
+    k[1] = coarse.u[ci].rho_u - bar[ci].rho_u;
+    k[2] = coarse.u[ci].rho_v - bar[ci].rho_v;
+    k[3] = coarse.u[ci].rho_w - bar[ci].rho_w;
+    k[4] = coarse.u[ci].rho_E - bar[ci].rho_E;
+  };
+  for (std::size_t c = 0; c < cur.u.size(); ++c) {
+    const std::size_t ci = cur.to_coarse[c];
+    double e[5];
+    corr_of(ci, e);
+    double wx = 0.0, wy = 0.0;
+    std::size_t ic = ci % nxc2, jc = ci / nxc2;
+    if (cfg.bilinear) {
+      const std::size_t i = c % static_cast<std::size_t>(cur.nx);
+      const std::size_t j = c / static_cast<std::size_t>(cur.nx);
+      const double xf = 0.5 * (cur.geom.xn[i] + cur.geom.xn[i + 1]);
+      const double yf = 0.5 * (cur.geom.yn[j] + cur.geom.yn[j + 1]);
+      const double x0 = coarse.geom.xn[ic], x1 = coarse.geom.xn[ic + 1];
+      const double y0 = coarse.geom.yn[jc], y1 = coarse.geom.yn[jc + 1];
+      wx = x1 > x0 ? std::fmin(1.0, std::fmax(0.0, (xf - x0) / (x1 - x0))) : 0.0;
+      wy = y1 > y0 ? std::fmin(1.0, std::fmax(0.0, (yf - y0) / (y1 - y0))) : 0.0;
+      double e11[5], e21[5], e12[5], e22[5];
+      corr_of(ci, e11);
+      const std::size_t ci21 = (ic + 1 < nxc2) ? ci + 1 : ci;
+      const std::size_t ci12 = (jc + 1 < static_cast<std::size_t>(coarse.ny))
+                                   ? ci + nxc2 : ci;
+      const std::size_t ci22 =
+          (ic + 1 < nxc2 && jc + 1 < static_cast<std::size_t>(coarse.ny))
+              ? ci + nxc2 + 1 : ci12;
+      corr_of(ci21, e21);
+      corr_of(ci12, e12);
+      corr_of(ci22, e22);
+      for (int k = 0; k < 5; ++k)
+        e[k] = (1 - wx) * (1 - wy) * e11[k] + wx * (1 - wy) * e21[k] +
+               (1 - wx) * wy * e12[k] + wx * wy * e22[k];
+    }
+    dcomp[0] += std::fabs(e[0]);
+    dcomp[1] += std::fabs(e[1]);
+    dcomp[2] += std::fabs(e[2]);
+    dcomp[3] += std::fabs(e[3]);
+    dcomp[4] += std::fabs(e[4]);
+    scomp[0] += std::fabs(cur.u[c].rho);
+    scomp[1] += std::fabs(cur.u[c].rho_u);
+    scomp[2] += std::fabs(cur.u[c].rho_v);
+    scomp[3] += std::fabs(cur.u[c].rho_w);
+    scomp[4] += std::fabs(cur.u[c].rho_E);
+    cur.u[c].rho += cfg.damp * e[0];
+    cur.u[c].rho_u += cfg.damp * e[1];
+    cur.u[c].rho_v += cfg.damp * e[2];
+    cur.u[c].rho_w += cfg.damp * e[3];
+    cur.u[c].rho_E += cfg.damp * e[4];
+  }
+  if (cfg.dbg >= 1 && l == 0) {
+    const std::vector<s2::Flux> Rm = pure_residual(cur, diag);
+    const double n_after_corr = residual_norm(*cur.mesh, Rm);
+    smooth_fas(cur, cfg.n_post, cfg.cfl);
+    const std::vector<s2::Flux> Rp = pure_residual(cur, diag);
+    const double n_after_post = residual_norm(*cur.mesh, Rp);
+    std::fprintf(stderr,
+                 "    L0 pre=%.4g corr=%.4g post=%.4g | relcorr %.2g %.2g %.2g %.2g %.2g\n",
+                 n_after_pre, n_after_corr, n_after_post,
+                 scomp[0] > 0 ? dcomp[0] / scomp[0] : 0.0,
+                 scomp[1] > 0 ? dcomp[1] / scomp[1] : 0.0,
+                 scomp[2] > 0 ? dcomp[2] / scomp[2] : 0.0,
+                 scomp[3] > 0 ? dcomp[3] / scomp[3] : 0.0,
+                 scomp[4] > 0 ? dcomp[4] / scomp[4] : 0.0);
+    return;
+  }
+  smooth_fas(cur, cfg.n_post, cfg.cfl);
+}
+
+// Drive FAS cycles on one grid.  `states` is both the starting point (a
+// freestream or a short warm start) and the returned converged state.
+bool run_fas(std::vector<s2::Conservative>& states, const Cond& c, int nx,
+             int ny, double x_cluster, long long max_cycles, double target,
+             StepReport& rep) {
+  const s2::Conservative u0 = [&] {
+    Prim q;
+    q.rho = c.rho;
+    q.u = c.U;
+    q.v = 0.0;
+    q.w = 0.0;
+    q.p = c.p;
+    q.T = c.T;
+    q.a = std::sqrt(c.gamma * c.p / c.rho);
+    return conservative(q, c.gas);
+  }();
+
+  std::vector<std::unique_ptr<FASLevel>> lev;
+  int lnx = nx;
+  int lny = ny;
+  lev.push_back(make_fas_level(lnx, lny, c, x_cluster, u0));
+  if (lev.front()->u.size() == states.size()) lev.front()->u = states;
+  for (int l = 0; l < 3; ++l) {
+    if (lev.back()->nx < 16 || lev.back()->ny < 10) break;
+    lnx = std::max(8, lev.back()->nx / 2);
+    lny = std::max(6, lev.back()->ny / 2);
+    lev.push_back(make_fas_level(lnx, lny, c, x_cluster, u0));
+    build_fine_to_coarse(*lev[lev.size() - 2], *lev.back());
+  }
+
+  FASCfg cfg;
+  if (const char* s = std::getenv("S5_FAS_PRE")) cfg.n_pre = std::max(0, std::atoi(s));
+  if (const char* s = std::getenv("S5_FAS_POST")) cfg.n_post = std::max(0, std::atoi(s));
+  if (const char* s = std::getenv("S5_FAS_COARSE")) cfg.n_coarse = std::max(1, std::atoi(s));
+  if (const char* s = std::getenv("S5_FAS_CFL")) cfg.cfl = std::atof(s);
+  if (const char* s = std::getenv("S5_FAS_DAMP")) cfg.damp = std::atof(s);
+  if (const char* s = std::getenv("S5_FAS_LEVELDBG")) cfg.dbg = std::atoi(s);
+  if (const char* s = std::getenv("S5_FAS_PROL")) cfg.bilinear = std::atoi(s);
+
+  s2::Diagnostics diag;
+  const std::vector<s2::Flux> R0 = pure_residual(*lev.front(), diag);
+  const double r0 = residual_norm(*lev.front()->mesh, R0);
+  rep.residual0 = r0;
+  rep.residual_final = r0;
+  if (!(r0 > 0.0)) {
+    rep.converged = true;
+    return true;
+  }
+  // FAS assumes a developed flow: during the acoustic / shear-layer transient
+  // the coarse-grid correction is far larger than the remaining error and makes
+  // the iteration worse (measured: ratio 1e4 within 20 cycles from freestream).
+  // A bounded LU-SGS warm start (the same pseudo-time smoother) develops the
+  // flow first, exactly as for the Newton path.
+  long long warm = 2000;
+  if (const char* s = std::getenv("S5_BLAS_WARM")) warm = std::atoll(s);
+  if (warm > 0) {
+    smooth_fas(*lev.front(), static_cast<int>(warm), cfg.cfl);
+    const std::vector<s2::Flux> Rw = pure_residual(*lev.front(), diag);
+    const double rw = residual_norm(*lev.front()->mesh, Rw);
+    if (const char* d = std::getenv("S5_FAS_DEBUG"))
+      std::fprintf(stderr, "  FAS warm=%lld ratio=%.4g\n", warm, rw / r0);
+  }
+  const char* dbg = std::getenv("S5_FAS_DEBUG");
+  const long long dbg_every = dbg ? std::atoll(dbg) : 0;
+  const long long cycles = max_cycles > 0 ? max_cycles : 400;
+  double rn = r0;
+  double best = r0;
+  long long stagnant = 0;
+  long long cycle = 0;
+  for (cycle = 1; cycle <= cycles; ++cycle) {
+    fas_vcycle(lev, 0, cfg);
+    const std::vector<s2::Flux> R = pure_residual(*lev.front(), diag);
+    rn = residual_norm(*lev.front()->mesh, R);
+    if (dbg_every > 0 && (cycle % dbg_every == 0))
+      std::fprintf(stderr, "  FAS cycle=%lld ratio=%.4g\n", cycle, rn / r0);
+    if (rn < 0.9 * best) {
+      best = rn;
+      stagnant = 0;
+    } else {
+      ++stagnant;
+    }
+    if (!(rn > target * r0)) break;
+    if (stagnant >= 40) break;  // honest stop: the correction is no longer working
+  }
+  states = lev.front()->u;
+  rep.steps = cycle;
+  rep.residual_final = rn;
+  rep.converged = rn <= 1e-8 * r0;
+  rep.aborted = false;
+  rep.abort_step = -1;
+  return true;
+}
+
 // Run one grid: mesh, uniform freestream initial state, local pseudo-time
 // steady solve, final-state diagnostics and sampling.
 // ---------------------------------------------------------------------------
@@ -489,7 +927,34 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
   // but its inexact GMRES direction stalls at a residual floor set by the
   // (near-)null uniform energy mode, so it is not the default.
   const bool use_newton = newton_env != nullptr && std::atoi(newton_env) != 0;
-  if (use_newton) {
+  const char* fas_env = std::getenv("S5_FAS");
+  const bool use_fas = fas_env != nullptr && std::atoi(fas_env) != 0;
+  if (use_fas) {
+    r.solver = "fas_multigrid";
+    long long cycles = 400;
+    if (const char* s = std::getenv("S5_FAS_CYCLES")) cycles = std::atoll(s);
+    double target = 1e-13;
+    if (const char* s = std::getenv("S5_FAS_TARGET")) target = std::atof(s);
+    StepReport frep;
+    bool ok = true;
+    try {
+      ok = run_fas(states, c, nx, ny, spec.x_cluster, cycles, target, frep);
+    } catch (const S5Error& e) {
+      std::fprintf(stderr, "  FAS failed: %s [%s]\n", e.what(),
+                   e.context.c_str());
+      ok = false;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "  FAS failed: %s\n", e.what());
+      ok = false;
+    }
+    if (ok) {
+      rep = frep;
+    } else {
+      // Honest fallback: the unchanged LU-SGS pseudo-time solver.
+      r.solver = "implicit_lu_sgs";
+      rep = steady_solve(states, op, ctl, diag);
+    }
+  } else if (use_newton) {
     r.solver = "newton_kgmres";
     // Warm start: a Newton solve from a uniform freestream is far outside the
     // convergence basin (the no-slip wall creates a large local imbalance), so
