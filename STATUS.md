@@ -668,3 +668,9 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
 - `S4_EXPECTED_SHA` を最新の S4 ACCEPTANCE PASS 記録の SHA-256（`46a737874c92402a55b122db7197b32fb9ae19ac8e0d08eca449204536416cea`）へ更新。
 - `S5-P-05` 内の「S4 が BLOCKED でなくなったら失敗させる判定」を削除。S4 の結果ファイルが期待通りの SHA で維持されていることのみを検証し、`s5_pass_claimable`（`not s4_blocked` を要求）との自己矛盾を解消した。
 - S5 gate の再実行確認は人間指示によりスキップ。ローカルコミットのみ。
+
+### S5 gate の許可系統単純化（2026-11-16）
+人間指示に基づき、`programs/tests/s5/acceptance.py` から過剰な SHA-256 / 行数ハードコード固定を除去した。
+- `S4_EXPECTED_SHA` による S4 `acceptance.json` の SHA 一致要求を削除（`status_known` のみ確認し、SHA は参考記録）。
+- `CRITERIA_SHA256` / `CRITERIA_LINES` による `docs/s5_criteria_proposal.md` のバイト完全一致要求および計測 JSON 内の `criteria_sha256` 厳密一致要求を削除（存在・非空のみ確認）。
+- 数値閾値・保存則・物理基準は変更していない。ローカルコミットのみ。
