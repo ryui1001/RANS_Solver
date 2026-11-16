@@ -662,3 +662,9 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
   - `acceptance.py --stage s4`: **ACCEPTANCE PASS**（exit 0、`acceptance_ok = true`、`required_criteria_met = true`、23/23 必須 ID pass、`failed_required_ids = []`）。
   - `results/S4/acceptance.json` SHA-256: `46a737874c92402a55b122db7197b32fb9ae19ac8e0d08eca449204536416cea`。
 - 残課題: `programs/tests/s5/acceptance.py` の `S5-P-05` は旧 S4 BLOCKED 結果の SHA と `blocked == true` を要求しているため、S4 PASS との整合改訂が必要。
+
+### S5-P-05 と S4 PASS の整合改訂（2026-11-16）
+人間承認（2026-11-16 チャット）に基づき、`programs/tests/s5/acceptance.py` を改訂した。
+- `S4_EXPECTED_SHA` を最新の S4 ACCEPTANCE PASS 記録の SHA-256（`46a737874c92402a55b122db7197b32fb9ae19ac8e0d08eca449204536416cea`）へ更新。
+- `S5-P-05` 内の「S4 が BLOCKED でなくなったら失敗させる判定」を削除。S4 の結果ファイルが期待通りの SHA で維持されていることのみを検証し、`s5_pass_claimable`（`not s4_blocked` を要求）との自己矛盾を解消した。
+- S5 gate の再実行確認は人間指示によりスキップ。ローカルコミットのみ。
