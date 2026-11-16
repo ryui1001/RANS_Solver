@@ -1,6 +1,8 @@
 # RANS_Solver 開発規則
 
-STATUS.mdで現状を確認する。現行の自律実装環境は隣接する
+STATUS.mdで現状を確認する。`STATUS.md` は現在状態の正本（上書き運用・目安150行以内）とし、
+完了済み段階の古い失敗/BLOCKED経緯は残さず `docs/status_archive_YYYYMMDD.md`（保存専用・現在判定の根拠にしない）へ退避する。
+現行の自律実装環境は隣接する
 `../local_llm/rans_autonomy/`。通常のOpenCode共有サービスから実装を運転しない。
 
 - 2026-11-07の人間指示でRalphへの移行を開始。構成・実測・未完了事項は
