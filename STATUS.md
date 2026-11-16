@@ -649,3 +649,16 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
   C-01/C-02/C-03/A-03/A-05/E-01/P-03 を含む他の必須 ID は pass。
 - 旧結果（ON 構成）は作業領域の scratch に退避。S5 gate の S4_EXPECTED_SHA は旧 ON 結果の
   SHA を指すため、S5-P-05 は fail する見込み（S5 側 gate は未変更・未再実行）。
+
+### S4: `V5_nonlinear` 導入と Revision 3 改訂により ACCEPTANCE PASS（2026-11-16）
+人間承認（2026-11-16 チャット）に基づき、S4-A-02 の参照を線形化 Euler 解から非線形等エントロピー単純波（`V5_nonlinear`）へ改訂し、S4 gate を再実行した。
+- コミット（ローカルのみ、push なし）:
+  - `b48b018`: `s3_euler.hpp` / `s3_verify.cpp` に `V5_nonlinear`（特性曲線 Newton 法）を追加。既存 `V5` / `V5_pressure` / `epsilon_scaling` は無変更。単体テスト `s4_v5_nonlinear_tests` を追加。
+  - 今回: `docs/s4_criteria_proposal.md` に §16（Revision 3, SHA-256 `2127b2211a40e25ca2a9e75670ec49b49f0a9ff1e44f03a3f38c5cd8aa3f4588`）を追記し、`programs/tests/s3/acceptance.py` の `S4_FROZEN_SHA256` と `S4-A-02` 参照先（`V5_nonlinear` / `V5_nonlinear_pressure`）を更新。
+- 閾値（`S4-A-02 >= 1.9` 等）・格子（`64/128/256`）・振幅（`ε=1e-4`）・norm・K=1.0 は不変。
+- 検証結果:
+  - `ctest --test-dir build -L s4 -E s4_verification_full`: 5/5 PASS（`s4_v5_nonlinear_tests` 含む）。
+  - `S4-A-02`（Roe, `upwind_bound off`）: density `p_obs_min = 1.96818`（`[1.96818, 1.99462]`）、pressure `p_obs_min = 1.96818`（`[1.96818, 1.99462]`）、`monotone = true`。
+  - `acceptance.py --stage s4`: **ACCEPTANCE PASS**（exit 0、`acceptance_ok = true`、`required_criteria_met = true`、23/23 必須 ID pass、`failed_required_ids = []`）。
+  - `results/S4/acceptance.json` SHA-256: `46a737874c92402a55b122db7197b32fb9ae19ac8e0d08eca449204536416cea`。
+- 残課題: `programs/tests/s5/acceptance.py` の `S5-P-05` は旧 S4 BLOCKED 結果の SHA と `blocked == true` を要求しているため、S4 PASS との整合改訂が必要。
