@@ -635,3 +635,17 @@ A-02 は本件の対象外で未着手。
 - OFF でも A-02 は fail（V5 `p_obs` 1.676 vs 1.9）。
 - 実コード既定の変更、gate の OFF 構成での再実行、`S4-P-03` / S5-P-05 の整合は、
   別途 criteria・gate 改訂の人間承認が必要（未実施）。
+
+### S4 gate を OFF 構成で再実行（2026-11-16）
+人間承認（チャット）: コード既定を `upwind_bound = OFF` に変更、`S4-P-03` の ON 要求を OFF 要求へ修正、
+OFF 構成で gate 再実行。A-02 は未着手のまま。
+- 変更（コミット済み、ローカルのみ）: `s3_euler.hpp`（既定 false）、`s3_identity.cpp`
+  （S4 identity / scalar の固定値を false）、`programs/CMakeLists.txt`（`s4_verification_full` を
+  `--upwind-bound off`）、`acceptance.py` の `S4-P-03`（scalar と verify の `upwind_bound` が False であること）。
+  criteria 文書（frozen SHA `fc7b920b…`）・閾値・S5 の `acceptance.py` は無変更。
+- 検証: `ctest -L "s3|s4"` 15/15 pass。`verify --recon MUSCL2 --limiter vk-eps --upwind-bound off` で
+  `results/S4/verify.json` を再生成し、`acceptance.py --stage s4` を実行。
+- 結果: **BLOCKED**（`acceptance_ok=false`）。fail は **S4-A-02 のみ**（V5 `p_obs_min` 1.67552 vs 1.9）。
+  C-01/C-02/C-03/A-03/A-05/E-01/P-03 を含む他の必須 ID は pass。
+- 旧結果（ON 構成）は作業領域の scratch に退避。S5 gate の S4_EXPECTED_SHA は旧 ON 結果の
+  SHA を指すため、S5-P-05 は fail する見込み（S5 側 gate は未変更・未再実行）。
