@@ -22,6 +22,7 @@
 
 #include "s5_kernel.hpp"
 #include "s5_navier.hpp"
+#include "s5_newton_operator.hpp"
 
 namespace s5 {
 namespace {
@@ -760,6 +761,39 @@ int gmres(const Vec& b, Vec& x, MatVec matvec, PApply papply, int max_iter,
 
 }  // namespace
 
+namespace newton_detail {
+void add_ptc_diagonal(Vec& product, const Vec& physical_step,
+                      const Vec& row_weight, const Vec& cell_diagonal,
+                      double ptc_diag, std::size_t variables_per_cell) {
+  if (!(ptc_diag > 0.0)) return;
+  for (std::size_t cell = 0; cell < row_weight.size(); ++cell) {
+    const double shift =
+        row_weight[cell] * cell_diagonal[cell] * ptc_diag;
+    for (std::size_t k = 0; k < variables_per_cell; ++k) {
+      const std::size_t i = variables_per_cell * cell + k;
+      product[i] += shift * physical_step[i];
+    }
+  }
+}
+
+double relative_system_residual(const Vec& rhs, Vec& scaled_jacobian_step,
+                                const Vec& physical_step,
+                                const Vec& row_weight,
+                                const Vec& cell_diagonal, double ptc_diag,
+                                std::size_t variables_per_cell) {
+  add_ptc_diagonal(scaled_jacobian_step, physical_step, row_weight,
+                   cell_diagonal, ptc_diag, variables_per_cell);
+  double numerator = 0.0;
+  double denominator = 0.0;
+  for (std::size_t i = 0; i < rhs.size(); ++i) {
+    const double residual = rhs[i] - scaled_jacobian_step[i];
+    numerator += residual * residual;
+    denominator += rhs[i] * rhs[i];
+  }
+  return denominator > 0.0 ? std::sqrt(numerator / denominator) : 0.0;
+}
+}  // namespace newton_detail
+
 // Single-level overload: no coarse-grid hierarchy.
 StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
                          const StepControl& control, s2::Diagnostics& diag) {
@@ -907,8 +941,8 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
       }
     };
 
-    // Right-preconditioned exact Jacobian product of the scaled system:
-    // out = (J D) P^-1 v, with u = P^-1 v and the physical step dx = D u.
+    // Right-preconditioned product of the row-scaled PTC system. For
+    // dx = D P^-1 v, matvec computes S (J + ptc_diag * diag) dx.
     s2::Diagnostics probe_diag;
     auto matvec = [&](const Vec& v, Vec& out) {
       Vec pv;
@@ -950,12 +984,8 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         out.assign(rp.size(), 0.0);
         for (std::size_t i = 0; i < rp.size(); ++i)
           out[i] = (rp[i] - rbase[i]) / eps * row_w[i / NV];
-        if (ptc_diag > 0.0)
-          for (std::size_t c2 = 0; c2 < nc; ++c2) {
-            const double add = row_w[c2] * pre.diag[c2] * ptc_diag;
-            for (int k = 0; k < NV; ++k)
-              out[NV * c2 + k] += add * dxx[NV * c2 + k];
-          }
+        s5::newton_detail::add_ptc_diagonal(
+            out, dxx, row_w, pre.diag, ptc_diag, NV);
         if (std::getenv("S5_GMRES_DEBUG") &&
             std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 4) {
           const double eps2 = 0.1 * eps;
@@ -1125,13 +1155,12 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     for (std::size_t c = 0; c < nc; ++c)
       for (int k = 0; k < NV; ++k) dx[NV * c + k] *= scale[k];
 
-    // Achieved linear residual ||b - J dx|| / ||b|| (one extra matvec).  This
-    // separates a failed Krylov solve from an inconsistent finite-difference
-    // Jacobian.
+    // Achieved residual of the row-scaled PTC system, using one extra
+    // finite-difference Jacobian product and the same diagonal shift as matvec.
     double lin_res = 0.0;
     {
-      // True linear residual of the row-scaled system: || S(b - J dx) ||,
-      // with the raw Jacobian product (no extra preconditioner).
+      // Recompute S J dx. The helper below adds the matching S*ptc_diag*diag
+      // term before evaluating the full linear-system residual.
       Vec jdx(b.size(), 0.0);
       double amax = 0.0;
       for (std::size_t c = 0; c < nc; ++c)
@@ -1152,12 +1181,8 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         } catch (const s3::S3Error&) {
         }
       }
-      double num = 0.0, den = 0.0;
-      for (std::size_t i = 0; i < b.size(); ++i) {
-        num += (b[i] - jdx[i]) * (b[i] - jdx[i]);
-        den += b[i] * b[i];
-      }
-      lin_res = den > 0.0 ? std::sqrt(num / den) : 0.0;
+      lin_res = s5::newton_detail::relative_system_residual(
+          b, jdx, dx, row_w, pre.diag, ptc_diag, NV);
     }
     if (std::getenv("S5_NEWTON_DEBUG"))
       std::fprintf(stderr, "  linear res/b0 = %.3g  |dx|=%.3g\n", lin_res,

@@ -686,6 +686,14 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
 - 別途隔離コピーのビルドで `ctest --test-dir /build -R '^s5_(kernel|mesh|operator)_tests$' --output-on-failure` は 3/3 PASS、`ctest --test-dir /build -R '^s5_mms_cli$' --output-on-failure` は 1/1 PASS。MMS記録の A-04 は引き続き FAIL。S5全体の受入判定は未再実行。
 
 
+
+## S5 作業: Newton 線形残差診断（2026-11-16）
+
+- 既存の Newton 線形残差表示は、GMRES の行列に含む PTC 対角項を省いていた。行スケール済み PTC 作用素を matvec と診断で共有し、診断対象を一致させた。反復の停止条件・数値基準は変更しない。
+- 独立の密行列テストは旧式で RED（相対残差 0.14598268）、修正後 GREEN。非一様な行重み・対角と PTC=0 を検証。
+- GPPS 非共有・ネットワーク遮断の一時ビルドで `ctest --test-dir /build -L s5 --output-on-failure` は 8/8 PASS。更新後ライブラリで再リンクした既存 kernel/mesh/operator テストは別途 3/3 PASS。初回 build は CMake 再構成前のため対象未登録で失敗、再構成後に成功。既存 narrowing 警告2件あり。
+- これは線形残差表示の修正であり、Newton の収束改善・S5 PASS を意味しない。Blasius smoke は40 step。共有 results と S5 全体の正式判定は更新していない。
+
 ## 段階承認の正本と許可系統の単純化（2026-11-16）
 
 人間指示に基づき、段階間の手戻りを防ぐため許可系統を以下の 3 点に単純化した。
