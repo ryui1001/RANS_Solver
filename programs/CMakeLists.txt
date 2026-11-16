@@ -379,6 +379,13 @@ set_tests_properties(s5_blasius_grid_labels PROPERTIES
   PASS_REGULAR_EXPRESSION "PASS: reference/C-06 labels follow the finest grid"
   TIMEOUT 200)
 
+# Synthetic-data regression for the independent S5-R-07 acceptance gate.
+# It does not read or overwrite shared measurement results.
+add_test(NAME s5_r07_acceptance_regression
+  COMMAND ${Python3_EXECUTABLE} -B
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/s5/test_r07_acceptance.py)
+set_tests_properties(s5_r07_acceptance_regression PROPERTIES LABELS s5)
+
 # The full S5 acceptance driver (programs/tests/s5/acceptance.py) re-reads the
 # saved JSON and the criteria hash; it is run after `ctest -L s5` and is not
 # registered recursively.

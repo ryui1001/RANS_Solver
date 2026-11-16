@@ -212,7 +212,10 @@ def as_num(value):
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
         return number if math.isfinite(number) else None
     return None
 
@@ -671,12 +674,68 @@ def evaluate_conservation(entry, sid, failures, evidence):
         by_key("D_mom_y", ("D_mom_y",))
         by_key("D_E", ("D_E",))
     elif sid == "S5-R-07":
-        check_number(sid, entry, evidence, failures, "d_mass", ("d_mass",),
-                     limit=TOL_BOUNDARY, nonnegative=True)
-        check_number(sid, entry, evidence, failures, "d_mom", ("d_mom",),
-                     limit=TOL_BOUNDARY, nonnegative=True)
-        check_number(sid, entry, evidence, failures, "d_energy",
-                     ("d_energy",), limit=TOL_BOUNDARY, nonnegative=True)
+        per_grid = get_field(entry, ("per_grid",))
+        if not isinstance(per_grid, list):
+            failures.append(f"{sid}: per_grid is missing or not a list")
+            return failures, evidence
+
+        expected_grids = {tuple(grid) for grid in GRIDS_C06}
+        actual_grids = []
+        values = {"d_mass": [], "d_mom": [], "d_energy": []}
+        for index, grid in enumerate(per_grid):
+            if not isinstance(grid, dict):
+                failures.append(f"{sid}: per_grid[{index}] is not an object")
+                continue
+
+            nx = as_num(get_field(grid, ("nx",)))
+            ny = as_num(get_field(grid, ("ny",)))
+            if (nx is None or ny is None or nx <= 0 or ny <= 0
+                    or nx != int(nx) or ny != int(ny)):
+                grid_label = f"per_grid[{index}]"
+                failures.append(f"{sid}: {grid_label} has invalid nx/ny")
+            else:
+                pair = (int(nx), int(ny))
+                actual_grids.append(pair)
+                grid_label = f"{pair[0]}x{pair[1]}"
+                if pair not in expected_grids:
+                    failures.append(f"{sid}: unexpected grid {grid_label}")
+
+            for component in values:
+                value = check_number(
+                    sid, grid, evidence, failures,
+                    f"{component}_{grid_label}", (component,), nonnegative=True)
+                if value is not None:
+                    values[component].append(value)
+
+        if (len(actual_grids) != len(expected_grids)
+                or set(actual_grids) != expected_grids):
+            failures.append(
+                f"{sid}: per_grid must contain each approved C-06 grid exactly once")
+
+        for component, aliases in (
+                ("d_mass", ("d_mass",)),
+                ("d_mom", ("d_mom",)),
+                ("d_energy", ("d_energy",))):
+            if len(values[component]) != len(per_grid) or not values[component]:
+                evidence[component] = None
+                check_number(sid, entry, evidence, failures,
+                             f"{component}_aggregate_reported", aliases,
+                             nonnegative=True)
+                continue
+
+            recomputed = max(values[component])
+            evidence[component] = recomputed
+            reported = check_number(
+                sid, entry, evidence, failures,
+                f"{component}_aggregate_reported", aliases, nonnegative=True)
+            if reported is not None and reported != recomputed:
+                failures.append(
+                    f"{sid}: {component} aggregate {reported!r} does not match "
+                    f"per_grid maximum {recomputed!r}")
+            if recomputed > TOL_BOUNDARY:
+                failures.append(
+                    f"{sid}: {component} per_grid maximum {recomputed!r} "
+                    f"> {TOL_BOUNDARY!r}")
     else:
         failures.append(f"{sid}: no conservation evaluator")
     return failures, evidence
