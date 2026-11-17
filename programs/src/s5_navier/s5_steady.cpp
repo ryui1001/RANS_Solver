@@ -17,15 +17,19 @@
 // halving omega, and the run aborts if no positive omega keeps the state
 // admissible.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 #include "s5_kernel.hpp"
 #include "s5_navier.hpp"
+#include "s5_parallel.hpp"
 
 namespace s5 {
 namespace {
@@ -89,7 +93,66 @@ void spectral_radius(const Prim& wa, const Prim& wb, const double n[3],
   *visc = std::fmax(4.0 / 3.0 * nu, gas.gamma * alpha) * area * area / volume;
 }
 
+bool infer_structured_grid(const Mesh& mesh, int& nx, int& ny) {
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  if (nc < 4 || mesh.centroid.size() != 3 * nc) return false;
+  double ymin = mesh.centroid[1], ymax = ymin;
+  for (std::size_t c = 1; c < nc; ++c) {
+    ymin = std::fmin(ymin, mesh.centroid[3 * c + 1]);
+    ymax = std::fmax(ymax, mesh.centroid[3 * c + 1]);
+  }
+  const double tol = 1e-10 * std::fmax(1.0, ymax - ymin);
+  nx = 0;
+  for (std::size_t c = 0; c < nc; ++c)
+    if (std::fabs(mesh.centroid[3 * c + 1] - ymin) <= tol) ++nx;
+  if (nx < 2 || nc % static_cast<std::size_t>(nx) != 0) return false;
+  ny = static_cast<int>(nc / static_cast<std::size_t>(nx));
+  if (ny < 2) return false;
+
+  for (const s2::FaceGeometry& face : mesh.faces) {
+    if (face.neighbour < 0) continue;
+    const long long delta = std::llabs(face.neighbour - face.owner);
+    if (delta == 1) {
+      if (face.neighbour / nx != face.owner / nx) return false;
+      const std::size_t a = 3 * static_cast<std::size_t>(face.owner);
+      const std::size_t b = 3 * static_cast<std::size_t>(face.neighbour);
+      if (std::fabs(mesh.centroid[a + 1] - mesh.centroid[b + 1]) > tol)
+        return false;
+    } else if (delta == nx) {
+      const std::size_t a = 3 * static_cast<std::size_t>(face.owner);
+      const std::size_t b = 3 * static_cast<std::size_t>(face.neighbour);
+      if (std::fabs(mesh.centroid[a] - mesh.centroid[b]) > tol) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool admissible(const std::vector<s2::Conservative>& states, const Gas& gas) {
+  const int threads = detail::configured_threads();
+  if (threads > 1 && states.size() >= 2048) {
+    std::atomic<bool> all_valid{true};
+    detail::parallel_chunks(
+        states.size(), 512, threads,
+        [&states, &gas, &all_valid](std::size_t begin, std::size_t end) {
+          for (std::size_t c = begin; c < end; ++c) {
+            const s2::Conservative& u = states[c];
+            if (!(u.rho > 0.0) || !std::isfinite(u.rho) ||
+                !std::isfinite(u.rho_u) || !std::isfinite(u.rho_v) ||
+                !std::isfinite(u.rho_w) || !std::isfinite(u.rho_E)) {
+              all_valid.store(false, std::memory_order_relaxed);
+              continue;
+            }
+            try {
+              (void)detail::to_primitive(u, gas);
+            } catch (const S5Error&) {
+              all_valid.store(false, std::memory_order_relaxed);
+            }
+          }
+        });
+    return all_valid.load(std::memory_order_relaxed);
+  }
   for (const s2::Conservative& u : states) {
     if (!(u.rho > 0.0) || !std::isfinite(u.rho) || !std::isfinite(u.rho_u) ||
         !std::isfinite(u.rho_v) || !std::isfinite(u.rho_w) ||
@@ -162,6 +225,10 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
   std::vector<double> lambda_c(nf, 0.0);
   std::vector<double> lambda_v(nf, 0.0);
   std::vector<double> diagv(nc, 0.0);
+  std::vector<double> cell_dt;
+  std::vector<double> cell_alpha;
+  std::vector<char> invalid_diag;
+  std::vector<std::exception_ptr> primitive_errors;
   std::vector<Delta> dstar(nc), dcell(nc);
   std::vector<s2::Conservative> trial(nc);
   // Keep the next residual's storage across iterations. Copying the Operator's
@@ -208,6 +275,53 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
   const int lny = control.line_ny;
   const bool line_mode =
       lnx > 0 && lny > 0 && static_cast<std::size_t>(lnx) * lny == nc;
+  const int threads = detail::configured_threads();
+  const bool parallel_cells = threads > 1 && nc >= 2048;
+  if (parallel_cells) {
+    cell_dt.resize(nc);
+    cell_alpha.resize(nc);
+    invalid_diag.resize(nc);
+    primitive_errors.resize(nc);
+  }
+  // Three-grid paired ablations favored tile sweeps at 64x48 and 128x64,
+  // but serial sweeps were faster at 256x96. Do not generalize the tile path
+  // to larger or unstructured meshes without new measurements.
+  constexpr std::size_t max_tile_wavefront_cells = 8192;
+  constexpr int sweep_tile_width = 8;
+  constexpr int sweep_tile_height = 4;
+  bool tile_wavefront = false;
+  int tile_nx = 0, tile_ny = 0, tiles_x = 0;
+  detail::WavefrontSchedule forward_schedule, backward_schedule;
+  if (parallel_cells && !line_mode && nc <= max_tile_wavefront_cells) {
+    int structured_nx = 0, structured_ny = 0;
+    if (infer_structured_grid(mesh, structured_nx, structured_ny)) {
+      tiles_x = (structured_nx + sweep_tile_width - 1) / sweep_tile_width;
+      const int tiles_y =
+          (structured_ny + sweep_tile_height - 1) / sweep_tile_height;
+      const std::size_t tile_count =
+          static_cast<std::size_t>(tiles_x) * static_cast<std::size_t>(tiles_y);
+      std::vector<std::vector<std::size_t>> fdeps(tile_count), bdeps(tile_count);
+      std::vector<std::size_t> forder(tile_count), border(tile_count);
+      std::iota(forder.begin(), forder.end(), 0);
+      for (std::size_t t = 0; t < tile_count; ++t)
+        border[t] = tile_count - 1 - t;
+      for (int tj = 0; tj < tiles_y; ++tj) {
+        for (int ti = 0; ti < tiles_x; ++ti) {
+          const std::size_t tile = static_cast<std::size_t>(ti) +
+                                   static_cast<std::size_t>(tiles_x) * tj;
+          if (ti > 0) fdeps[tile].push_back(tile - 1);
+          if (tj > 0) fdeps[tile].push_back(tile - tiles_x);
+          if (ti + 1 < tiles_x) bdeps[tile].push_back(tile + 1);
+          if (tj + 1 < tiles_y) bdeps[tile].push_back(tile + tiles_x);
+        }
+      }
+      forward_schedule = detail::make_wavefront_schedule(forder, fdeps);
+      backward_schedule = detail::make_wavefront_schedule(border, bdeps);
+      tile_nx = structured_nx;
+      tile_ny = structured_ny;
+      tile_wavefront = true;
+    }
+  }
   std::vector<double> line_lo, line_up, line_cp, line_dp;
   if (line_mode) {
     line_lo.assign(static_cast<std::size_t>(lny), 0.0);
@@ -357,16 +471,31 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
 
   while (rep.steps < control.max_steps) {
     // Primitive state and face spectral radii at the current iterate.
-    for (std::size_t c = 0; c < nc; ++c)
-      prim[c] = detail::to_primitive(states[c], gas);
-    for (std::size_t fi = 0; fi < nf; ++fi) {
+    if (parallel_cells) {
+      detail::parallel_chunks(nc, 512, threads,
+                              [&states, &gas, &prim, &primitive_errors](
+                                  std::size_t begin, std::size_t end) {
+                                for (std::size_t c = begin; c < end; ++c) {
+                                  try {
+                                    prim[c] = detail::to_primitive(states[c], gas);
+                                  } catch (...) {
+                                    primitive_errors[c] =
+                                        std::current_exception();
+                                  }
+                                }
+                              });
+      for (const std::exception_ptr& error : primitive_errors)
+        if (error) std::rethrow_exception(error);
+    } else {
+      for (std::size_t c = 0; c < nc; ++c)
+        prim[c] = detail::to_primitive(states[c], gas);
+    }
+    auto face_radius = [&](std::size_t fi) {
       const s2::FaceGeometry& f = mesh.faces[fi];
       const std::size_t a = static_cast<std::size_t>(f.owner);
       const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
-      double hmin = mesh.h[a];
       if (f.neighbour >= 0) {
         const std::size_t b = static_cast<std::size_t>(f.neighbour);
-        hmin = std::fmin(hmin, mesh.h[b]);
         spectral_radius(prim[a], prim[b], n, f.area, mesh.volume[a], gas,
                         &lambda_c[fi], &lambda_v[fi]);
       } else {
@@ -376,50 +505,83 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
                         &lambda_c[fi], &lambda_v[fi]);
       }
       lambda[fi] = lambda_c[fi] + lambda_v[fi];
+    };
+    if (parallel_cells) {
+      detail::parallel_chunks(nf, 512, threads,
+                              [&face_radius](std::size_t begin,
+                                             std::size_t end) {
+                                for (std::size_t fi = begin; fi < end; ++fi)
+                                  face_radius(fi);
+                              });
+    } else {
+      for (std::size_t fi = 0; fi < nf; ++fi) face_radius(fi);
+    }
+    for (std::size_t fi = 0; fi < nf; ++fi)
       if (!(lambda[fi] > 0.0) || !std::isfinite(lambda[fi]))
         fail(ErrCode::InvalidParameter, "invalid face spectral radius",
              "steady_solve");
-    }
 
     // Diagonal and local pseudo-time.  Blazek Eq. (6.53): the convective part
     // is 0.5*omega*sum(lambda_c) (the 0.5 follows from A^+ = 0.5(A + omega
     // lambda_c I)); the viscous part is sum(lambda_v) (TSL scalar diffusion).
-    for (std::size_t c = 0; c < nc; ++c) {
+    auto diagonal_cell = [&](std::size_t c) {
       double sumc = 0.0, sumv = 0.0;
       for (const CellFace& cf : cell_faces[c]) {
         sumc += lambda_c[cf.face];
         sumv += lambda_v[cf.face];
       }
       diagv[c] = sumc / cfl + omega_ov * sumc + sumv;
-      if (!(diagv[c] > 0.0) || !std::isfinite(diagv[c]))
-        fail(ErrCode::InvalidParameter, "invalid implicit diagonal",
-             "steady_solve");
-      const double dt = cfl * mesh.volume[c] / std::fmax(sumc, 1e-300);
-      rep.dt_min = std::fmin(rep.dt_min, dt);
-      rep.dt_max = std::fmax(rep.dt_max, dt);
+      invalid_diag[c] = !(diagv[c] > 0.0) || !std::isfinite(diagv[c]);
+      cell_dt[c] = cfl * mesh.volume[c] / std::fmax(sumc, 1e-300);
+    };
+    if (parallel_cells) {
+      detail::parallel_chunks(nc, 512, threads,
+                              [&diagonal_cell](std::size_t begin,
+                                               std::size_t end) {
+                                for (std::size_t c = begin; c < end; ++c)
+                                  diagonal_cell(c);
+                              });
+      for (std::size_t c = 0; c < nc; ++c)
+        if (invalid_diag[c])
+          fail(ErrCode::InvalidParameter, "invalid implicit diagonal",
+               "steady_solve");
+      for (std::size_t c = 0; c < nc; ++c) {
+        rep.dt_min = std::fmin(rep.dt_min, cell_dt[c]);
+        rep.dt_max = std::fmax(rep.dt_max, cell_dt[c]);
+      }
+    } else {
+      for (std::size_t c = 0; c < nc; ++c) {
+        double sumc = 0.0, sumv = 0.0;
+        for (const CellFace& cf : cell_faces[c]) {
+          sumc += lambda_c[cf.face];
+          sumv += lambda_v[cf.face];
+        }
+        diagv[c] = sumc / cfl + omega_ov * sumc + sumv;
+        if (!(diagv[c] > 0.0) || !std::isfinite(diagv[c]))
+          fail(ErrCode::InvalidParameter, "invalid implicit diagonal",
+               "steady_solve");
+        const double dt =
+            cfl * mesh.volume[c] / std::fmax(sumc, 1e-300);
+        rep.dt_min = std::fmin(rep.dt_min, dt);
+        rep.dt_max = std::fmax(rep.dt_max, dt);
+      }
     }
 
-    if (line_mode) {
-      // Forward: wall-normal tridiagonal per line, lower-i streamwise coupling
-      // from the already-solved dstar of earlier lines.
-      for (int i = 0; i < lnx; ++i) solve_line(i, dstar, true);
-      // Backward: lower-i from dstar, upper-i from the updated dcell.
-      for (int i = lnx - 1; i >= 0; --i) solve_line(i, dcell, false);
-    } else {
-      // Forward sweep: lower neighbours use the updated (star) perturbation.
-      for (std::size_t c = 0; c < nc; ++c) {
-      double rhs[5] = {-R[c].mass, -R[c].mx, -R[c].my, -R[c].mz, -R[c].energy};
+    auto forward_point_cell = [&](std::size_t c) {
+      double rhs[5] = {-R[c].mass, -R[c].mx, -R[c].my, -R[c].mz,
+                       -R[c].energy};
       for (const CellFace& cf : cell_faces[c]) {
         if (!cf.lower || cf.other < 0) continue;
-        const s2::FaceGeometry& f = mesh.faces[static_cast<std::size_t>(cf.face)];
-        const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
-        const double sign = (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
+        const s2::FaceGeometry& f =
+            mesh.faces[static_cast<std::size_t>(cf.face)];
+        const double n[3] = {f.s[0] / f.area, f.s[1] / f.area,
+                             f.s[2] / f.area};
+        const double sign =
+            (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
         const double no[3] = {sign * n[0], sign * n[1], sign * n[2]};
         const std::size_t j = static_cast<std::size_t>(cf.other);
         const Delta& dj = dstar[j];
         Delta F = flux_jacobian(prim[j], no, gas, dj);
-        // flux_jacobian returns the per-unit-area flux perturbation; the
-        // spectral radius and residual are area-integrated, so scale by area.
         const double ar = f.area;
         F.rho *= ar;
         F.mx *= ar;
@@ -427,12 +589,6 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
         F.mz *= ar;
         F.E *= ar;
         const double lc = lambda_c[cf.face];
-        // Neighbour Jacobian A^- = 0.5(A - omega lambda_c I) for both sweeps
-        // (Blazek 6.2).  The lower neighbour in the forward sweep is an
-        // off-diagonal block of the same implicit operator.  The viscous
-        // spectral radius stays only on the DIAGONAL: a -lambda_v off-diagonal
-        // would cancel the +lambda_v diagonal and explicitly integrate the stiff
-        // boundary-layer diffusion, which made the sweep grow.
         rhs[0] -= 0.5 * (F.rho - omega_ov * lc * dj.rho);
         rhs[1] -= 0.5 * (F.mx - omega_ov * lc * dj.mx);
         rhs[2] -= 0.5 * (F.my - omega_ov * lc * dj.my);
@@ -445,17 +601,17 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
       dstar[c].my = rhs[2] * inv;
       dstar[c].mz = rhs[3] * inv;
       dstar[c].E = rhs[4] * inv;
-    }
-
-    // Backward sweep: upper neighbours use the final perturbation.
-    for (std::size_t rev = nc; rev-- > 0;) {
-      const std::size_t c = rev;
+    };
+    auto backward_point_cell = [&](std::size_t c) {
       Delta acc = dstar[c];
       for (const CellFace& cf : cell_faces[c]) {
         if (cf.lower || cf.other < 0) continue;
-        const s2::FaceGeometry& f = mesh.faces[static_cast<std::size_t>(cf.face)];
-        const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
-        const double sign = (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
+        const s2::FaceGeometry& f =
+            mesh.faces[static_cast<std::size_t>(cf.face)];
+        const double n[3] = {f.s[0] / f.area, f.s[1] / f.area,
+                             f.s[2] / f.area};
+        const double sign =
+            (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
         const double no[3] = {sign * n[0], sign * n[1], sign * n[2]};
         const std::size_t j = static_cast<std::size_t>(cf.other);
         const Delta& dj = dcell[j];
@@ -467,7 +623,6 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
         F.mz *= ar;
         F.E *= ar;
         const double lc = lambda_c[cf.face];
-        // A^- for the upper neighbour (viscous radius only on the diagonal).
         const double inv = 1.0 / diagv[c];
         acc.rho -= (0.5 * (F.rho - omega_ov * lc * dj.rho)) * inv;
         acc.mx -= (0.5 * (F.mx - omega_ov * lc * dj.mx)) * inv;
@@ -476,7 +631,39 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
         acc.E -= (0.5 * (F.E - omega_ov * lc * dj.E)) * inv;
       }
       dcell[c] = acc;
-    }
+    };
+
+    if (line_mode) {
+      // The forward/backward line solves retain inter-line dependencies.
+      for (int i = 0; i < lnx; ++i) solve_line(i, dstar, true);
+      for (int i = lnx - 1; i >= 0; --i) solve_line(i, dcell, false);
+    } else if (tile_wavefront) {
+      auto sweep_item = [&](int stage, std::size_t item) {
+        const int tile_i = static_cast<int>(item %
+                                            static_cast<std::size_t>(tiles_x));
+        const int tile_j = static_cast<int>(item /
+                                            static_cast<std::size_t>(tiles_x));
+        const int i_begin = tile_i * sweep_tile_width;
+        const int i_end = std::min(tile_nx, i_begin + sweep_tile_width);
+        const int j_begin = tile_j * sweep_tile_height;
+        const int j_end = std::min(tile_ny, j_begin + sweep_tile_height);
+        if (stage == 0) {
+          for (int j = j_begin; j < j_end; ++j)
+            for (int i = i_begin; i < i_end; ++i)
+              forward_point_cell(static_cast<std::size_t>(i) +
+                                 static_cast<std::size_t>(tile_nx) * j);
+        } else {
+          for (int j = j_end; j-- > j_begin;)
+            for (int i = i_end; i-- > i_begin;)
+              backward_point_cell(static_cast<std::size_t>(i) +
+                                  static_cast<std::size_t>(tile_nx) * j);
+        }
+      };
+      detail::parallel_two_wavefronts(forward_schedule, backward_schedule,
+                                      threads, 2, sweep_item);
+    } else {
+      for (std::size_t c = 0; c < nc; ++c) forward_point_cell(c);
+      for (std::size_t rev = nc; rev-- > 0;) backward_point_cell(rev);
     }
 
     // Update-magnitude cap: keep every conserved component's change below
@@ -486,18 +673,46 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
     // binding cell sets alpha.  No state clipping is applied.
     const double cap = (rep.steps < 400) ? 0.5 : 2.0;
     double alpha_cap = 1.0;
-    for (std::size_t c = 0; c < nc; ++c) {
-      const Prim& w = prim[c];
-      const double qmag = std::sqrt(w.u * w.u + w.v * w.v + w.w * w.w);
-      const double uscale = std::fmax(qmag, w.a);
-      const double s[5] = {std::fabs(states[c].rho), w.rho * uscale,
-                           w.rho * uscale, w.rho * uscale,
-                           std::fabs(states[c].rho_E)};
-      const double d[5] = {dcell[c].rho, dcell[c].mx, dcell[c].my, dcell[c].mz,
-                           dcell[c].E};
-      for (int k = 0; k < 5; ++k) {
-        const double a = std::fabs(d[k]) / std::fmax(s[k], 1e-300);
-        if (a > 0.0) alpha_cap = std::fmin(alpha_cap, cap / a);
+    if (parallel_cells) {
+      detail::parallel_chunks(
+          nc, 512, threads,
+          [&prim, &states, &dcell, &cell_alpha, cap](
+              std::size_t begin, std::size_t end) {
+            for (std::size_t c = begin; c < end; ++c) {
+              const Prim& w = prim[c];
+              const double qmag =
+                  std::sqrt(w.u * w.u + w.v * w.v + w.w * w.w);
+              const double uscale = std::fmax(qmag, w.a);
+              const double s[5] = {std::fabs(states[c].rho), w.rho * uscale,
+                                   w.rho * uscale, w.rho * uscale,
+                                   std::fabs(states[c].rho_E)};
+              const double d[5] = {dcell[c].rho, dcell[c].mx, dcell[c].my,
+                                   dcell[c].mz, dcell[c].E};
+              double cell_min = 1.0;
+              for (int k = 0; k < 5; ++k) {
+                const double a =
+                    std::fabs(d[k]) / std::fmax(s[k], 1e-300);
+                if (a > 0.0) cell_min = std::fmin(cell_min, cap / a);
+              }
+              cell_alpha[c] = cell_min;
+            }
+          });
+      for (std::size_t c = 0; c < nc; ++c)
+        alpha_cap = std::fmin(alpha_cap, cell_alpha[c]);
+    } else {
+      for (std::size_t c = 0; c < nc; ++c) {
+        const Prim& w = prim[c];
+        const double qmag = std::sqrt(w.u * w.u + w.v * w.v + w.w * w.w);
+        const double uscale = std::fmax(qmag, w.a);
+        const double s[5] = {std::fabs(states[c].rho), w.rho * uscale,
+                             w.rho * uscale, w.rho * uscale,
+                             std::fabs(states[c].rho_E)};
+        const double d[5] = {dcell[c].rho, dcell[c].mx, dcell[c].my,
+                             dcell[c].mz, dcell[c].E};
+        for (int k = 0; k < 5; ++k) {
+          const double a = std::fabs(d[k]) / std::fmax(s[k], 1e-300);
+          if (a > 0.0) alpha_cap = std::fmin(alpha_cap, cap / a);
+        }
       }
     }
     alpha_cap = std::fmax(0.0, std::fmin(1.0, alpha_cap));
@@ -506,12 +721,22 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
     double omega = alpha_cap;
     bool ok = false;
     for (int attempt = 0; attempt < 14; ++attempt) {
-      for (std::size_t c = 0; c < nc; ++c) {
+      auto make_trial = [&](std::size_t c) {
         trial[c].rho = states[c].rho + omega * dcell[c].rho;
         trial[c].rho_u = states[c].rho_u + omega * dcell[c].mx;
         trial[c].rho_v = states[c].rho_v + omega * dcell[c].my;
         trial[c].rho_w = states[c].rho_w + omega * dcell[c].mz;
         trial[c].rho_E = states[c].rho_E + omega * dcell[c].E;
+      };
+      if (parallel_cells) {
+        detail::parallel_chunks(nc, 512, threads,
+                                [&make_trial](std::size_t begin,
+                                              std::size_t end) {
+                                  for (std::size_t c = begin; c < end; ++c)
+                                    make_trial(c);
+                                });
+      } else {
+        for (std::size_t c = 0; c < nc; ++c) make_trial(c);
       }
       if (admissible(trial, gas)) {
         ok = true;

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "s5_newton_operator.hpp"
+#include "s5_parallel.hpp"
 
 namespace s5::newton_detail {
 
@@ -18,15 +19,26 @@ using Matrix5 = std::array<double, 25>;
 template <typename State>
 inline void add_state_direction(const std::vector<State>& base, double alpha,
                                 const Vec& direction,
-                                std::vector<State>& output) {
+                                std::vector<State>& output,
+                                long long requested_threads =
+                                    ::s5::detail::configured_threads()) {
   output.resize(base.size());
-  for (std::size_t cell = 0; cell < base.size(); ++cell) {
+  auto update_cell = [&](std::size_t cell) {
     output[cell].rho = base[cell].rho + alpha * direction[5 * cell + 0];
     output[cell].rho_u = base[cell].rho_u + alpha * direction[5 * cell + 1];
     output[cell].rho_v = base[cell].rho_v + alpha * direction[5 * cell + 2];
     output[cell].rho_w = base[cell].rho_w + alpha * direction[5 * cell + 3];
     output[cell].rho_E = base[cell].rho_E + alpha * direction[5 * cell + 4];
-  }
+  };
+  if (base.size() >= 2048)
+    ::s5::detail::parallel_chunks(
+        base.size(), 512, requested_threads,
+        [&update_cell](std::size_t begin, std::size_t end) {
+          for (std::size_t cell = begin; cell < end; ++cell)
+            update_cell(cell);
+        });
+  else
+    for (std::size_t cell = 0; cell < base.size(); ++cell) update_cell(cell);
 }
 
 struct GmresWorkspace {
@@ -61,8 +73,18 @@ inline double workspace_norm(const Vec& values) {
   return std::sqrt(workspace_dot(values, values));
 }
 
-inline void workspace_axpy(double alpha, const Vec& x, Vec& y) {
-  for (std::size_t i = 0; i < x.size(); ++i) y[i] += alpha * x[i];
+inline void workspace_axpy(
+    double alpha, const Vec& x, Vec& y,
+    long long requested_threads = ::s5::detail::configured_threads()) {
+  auto update = [&](std::size_t i) { y[i] += alpha * x[i]; };
+  if (x.size() >= 8192)
+    ::s5::detail::parallel_chunks(
+        x.size(), 2048, requested_threads,
+        [&update](std::size_t begin, std::size_t end) {
+          for (std::size_t i = begin; i < end; ++i) update(i);
+        });
+  else
+    for (std::size_t i = 0; i < x.size(); ++i) update(i);
 }
 
 inline void workspace_givens(double a, double b, double* cosine,
@@ -336,6 +358,13 @@ class LineColumn5 {
   void apply(const Vec& rhs, Vec& out, const Vec& cell_diagonal,
              std::size_t nx, std::size_t column) const {
     out.resize(rhs.size());
+    apply_into(rhs, out, cell_diagonal, nx, column);
+  }
+
+  // The caller sizes and initializes the shared output once before dispatch;
+  // this column writes only its own cells and never resizes that buffer.
+  void apply_into(const Vec& rhs, Vec& out, const Vec& cell_diagonal,
+                  std::size_t nx, std::size_t column) const {
     const std::size_t rows = diagonal_.size();
     // apply_line clears the full output once so partial legacy back-substitution
     // failures leave untouched cells at the same zero value.
@@ -449,5 +478,20 @@ class LineColumn5 {
   mutable std::vector<std::array<double, 5>> reduced_rhs_;
   bool valid_ = false;
 };
+
+inline int apply_line_columns(const std::vector<LineColumn5>& columns,
+                              const Vec& rhs, Vec& out,
+                              const Vec& cell_diagonal, std::size_t nx,
+                              long long requested_threads,
+                              std::size_t min_columns_per_thread = 1) {
+  out.assign(rhs.size(), 0.0);
+  return ::s5::detail::parallel_chunks(
+      columns.size(), min_columns_per_thread, requested_threads,
+      [&columns, &rhs, &out, &cell_diagonal, nx](std::size_t begin,
+                                                 std::size_t end) {
+        for (std::size_t column = begin; column < end; ++column)
+          columns[column].apply_into(rhs, out, cell_diagonal, nx, column);
+      });
+}
 
 }  // namespace s5::newton_detail

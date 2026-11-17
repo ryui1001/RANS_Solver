@@ -12,6 +12,7 @@
 // repair: invalid property/state/BC input throws S5Error or aborts a step
 // without substituting the state.
 #include <array>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -230,6 +231,12 @@ class Operator {
     double g[3] = {0.0, 0.0, 0.0};
     bool usable = false;
   };
+  struct FaceWork {
+    s2::Flux flux{};
+    WallMeasure measure{};
+    std::exception_ptr error;
+    bool active = false;
+  };
 
   void build_reduced_s3();
   void build_adjacency();
@@ -263,6 +270,8 @@ class Operator {
   std::vector<detail::LeastSquaresGeometryCache> gradient_geometry_;
   std::vector<detail::WallFaceGeometryCache> wall_geometry_;
   std::vector<Grad> grad_u_, grad_v_, grad_w_, grad_T_;  // per cell
+  std::vector<FaceWork> face_work_;  // retained two-pass flux workspace
+  std::vector<std::exception_ptr> primitive_errors_;
   std::vector<char> interior_has_both_face_;
   std::vector<double> d_owner_;  // (face_c - cell_c(owner)).n
   std::vector<double> d_other_;  // (face_c - cell_c(other)).n

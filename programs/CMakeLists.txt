@@ -76,13 +76,15 @@ target_link_libraries(s3_euler PUBLIC s2_flux)
 # file with `#pragma omp` regions (S3_THREADS, default 1 = the historical serial
 # run). Applying -fopenmp to the serial translation unit cost the default
 # single-threaded path 2.8-3.5% (measured, see docs/s4_implementation.md), so
-# only that one source gets the compile flags and only the runtime library is
-# propagated. Without OpenMP the pragmas are ignored and the same loops run
-# serially, bitwise identical.
+# only threaded translation units get the compile flags and only the runtime
+# library is propagated. Without OpenMP the S3/S5 helpers are serial.
 find_package(OpenMP QUIET COMPONENTS CXX)
 if(OpenMP_CXX_FOUND)
   separate_arguments(_s3_omp_flags NATIVE_COMMAND "${OpenMP_CXX_FLAGS}")
-  set_source_files_properties(src/s3_euler/s3_parallel.cpp PROPERTIES
+  set_source_files_properties(
+    src/s3_euler/s3_parallel.cpp
+    src/s5_navier/s5_parallel.cpp
+    PROPERTIES
     COMPILE_OPTIONS "${_s3_omp_flags}")
   # Consumers must link the OpenMP runtime (GOMP_* live in libgomp): the runtime
   # library, plus the driver flag where a toolchain only provides it that way.
@@ -106,6 +108,7 @@ target_link_libraries(s3_euler_cli PRIVATE s3_euler)
 add_library(s5_navier STATIC
   src/s5_navier/s5_mesh.cpp
   src/s5_navier/s5_operator.cpp
+  src/s5_navier/s5_parallel.cpp
   src/s5_navier/s5_time.cpp
   src/s5_navier/s5_steady.cpp
   src/s5_navier/s5_newton.cpp
@@ -335,7 +338,8 @@ set_tests_properties(s4_verification_full PROPERTIES
 # ---------------------------------------------------------------------------
 foreach(t
     s5_kernel_tests s5_mesh_tests s5_operator_tests
-    s5_steady_workspace_tests s5_cache_tests s5_workspace_tests)
+    s5_steady_workspace_tests s5_cache_tests s5_workspace_tests
+    s5_parallel_tests)
   add_executable(${t} tests/unit/${t}.cpp)
   target_link_libraries(${t} PRIVATE s5_navier)
   add_test(NAME ${t} COMMAND ${t})

@@ -39,10 +39,14 @@
   - line-implicit block SGS（`s5_steady.cpp`）: 点 LU-SGS と数値的に同等（`0.48215` vs `0.48229` @20k grid0）。
   - FAS 多重格子（`s5_blasius.cpp`, `S5_FAS`, default off）: 補正が壁法線運動量に集中し全変種が発散（未成立の opt-in 診断機能として残置）。
 
-- S4 の面流束・残差組立の並列化を導入済み。`S3_THREADS` 既定 1。S5 固有の粘性・熱伝導・Newton 計算は対象外。
+- S4 の面流束・残差組立に加え、優先度2-CのS5演算（勾配、粘性/境界flux、定常更新、Newton kernel/vector）をS5専用OpenMP TUで並列化。既定は`S3_THREADS=1`のまま。face集計は旧順序、Newton reductionsとNewton/large-grid sweepはserial。small structured gridのsteady tile sweepのみ依存DAGを守って実行。明示thread requestがS5のaffinity/physical/quota/preference capを超えた場合、S3は変更せず新規S5並列領域をserialにする。
+- 2026-11-17 phase 2 の4-thread診断: CPU 36–39（同一NUMA node）、各3回のtotal CLI medianはLU-SGS grid0/1/2で baseline→candidate `0.7167→0.5159 / 1.7173→1.2166 / 5.1481→4.2276 s`。Newton grid2 modes 1/2/5/6は`3.2759→3.0242 / 3.6848→3.4738 / 4.5843→3.5761 / 3.6771→3.2737 s`。ID46のmode5 serial/parallel ablationは記録上 total median `4.3804→3.5750 s`、3 pair exactnessをscoped rereviewが独立確認。ただしserial source snapshot/diff/hashがなく、dispatch-only変更はauthor-reportedで独立監査不能（残存binary/run/hash: `results/S5/phase2/integration-20261117/fixwave/mode5-line-ablation-t4-r3-provenance/`）。mode6はblock-JacobiでID46の根拠にしない。診断でありformal acceptanceではない。詳細・21 ID処置は`docs/s5_implementation.md`。
+- request8のfix-wave再計測（grid2 LU-SGS 400 steps、b51 baseline対candidate、各3回）: 4-CPU maskのtotal median `5.7924→5.9418 s`、8-CPU cross-node mask `4.8883→5.0454 s`。candidateはS5側serial fallbackで、従来の39.67 s severe regressionを再現せず。残る小幅差はspeedup主張せず、JSON/work exact。S1–S4および`S3_THREADS` sizingは変更なし。
+- Synthetic大格子診断（32,768/131,072/524,288 cells×3回×b51/candidate×1/4 thread）は36/36 numeric digest/output exact、5 steps、abort/timeoutなし。修正版reportとsummaryで9つのsize/repeat四変種組が一致。candidate自身の1→4はresidual 1.31–1.61×、steady_solve wall/5 quotient 1.33–1.35×（初期 residual/normを含む）。b51の既存1→4効果と区別すると、b51 t4→candidate t4はresidual 0.886–0.981（遅い）、steady_solve quotient 1.100–1.164、setup込みharness total 0.973–0.991（1–3%遅い）。524k t4 first-residual 0.305→0.531 s、steady_wallは約0.18 s短縮、total +0.126 s。各内訳の原因は分離せず、setupだけに帰属しない。Synthetic periodic Rusanov/Upwind4、not-Blasius/not-criteria。計時定義・host load/NUMA/swap confoundは`docs/s5_implementation.md`。
+- 判断: phase-2 priority-2-C 21 IDのperformance phaseを完了。残るpriority-2非C 32件とpriority-3 16件は未着手であり、今回のphase-2範囲外。新しいoptimization roundは開始せず、default-oneを維持。4-thread結果は計測済み条件に限り、steady wallには有利だがresidual/totalには一様な利得なし。21 ID候補を大格子全般で万能高速化と扱わない。外部ユーザーprocessには介入しない。S5 acceptance未合格・Stage closeではない。
 
 ### 検証状況と残課題
-- 第1段階完了（全suite CTest 54/54、6性能条件で1.327–2.366×）；NASA参照未共有で正式S5 acceptance未合格、第2段階未着手、criteria/baseline不変。
+- Fix-wave後のOpenMP/no-OpenMP focused suiteは各4/4、CLI comparatorは各11/11 exact。OpenMP Newton grid2 modes0–6とrequest8の両maskでもexact。最終unfiltered full CTestはskipなし55/55 PASS（647.07 s）。S3/S4/S5の保護JSON 8件をbackupからbyte復元しSHA-256一致を確認（[`evidence`](results/S5/phase2/integration-20261117/)、[fix-wave logs/manifests](results/S5/phase2/integration-20261117/fixwave/)）。NASA参照未共有で正式S5 acceptance未合格、criteria/baseline不変。large-grid summary/36 case JSONは[`large-mesh evidence`](results/S5/phase2/large-mesh/)。phase-2 performance phaseは完了したがS5 Stage closeではない。残り32 non-C + 16 priority-3は未着手。
 - 正式記録のベースライン（`results/S5/blasius.json`）: 100k steps、残差比 `0.0503 / 0.0520 / 0.0490`、`converged = false`（`incomplete_step_cap`）。
 - 20物理コアの隔離診断: 64×48、warm 200 + Newton 1000 step、実時間 438.34 秒、収束せず。S5全体の正式判定や results は更新していない。詳細は `docs/s5_implementation.md`。
 - 残っている fail 項目（`results/S5/acceptance.json`）:
@@ -53,4 +57,3 @@
 
 ## 環境・運用制約（不変）
 - ローカルコミットのみ（`git push` 禁止、S10/GPPS 不可視、datasets 読取専用、Strata 停止/再起動禁止、S1–S4 保護）。
-

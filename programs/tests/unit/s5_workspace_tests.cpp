@@ -317,6 +317,73 @@ void test_line_factor_reuse_rebuild_and_legacy_fallback() {
                "singular line uses legacy scalar-diagonal fallback");
 }
 
+void test_parallel_line_columns_write_disjoint_preallocated_output() {
+  using s5::newton_detail::LineColumn5;
+  constexpr std::size_t rows = 3;
+  constexpr std::size_t columns = 4;
+  std::vector<Matrix5> diagonal(rows), lower(rows), upper(rows);
+  for (std::size_t row = 0; row < rows; ++row) {
+    for (int r = 0; r < 5; ++r)
+      for (int c = 0; c < 5; ++c) {
+        const std::size_t index = static_cast<std::size_t>(r * 5 + c);
+        diagonal[row][index] = r == c ? 9.0 + row + r : 0.01 * (r + c + 1);
+        lower[row][index] = r == c ? (row == 0 ? 0.0 : -0.08) : 0.001 * (r + 1);
+        upper[row][index] = r == c ? (row + 1 == rows ? 0.0 : 0.06) : -0.001 * (c + 1);
+      }
+  }
+  std::vector<LineColumn5> lines(columns);
+  for (std::size_t column = 0; column < columns; ++column) {
+    lines[column].reset(rows);
+    for (std::size_t row = 0; row < rows; ++row) {
+      Matrix5 d = diagonal[row];
+      for (int k = 0; k < 5; ++k)
+        d[static_cast<std::size_t>(k * 5 + k)] += 0.25 * column;
+      lines[column].set_row(row, d, lower[row], upper[row]);
+    }
+    check(lines[column].factor(), "parallel test line factors");
+  }
+
+  const std::size_t cells = rows * columns;
+  Vec rhs(5 * cells), cell_diagonal(cells), actual(5 * cells, -77.0);
+  for (std::size_t cell = 0; cell < cells; ++cell) {
+    cell_diagonal[cell] = 2.0 + 0.1 * cell;
+    for (int k = 0; k < 5; ++k)
+      rhs[5 * cell + k] = 0.25 + 0.3 * cell - 0.1 * k;
+  }
+  double* const output_storage = actual.data();
+  const int workers = s5::newton_detail::apply_line_columns(
+      lines, rhs, actual, cell_diagonal, columns, 4, 1);
+  check(workers >= 1 && workers <= 4,
+        "line-column workers obey request and resource caps", workers);
+  check(actual.data() == output_storage,
+        "parallel line apply does not resize shared output");
+
+  Vec expected(actual.size(), 0.0);
+  for (std::size_t column = 0; column < columns; ++column) {
+    Vec column_rhs(5 * rows), column_diagonal(rows), column_expected;
+    for (std::size_t row = 0; row < rows; ++row) {
+      const std::size_t cell = column + columns * row;
+      column_diagonal[row] = cell_diagonal[cell];
+      for (int k = 0; k < 5; ++k)
+        column_rhs[5 * row + k] = rhs[5 * cell + k];
+    }
+    std::vector<Matrix5> column_diagonal_matrices = diagonal;
+    for (std::size_t row = 0; row < rows; ++row)
+      for (int k = 0; k < 5; ++k)
+        column_diagonal_matrices[row][static_cast<std::size_t>(k * 5 + k)] +=
+            0.25 * column;
+    legacy_line_apply(column_diagonal_matrices, lower, upper, column_rhs,
+                      column_diagonal, column_expected);
+    for (std::size_t row = 0; row < rows; ++row) {
+      const std::size_t cell = column + columns * row;
+      for (int k = 0; k < 5; ++k)
+        expected[5 * cell + k] = column_expected[5 * row + k];
+    }
+  }
+  check(actual == expected,
+        "parallel line columns exactly match serial legacy arithmetic");
+}
+
 std::vector<double> independent_dense_solve(
     const std::array<std::array<double, 3>, 3>& matrix,
     const std::vector<double>& rhs) {
@@ -424,6 +491,107 @@ void test_add_direction_overwrites_reused_state_buffer() {
   check(near(output[0].rho, 10.5) && near(output[1].rho_E, 19.5),
         "direction update uses the latest base state");
 }
+
+void test_parallel_newton_vector_kernels_preserve_element_order() {
+  constexpr std::size_t cells = 2048;
+  constexpr std::size_t components = 5;
+  std::vector<TestState> base(cells), output(cells);
+  Vec direction(components * cells);
+  for (std::size_t cell = 0; cell < cells; ++cell) {
+    base[cell] = {1.0 + 0.001 * cell, 2.0 - 0.002 * cell,
+                  -0.5 + 0.0003 * cell, 0.25, 8.0 + 0.004 * cell};
+    for (std::size_t k = 0; k < components; ++k)
+      direction[components * cell + k] = 0.01 * (cell % 19) - 0.02 * k;
+  }
+  const auto* state_storage = output.data();
+  s5::newton_detail::add_state_direction(base, 0.375, direction, output, 4);
+  check(output.data() == state_storage,
+        "parallel state generation retains preallocated storage");
+  for (std::size_t cell = 0; cell < cells; ++cell) {
+    const double actual[5] = {output[cell].rho, output[cell].rho_u,
+                              output[cell].rho_v, output[cell].rho_w,
+                              output[cell].rho_E};
+    const double initial[5] = {base[cell].rho, base[cell].rho_u,
+                                base[cell].rho_v, base[cell].rho_w,
+                                base[cell].rho_E};
+    for (std::size_t k = 0; k < components; ++k)
+      check(actual[k] == initial[k] + 0.375 * direction[components * cell + k],
+            "parallel state generation preserves each scalar expression",
+            actual[k] - initial[k]);
+  }
+
+  Vec x(components * cells), y(components * cells), expected;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    x[i] = 0.125 * static_cast<double>(i % 23) - 1.0;
+    y[i] = 0.0625 * static_cast<double>(i % 17) + 0.5;
+  }
+  expected = y;
+  for (std::size_t i = 0; i < expected.size(); ++i)
+    expected[i] += -0.75 * x[i];
+  s5::newton_detail::workspace_axpy(-0.75, x, y, 4);
+  check(y == expected, "parallel axpy exactly preserves per-element arithmetic");
+
+  Vec weights(cells), rhs(components * cells), scaled, raw_rhs;
+  const double scale[5] = {0.5, 1.25, 2.0, 4.0, 8.0};
+  for (std::size_t cell = 0; cell < cells; ++cell) {
+    weights[cell] = 0.75 + 0.001 * (cell % 37);
+    for (std::size_t k = 0; k < components; ++k)
+      rhs[components * cell + k] = 0.25 * (cell % 29) - 0.125 * k;
+  }
+  auto identity = [](const Vec& input, Vec& result) {
+    result.resize(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i) result[i] = input[i];
+  };
+  s5::newton_detail::apply_scaled_right_preconditioner(
+      rhs, scaled, weights, scale, components, identity, raw_rhs, 4);
+  Vec expected_scaled(rhs.size());
+  for (std::size_t cell = 0; cell < cells; ++cell)
+    for (std::size_t k = 0; k < components; ++k) {
+      const std::size_t i = components * cell + k;
+      expected_scaled[i] = (rhs[i] / weights[cell]) / scale[k];
+    }
+  check(scaled == expected_scaled,
+        "parallel Newton scaling exactly preserves serial arithmetic");
+
+  Vec dispatched, raw_workspace;
+  auto identity_apply = [](const Vec& input, Vec& result) {
+    result.resize(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i) result[i] = input[i];
+  };
+  s5::newton_detail::apply_newton_preconditioner(
+      6, rhs, dispatched, weights, scale, components, identity_apply,
+      identity_apply, identity_apply, identity_apply, raw_workspace, 4);
+  Vec expected_dispatched(rhs.size());
+  for (std::size_t cell = 0; cell < cells; ++cell)
+    for (std::size_t k = 0; k < components; ++k) {
+      const std::size_t i = components * cell + k;
+      expected_dispatched[i] = rhs[i] / (weights[cell] * scale[k]);
+    }
+  check(dispatched == expected_dispatched,
+        "parallel block-preconditioner scaling preserves legacy expression");
+
+  Vec ptc_product(rhs.size()), physical_step(rhs.size());
+  for (std::size_t i = 0; i < rhs.size(); ++i) {
+    ptc_product[i] = 0.1 * static_cast<double>(i % 13);
+    physical_step[i] = -0.05 * static_cast<double>(i % 31);
+  }
+  Vec expected_ptc = ptc_product;
+  constexpr double ptc = 1.25;
+  for (std::size_t cell = 0; cell < cells; ++cell) {
+    const double shift = weights[cell] * (0.5 + weights[cell]) * ptc;
+    for (std::size_t k = 0; k < components; ++k) {
+      const std::size_t i = components * cell + k;
+      expected_ptc[i] += shift * physical_step[i];
+    }
+  }
+  Vec diagonal(cells);
+  for (std::size_t cell = 0; cell < cells; ++cell)
+    diagonal[cell] = 0.5 + weights[cell];
+  s5::newton_detail::add_ptc_diagonal(ptc_product, physical_step, weights,
+                                      diagonal, ptc, components, 4);
+  check(ptc_product == expected_ptc,
+        "parallel PTC diagonal update preserves per-cell arithmetic");
+}
 }  // namespace
 
 void* operator new(std::size_t size) {
@@ -441,8 +609,10 @@ int main() {
   test_newton_preconditioner_modes_against_legacy_formulas();
   test_scaled_preconditioner_reuses_raw_rhs_storage();
   test_line_factor_reuse_rebuild_and_legacy_fallback();
+  test_parallel_line_columns_write_disjoint_preallocated_output();
   test_gmres_reuses_basis_and_solves_new_rhs();
   test_add_direction_overwrites_reused_state_buffer();
+  test_parallel_newton_vector_kernels_preserve_element_order();
   if (failures != 0) {
     std::printf("%d Newton workspace check(s) failed\n", failures);
     return 1;

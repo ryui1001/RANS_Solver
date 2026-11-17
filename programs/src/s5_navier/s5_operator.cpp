@@ -9,11 +9,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <limits>
 #include <sstream>
 
 #include "s3_reconstruct.hpp"
 #include "s5_kernel.hpp"
+#include "s5_parallel.hpp"
 
 namespace s5 {
 namespace {
@@ -578,8 +580,46 @@ void Operator::build_wall_geometry() {
 
 void Operator::compute_primitives(const std::vector<s2::Conservative>& states,
                                   s2::Diagnostics& diag) {
+  (void)diag;
   if (states.size() != static_cast<std::size_t>(mesh_.n_cells))
     fail(ErrCode::CountMismatch, "state count mismatch", "residual");
+  const std::size_t count = static_cast<std::size_t>(mesh_.n_cells);
+  const int threads = detail::configured_threads();
+  if (threads > 1 && count >= 2048) {
+    primitive_errors_.resize(count);
+    std::fill(primitive_errors_.begin(), primitive_errors_.end(),
+              std::exception_ptr{});
+    detail::parallel_chunks(
+        count, 512, threads,
+        [this, &states](std::size_t begin, std::size_t end) {
+          for (std::size_t c = begin; c < end; ++c) {
+            try {
+              const s2::Conservative& u = states[c];
+              if (!std::isfinite(u.rho) || !std::isfinite(u.rho_u) ||
+                  !std::isfinite(u.rho_v) || !std::isfinite(u.rho_w) ||
+                  !std::isfinite(u.rho_E))
+                throw S5Error(ErrCode::NonFiniteState,
+                              "non-finite conservative state",
+                              "cell=" + std::to_string(c));
+              if (!(u.rho > 0.0))
+                throw S5Error(ErrCode::NonPositiveState,
+                              "non-positive density",
+                              "cell=" + std::to_string(c));
+              try {
+                prim_[c] = detail::to_primitive(u, gas_);
+              } catch (const S5Error& e) {
+                throw S5Error(e.code, e.what(),
+                              e.context + " cell=" + std::to_string(c));
+              }
+            } catch (...) {
+              primitive_errors_[c] = std::current_exception();
+            }
+          }
+        });
+    for (const std::exception_ptr& error : primitive_errors_)
+      if (error) std::rethrow_exception(error);
+    return;
+  }
   for (long long c = 0; c < mesh_.n_cells; ++c) {
     const s2::Conservative& u = states[static_cast<std::size_t>(c)];
     if (!std::isfinite(u.rho) || !std::isfinite(u.rho_u) ||
@@ -599,7 +639,7 @@ void Operator::compute_primitives(const std::vector<s2::Conservative>& states,
 }
 
 void Operator::compute_gradients() {
-  for (long long c = 0; c < mesh_.n_cells; ++c) {
+  auto compute_cell = [this](std::size_t c) {
     const auto& nb = adj_[static_cast<std::size_t>(c)];
     const detail::LeastSquaresGeometryCache& geometry =
         gradient_geometry_[static_cast<std::size_t>(c)];
@@ -632,9 +672,21 @@ void Operator::compute_gradients() {
     grad_of([](const Prim& w) { return w.v; },
             grad_v_[static_cast<std::size_t>(c)]);
     grad_of([](const Prim& w) { return w.w; },
-            grad_w_[static_cast<std::size_t>(c)]);
+            grad_w_[c]);
     grad_of([](const Prim& w) { return w.T; },
-            grad_T_[static_cast<std::size_t>(c)]);
+            grad_T_[c]);
+  };
+  const std::size_t count = static_cast<std::size_t>(mesh_.n_cells);
+  const int threads = detail::configured_threads();
+  if (threads > 1 && count >= 2048) {
+    detail::parallel_chunks(count, 512, threads,
+                            [&compute_cell](std::size_t begin,
+                                            std::size_t end) {
+                              for (std::size_t c = begin; c < end; ++c)
+                                compute_cell(c);
+                            });
+  } else {
+    for (std::size_t c = 0; c < count; ++c) compute_cell(c);
   }
 }
 
@@ -651,52 +703,129 @@ const std::vector<s2::Flux>& Operator::residual(
   boundary_flux_ = s2::Flux{};
   wall_measures_.clear();
   const auto& U = states;
-  for (std::size_t fi = 0; fi < mesh_.faces.size(); ++fi) {
-    const s2::FaceGeometry& f = mesh_.faces[fi];
-    const BcType t = mesh_.bc[fi];
-    if (t == BcType::Interior) {
-      const std::size_t a = static_cast<std::size_t>(f.owner);
-      const std::size_t b = static_cast<std::size_t>(f.neighbour);
-      const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
-      double gu[3], gv[3], gw[3], gT[3];
-      for (int k = 0; k < 3; ++k) {
-        gu[k] = 0.5 * (grad_u_[a].g[k] + grad_u_[b].g[k]);
-        gv[k] = 0.5 * (grad_v_[a].g[k] + grad_v_[b].g[k]);
-        gw[k] = 0.5 * (grad_w_[a].g[k] + grad_w_[b].g[k]);
-        gT[k] = 0.5 * (grad_T_[a].g[k] + grad_T_[b].g[k]);
+  const std::size_t face_count = mesh_.faces.size();
+  const int threads = detail::configured_threads();
+  if (threads > 1 && face_count >= 2048) {
+    face_work_.resize(face_count);
+    detail::parallel_chunks(
+        face_count, 512, threads,
+        [this](std::size_t begin, std::size_t end) {
+          for (std::size_t fi = begin; fi < end; ++fi) {
+            FaceWork& work = face_work_[fi];
+            work.active = false;
+            work.error = nullptr;
+            const s2::FaceGeometry& f = mesh_.faces[fi];
+            const BcType t = mesh_.bc[fi];
+            try {
+              if (t == BcType::Interior) {
+                const std::size_t a = static_cast<std::size_t>(f.owner);
+                const std::size_t b = static_cast<std::size_t>(f.neighbour);
+                const double n[3] = {f.s[0] / f.area, f.s[1] / f.area,
+                                     f.s[2] / f.area};
+                double gu[3], gv[3], gw[3], gT[3];
+                for (int k = 0; k < 3; ++k) {
+                  gu[k] = 0.5 * (grad_u_[a].g[k] + grad_u_[b].g[k]);
+                  gv[k] = 0.5 * (grad_v_[a].g[k] + grad_v_[b].g[k]);
+                  gw[k] = 0.5 * (grad_w_[a].g[k] + grad_w_[b].g[k]);
+                  gT[k] = 0.5 * (grad_T_[a].g[k] + grad_T_[b].g[k]);
+                }
+                const double uf = 0.5 * (prim_[a].u + prim_[b].u);
+                const double vf = 0.5 * (prim_[a].v + prim_[b].v);
+                const double wf = 0.5 * (prim_[a].w + prim_[b].w);
+                work.flux = detail::visc_flux(n, f.area, gu, gv, gw, gT,
+                                              uf, vf, wf, gas_);
+                work.active = true;
+              } else if (t == BcType::NoSlipWall) {
+                work.flux = wall_flux(static_cast<long long>(fi), work.measure);
+                work.active = true;
+              } else if (t == BcType::SlipWall) {
+                work.flux = slip_flux(static_cast<long long>(fi));
+                work.active = true;
+              } else if (t != BcType::Periodic) {
+                work.flux = bc_flux(static_cast<long long>(fi));
+                work.active = true;
+              }
+            } catch (...) {
+              work.error = std::current_exception();
+            }
+          }
+        });
+    for (const FaceWork& work : face_work_)
+      if (work.error) std::rethrow_exception(work.error);
+    // Preserve the serial face order for residual, boundary totals, and wall
+    // diagnostics; only independent flux evaluation is parallel.
+    for (std::size_t fi = 0; fi < face_count; ++fi) {
+      const FaceWork& work = face_work_[fi];
+      if (!work.active) continue;
+      const s2::FaceGeometry& f = mesh_.faces[fi];
+      const BcType t = mesh_.bc[fi];
+      if (t == BcType::Interior) {
+        const std::size_t a = static_cast<std::size_t>(f.owner);
+        const std::size_t b = static_cast<std::size_t>(f.neighbour);
+        residual_[a].mass -= work.flux.mass;
+        residual_[a].mx -= work.flux.mx;
+        residual_[a].my -= work.flux.my;
+        residual_[a].mz -= work.flux.mz;
+        residual_[a].energy -= work.flux.energy;
+        residual_[b].mass += work.flux.mass;
+        residual_[b].mx += work.flux.mx;
+        residual_[b].my += work.flux.my;
+        residual_[b].mz += work.flux.mz;
+        residual_[b].energy += work.flux.energy;
+      } else {
+        detail::add(residual_[static_cast<std::size_t>(f.owner)], work.flux);
+        detail::add(boundary_flux_, work.flux);
+        if (t == BcType::NoSlipWall) wall_measures_.push_back(work.measure);
       }
-      const double uf = 0.5 * (prim_[a].u + prim_[b].u);
-      const double vf = 0.5 * (prim_[a].v + prim_[b].v);
-      const double wf = 0.5 * (prim_[a].w + prim_[b].w);
-      const s2::Flux Fv =
-          detail::visc_flux(n, f.area, gu, gv, gw, gT, uf, vf, wf, gas_);
-      residual_[a].mass -= Fv.mass;
-      residual_[a].mx -= Fv.mx;
-      residual_[a].my -= Fv.my;
-      residual_[a].mz -= Fv.mz;
-      residual_[a].energy -= Fv.energy;
-      residual_[b].mass += Fv.mass;
-      residual_[b].mx += Fv.mx;
-      residual_[b].my += Fv.my;
-      residual_[b].mz += Fv.mz;
-      residual_[b].energy += Fv.energy;
-    } else if (t == BcType::Periodic) {
-      continue;  // inviscid pair handled by S3; viscous pair below
-    } else if (t == BcType::NoSlipWall) {
-      WallMeasure meas;
-      const s2::Flux out = wall_flux(static_cast<long long>(fi), meas);
-      const std::size_t a = static_cast<std::size_t>(f.owner);
-      detail::add(residual_[a], out);
-      detail::add(boundary_flux_, out);
-      wall_measures_.push_back(meas);
-    } else if (t == BcType::SlipWall) {
-      const s2::Flux out = slip_flux(static_cast<long long>(fi));
-      detail::add(residual_[static_cast<std::size_t>(f.owner)], out);
-      detail::add(boundary_flux_, out);
-    } else {  // inflow / outflow / farfield
-      const s2::Flux out = bc_flux(static_cast<long long>(fi));
-      detail::add(residual_[static_cast<std::size_t>(f.owner)], out);
-      detail::add(boundary_flux_, out);
+    }
+  } else {
+    for (std::size_t fi = 0; fi < face_count; ++fi) {
+      const s2::FaceGeometry& f = mesh_.faces[fi];
+      const BcType t = mesh_.bc[fi];
+      if (t == BcType::Interior) {
+        const std::size_t a = static_cast<std::size_t>(f.owner);
+        const std::size_t b = static_cast<std::size_t>(f.neighbour);
+        const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
+        double gu[3], gv[3], gw[3], gT[3];
+        for (int k = 0; k < 3; ++k) {
+          gu[k] = 0.5 * (grad_u_[a].g[k] + grad_u_[b].g[k]);
+          gv[k] = 0.5 * (grad_v_[a].g[k] + grad_v_[b].g[k]);
+          gw[k] = 0.5 * (grad_w_[a].g[k] + grad_w_[b].g[k]);
+          gT[k] = 0.5 * (grad_T_[a].g[k] + grad_T_[b].g[k]);
+        }
+        const double uf = 0.5 * (prim_[a].u + prim_[b].u);
+        const double vf = 0.5 * (prim_[a].v + prim_[b].v);
+        const double wf = 0.5 * (prim_[a].w + prim_[b].w);
+        const s2::Flux Fv =
+            detail::visc_flux(n, f.area, gu, gv, gw, gT, uf, vf, wf, gas_);
+        residual_[a].mass -= Fv.mass;
+        residual_[a].mx -= Fv.mx;
+        residual_[a].my -= Fv.my;
+        residual_[a].mz -= Fv.mz;
+        residual_[a].energy -= Fv.energy;
+        residual_[b].mass += Fv.mass;
+        residual_[b].mx += Fv.mx;
+        residual_[b].my += Fv.my;
+        residual_[b].mz += Fv.mz;
+        residual_[b].energy += Fv.energy;
+      } else if (t == BcType::Periodic) {
+        continue;  // inviscid pair handled by S3; viscous pair below
+      } else if (t == BcType::NoSlipWall) {
+        WallMeasure meas;
+        const s2::Flux out = wall_flux(static_cast<long long>(fi), meas);
+        const std::size_t a = static_cast<std::size_t>(f.owner);
+        detail::add(residual_[a], out);
+        detail::add(boundary_flux_, out);
+        wall_measures_.push_back(meas);
+      } else if (t == BcType::SlipWall) {
+        const s2::Flux out = slip_flux(static_cast<long long>(fi));
+        detail::add(residual_[static_cast<std::size_t>(f.owner)], out);
+        detail::add(boundary_flux_, out);
+      } else {  // inflow / outflow / farfield
+        const s2::Flux out = bc_flux(static_cast<long long>(fi));
+        detail::add(residual_[static_cast<std::size_t>(f.owner)], out);
+        detail::add(boundary_flux_, out);
+      }
     }
   }
 

@@ -514,6 +514,44 @@ void test_invalid_state_abort() {
   CHECK(code == s5::ErrCode::NonPositiveState);
 }
 
+void test_parallel_invalid_state_reports_first_cell_without_mutating_input() {
+  const s5::Gas gas = make_gas();
+  const s5::BoxSpec spec =
+      s5::uniform_box(48, 48, 1, 1.0, 1.0, 1.0, all_periodic());
+  const s5::Mesh mesh = s5::make_box_mesh(spec);
+  s5::Options opt;
+  opt.gas = gas;
+  s5::Operator op(mesh, gas, opt);
+  const double temperature = 300.0;
+  const double pressure = 101325.0;
+  const double density = pressure / (gas.R * temperature);
+  const s5::Prim state = make_prim(gas, density, 0.0, 0.0, 0.0, pressure);
+  std::vector<s2::Conservative> invalid = uniform_states(mesh, gas, state);
+  invalid[17].rho = -1.0;
+  invalid[5].rho = std::numeric_limits<double>::quiet_NaN();
+  const std::vector<s2::Conservative> before = invalid;
+
+  bool threw = false;
+  s2::Diagnostics diag;
+  try {
+    (void)op.residual(invalid, diag);
+  } catch (const s5::S5Error& error) {
+    threw = true;
+    CHECK(error.code == s5::ErrCode::NonFiniteState);
+    CHECK(error.context.find("cell=5") != std::string::npos);
+  }
+  CHECK(threw);
+  CHECK(invalid.size() == before.size());
+  for (std::size_t cell = 0; cell < invalid.size(); ++cell) {
+    CHECK(invalid[cell].rho == before[cell].rho ||
+          (std::isnan(invalid[cell].rho) && std::isnan(before[cell].rho)));
+    CHECK(invalid[cell].rho_u == before[cell].rho_u);
+    CHECK(invalid[cell].rho_v == before[cell].rho_v);
+    CHECK(invalid[cell].rho_w == before[cell].rho_w);
+    CHECK(invalid[cell].rho_E == before[cell].rho_E);
+  }
+}
+
 // I-11: a uniform freestream is preserved across subsonic inflow/outflow and
 // farfield boundaries (the residual is roundoff-sized relative to the BC flux).
 void test_uniform_freestream_bcs() {
@@ -588,6 +626,7 @@ int main() {
   s5test::test_wall_tangential_traction_measure();
   s5test::test_isothermal_wall_sign();
   s5test::test_invalid_state_abort();
+  s5test::test_parallel_invalid_state_reports_first_cell_without_mutating_input();
   s5test::test_uniform_freestream_bcs();
 
   if (s5test::failures == 0) {
