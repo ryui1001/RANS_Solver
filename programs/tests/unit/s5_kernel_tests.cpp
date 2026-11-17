@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "s5_kernel.hpp"
+#include "s5_blasius_metrics.hpp"
 #include "s5_navier.hpp"
 
 #define CHECK(cond) ::s5test::check((cond), #cond, __FILE__, __LINE__)
@@ -124,6 +125,73 @@ void test_stress_simple_shear() {
   CHECK(tau[1][2] == 0.0);
   CHECK(tau[0][1] == mu * shear);
   CHECK(tau[1][0] == mu * shear);
+}
+
+// Wall shear keeps only the component of the traction tangent to the wall.
+void test_tangential_traction_norm() {
+  const double n[3] = {0.0, -1.0, 0.0};
+  const double mixed[3] = {3.0, 4.0, 0.0};
+  CHECK_NEAR(s5::detail::tangential_traction_norm(mixed, n), 3.0, 1e-14);
+
+  const double pure_normal[3] = {0.0, 4.0, 0.0};
+  CHECK_NEAR(s5::detail::tangential_traction_norm(pure_normal, n), 0.0, 1e-14);
+
+  const double pure_tangent[3] = {3.0, 0.0, 4.0};
+  CHECK_NEAR(s5::detail::tangential_traction_norm(pure_tangent, n), 5.0, 1e-14);
+}
+
+// The production Blasius sampler must turn interpolated tau_t into Cf; tau_n
+// is deliberately different so using the full traction cannot pass.
+void test_blasius_cf_uses_tangential_traction() {
+  s5::Mesh mesh;
+  mesh.bc = {s5::BcType::NoSlipWall, s5::BcType::NoSlipWall};
+  mesh.face_centroid = {0.25, 0.0, 0.0, 0.75, 0.0, 0.0};
+  std::vector<s5::WallMeasure> walls(2);
+  walls[0].face = 0;
+  walls[0].tau_n = 100.0;
+  walls[0].tau_t = 2.0;
+  walls[1].face = 1;
+  walls[1].tau_n = 200.0;
+  walls[1].tau_t = 4.0;
+
+  const std::vector<double> x_samples{0.5};
+  const s5::detail::BlasiusWallMetrics result =
+      s5::detail::blasius_wall_metrics(mesh, walls, x_samples, 10.0);
+  CHECK(result.cf.size() == 1);
+  CHECK_NEAR(result.cf[0], 0.3, 1e-14);
+  CHECK_NEAR(result.tau_mean, 3.0, 1e-14);
+}
+
+// A wall measure that points outside the mesh is corrupted input, not a
+// non-wall sample to silently omit from the plate metrics.
+void test_blasius_wall_metrics_rejects_invalid_face_or_geometry() {
+  s5::Mesh mesh;
+  mesh.bc = {s5::BcType::NoSlipWall};
+  mesh.face_centroid = {0.5, 0.0, 0.0};
+  std::vector<s5::WallMeasure> walls(1);
+  walls[0].tau_t = 2.0;
+
+  const int invalid_faces[] = {-1, 1};  // Valid ids are [0, mesh.bc.size()).
+  for (int face : invalid_faces) {
+    walls[0].face = face;
+    bool rejected = false;
+    try {
+      (void)s5::detail::blasius_wall_metrics(mesh, walls, {0.5}, 10.0);
+    } catch (const s5::S5Error& error) {
+      rejected = error.code == s5::ErrCode::InvalidMesh;
+    }
+    CHECK(rejected);
+  }
+
+  walls[0].face = 0;
+  mesh.face_centroid.pop_back();
+  bool rejected = false;
+  try {
+    (void)s5::detail::blasius_wall_metrics(mesh, walls, {0.5}, 10.0);
+  } catch (const s5::S5Error& error) {
+    rejected = error.code == s5::ErrCode::InvalidMesh;
+  }
+  CHECK(rejected);
 }
 
 // G2 wall derivative is exact for a quadratic sampled through cell averages.
@@ -248,6 +316,9 @@ int main() {
   using s5test::test_primitive_round_trip;
   using s5test::test_stress_symmetry_and_trace;
   using s5test::test_stress_simple_shear;
+  using s5test::test_tangential_traction_norm;
+  using s5test::test_blasius_cf_uses_tangential_traction;
+  using s5test::test_blasius_wall_metrics_rejects_invalid_face_or_geometry;
   using s5test::test_wall_derivative_quadratic;
   using s5test::test_rusanov_uniform_equals_physical;
   using s5test::test_rusanov_area_scaling;
@@ -256,6 +327,9 @@ int main() {
   test_primitive_round_trip();
   test_stress_symmetry_and_trace();
   test_stress_simple_shear();
+  test_tangential_traction_norm();
+  test_blasius_cf_uses_tangential_traction();
+  test_blasius_wall_metrics_rejects_invalid_face_or_geometry();
   test_wall_derivative_quadratic();
   test_rusanov_uniform_equals_physical();
   test_rusanov_area_scaling();

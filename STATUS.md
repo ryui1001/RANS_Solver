@@ -35,12 +35,15 @@
 ### 実装・既定ソルバ
 - 既定定常ソルバ: LU-SGS 疑似時間（`S5_STEADY_CFL=8`）。
 - 不成立・非推奨の記録済み試行:
-  - Newton–Krylov（`s5_newton.cpp`）: GMRES が零ベクトルを返し破綻（選択可だが非既定）。
+  - Newton–Krylov（`s5_newton.cpp`）: 診断用・非既定。前処理の尺度修正後、小格子の1000 stepで残差比 `7.69e-7`（`1e-8` 未達）。
   - line-implicit block SGS（`s5_steady.cpp`）: 点 LU-SGS と数値的に同等（`0.48215` vs `0.48229` @20k grid0）。
   - FAS 多重格子（`s5_blasius.cpp`, `S5_FAS`, default off）: 補正が壁法線運動量に集中し全変種が発散（未成立の opt-in 診断機能として残置）。
 
+- S4 の面流束・残差組立の並列化を導入済み。`S3_THREADS` 既定 1。S5 固有の粘性・熱伝導・Newton 計算は対象外。
+
 ### 検証状況と残課題
-- ベースライン（`results/S5/blasius.json`）: 100k steps、残差比 `0.0503 / 0.0520 / 0.0490`、`converged = false`（`incomplete_step_cap`）。
+- 正式記録のベースライン（`results/S5/blasius.json`）: 100k steps、残差比 `0.0503 / 0.0520 / 0.0490`、`converged = false`（`incomplete_step_cap`）。
+- 20物理コアの隔離診断: 64×48、warm 200 + Newton 1000 step、実時間 438.34 秒、収束せず。S5全体の正式判定や results は更新していない。詳細は `docs/s5_implementation.md`。
 - 残っている fail 項目（`results/S5/acceptance.json`）:
   - `S5-C-06`（`b/c/d/e`）・`S5-R-07`: Blasius 定常収束未達（残差比 `~0.05` > `1e-8`）に起因。
   - `S5-A-04`（A-04a 熱流束格子収束）: 誤差が浮動小数点丸め床（`~1.7e-11`〜`8.4e-11`）に張り付き単調減少・次数が出ない。

@@ -25,6 +25,7 @@
 // the "sha256_verified_by" marker. Solver and reference are never fitted to
 // each other: every measured difference is reported as measured.
 #include "s5_navier.hpp"
+#include "s5_blasius_metrics.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1118,46 +1119,14 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
   }
 
   // Wall shear from the plate faces (NoSlipWall, adiabatic, y = 0, x >= 0).
-  std::vector<std::pair<double, double>> tau;
-  double tau_sum = 0.0;
-  long long tau_count = 0;
-  for (const WallMeasure& wm : op.wall_measures()) {
-    const std::size_t fi = static_cast<std::size_t>(wm.face);
-    if (mesh.bc[fi] != BcType::NoSlipWall) continue;
-    const double xf = mesh.face_centroid[3 * fi + 0];
-    const double yf = mesh.face_centroid[3 * fi + 1];
-    if (std::fabs(yf) > 1e-12) continue;
-    if (xf < 0.0) continue;
-    tau.push_back(std::make_pair(xf, wm.tau_n));
-    tau_sum += wm.tau_n;
-    ++tau_count;
-  }
-  std::sort(tau.begin(), tau.end(),
-            [](const std::pair<double, double>& p,
-               const std::pair<double, double>& q) { return p.first < q.first; });
-  auto tau_at = [&](double x) {
-    if (tau.empty()) return 0.0;
-    if (x <= tau.front().first) return tau.front().second;
-    if (x >= tau.back().first) return tau.back().second;
-    for (std::size_t i = 1; i < tau.size(); ++i) {
-      if (x <= tau[i].first) {
-        const double x0 = tau[i - 1].first;
-        const double x1 = tau[i].first;
-        const double h = x1 - x0;
-        if (!(h > 0.0)) return tau[i].second;
-        const double w = (x - x0) / h;
-        return (1.0 - w) * tau[i - 1].second + w * tau[i].second;
-      }
-    }
-    return tau.back().second;
-  };
+  std::vector<double> cf_x;
+  cf_x.reserve(9);
+  for (int xi = 0; xi < 9; ++xi) cf_x.push_back(kXl[xi] * c.L);
   const double q_ref = 0.5 * c.rho * c.U * c.U;
-  for (int xi = 0; xi < 9; ++xi) {
-    const double x = kXl[xi] * c.L;
-    r.cf.push_back(tau_at(x) / q_ref);
-  }
-  const double tau_mean = tau_count > 0 ? tau_sum / static_cast<double>(tau_count)
-                                        : 0.0;
+  const detail::BlasiusWallMetrics wall_metrics =
+      detail::blasius_wall_metrics(mesh, op.wall_measures(), cf_x, q_ref);
+  r.cf = wall_metrics.cf;
+  const double tau_mean = wall_metrics.tau_mean;
   if (tau_mean > 0.0) {
     const double u_tau = std::sqrt(tau_mean / c.rho);
     r.y_plus_estimate = yc[0] * u_tau / c.nu;
@@ -1457,6 +1426,11 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   }
 
   const GridResult& finest = grids.back();
+  const std::string measurement_grid =
+      std::to_string(finest.nx) + "x" + std::to_string(finest.ny);
+  // R-07 values are component-wise maxima over the selected grid set.
+  const std::string r07_grid_label =
+      grids.size() == 1 ? measurement_grid : "all_grids";
 
   // Decomposition (proposal §1.6). All are record fields; the gate does not
   // consume them. Estimates are labelled in the JSON keys.
@@ -1709,7 +1683,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "],";
 
   s << "\"reference_comparison\":{";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << measurement_grid << "\",";
   s << "\"e_max_u\":" << o.num(finest.e_max_u) << ",";
   s << "\"e_l2_u\":" << o.num(finest.e_l2_u) << ",";
   s << "\"e_max_cf\":" << o.num(finest.e_max_cf) << ",";
@@ -1842,7 +1816,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"u_e_L2\":" << o.num(finest.e_l2_u) << ",";
   s << "\"converged\":" << B(finest.converged) << ",";
   s << "\"refreshed\":" << B(finest.refreshed) << ",";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << measurement_grid << "\",";
   s << "\"thresholds\":{\"e_max\":" << o.num(0.02)
     << ",\"e_l2\":" << o.num(0.01) << "}";
   s << "},";
@@ -1853,7 +1827,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"cf_e_L2\":" << o.num(finest.e_l2_cf) << ",";
   s << "\"converged\":" << B(finest.converged) << ",";
   s << "\"refreshed\":" << B(finest.refreshed) << ",";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << measurement_grid << "\",";
   s << "\"thresholds\":{\"e_max\":" << o.num(0.03)
     << ",\"e_l2\":" << o.num(0.02) << "}";
   s << "},";
@@ -1884,7 +1858,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"d_mass\":" << o.num(worst_mass) << ",";
   s << "\"d_mom\":" << o.num(worst_mom) << ",";
   s << "\"d_energy\":" << o.num(worst_energy) << ",";
-  s << "\"grid\":\"256x96\",";
+  s << "\"grid\":\"" << r07_grid_label << "\",";
   s << "\"per_grid\":[";
   for (std::size_t gi = 0; gi < grids.size(); ++gi) {
     const GridResult& r = grids[gi];

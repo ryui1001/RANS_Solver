@@ -64,12 +64,34 @@ target_link_libraries(s2_flux PUBLIC s1_mesh m)
 add_library(s3_euler STATIC
   src/s3_euler/s3_flux.cpp
   src/s3_euler/s3_residual.cpp
+  src/s3_euler/s3_parallel.cpp
   src/s3_euler/s3_time.cpp
   src/s3_euler/s3_mesh.cpp
   src/s3_euler/s3_verify.cpp
   src/s3_euler/s3_identity.cpp)
 target_include_directories(s3_euler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/s3_euler)
 target_link_libraries(s3_euler PUBLIC s2_flux)
+
+# OpenMP is optional and deliberately confined to s3_parallel.cpp, the only
+# file with `#pragma omp` regions (S3_THREADS, default 1 = the historical serial
+# run). Applying -fopenmp to the serial translation unit cost the default
+# single-threaded path 2.8-3.5% (measured, see docs/s4_implementation.md), so
+# only that one source gets the compile flags and only the runtime library is
+# propagated. Without OpenMP the pragmas are ignored and the same loops run
+# serially, bitwise identical.
+find_package(OpenMP QUIET COMPONENTS CXX)
+if(OpenMP_CXX_FOUND)
+  separate_arguments(_s3_omp_flags NATIVE_COMMAND "${OpenMP_CXX_FLAGS}")
+  set_source_files_properties(src/s3_euler/s3_parallel.cpp PROPERTIES
+    COMPILE_OPTIONS "${_s3_omp_flags}")
+  # Consumers must link the OpenMP runtime (GOMP_* live in libgomp): the runtime
+  # library, plus the driver flag where a toolchain only provides it that way.
+  # Neither is a compile option, so no other TU is compiled with -fopenmp.
+  set_property(TARGET s3_euler APPEND PROPERTY
+    INTERFACE_LINK_LIBRARIES "${OpenMP_CXX_LIBRARIES}")
+  set_property(TARGET s3_euler APPEND PROPERTY
+    INTERFACE_LINK_OPTIONS "${_s3_omp_flags}")
+endif()
 
 add_executable(s3_euler_cli src/s3_euler/s3_cli.cpp)
 target_link_libraries(s3_euler_cli PRIVATE s3_euler)
@@ -319,6 +341,18 @@ foreach(t s5_kernel_tests s5_mesh_tests s5_operator_tests)
     LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
 endforeach()
 
+add_executable(s5_newton_operator_tests tests/unit/s5_newton_operator_tests.cpp)
+target_link_libraries(s5_newton_operator_tests PRIVATE s5_navier)
+add_test(NAME s5_newton_operator_tests COMMAND s5_newton_operator_tests)
+set_tests_properties(s5_newton_operator_tests PROPERTIES
+  LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
+
+add_executable(s5_newton_scaling_tests tests/unit/s5_newton_scaling_tests.cpp)
+target_link_libraries(s5_newton_scaling_tests PRIVATE s5_navier)
+add_test(NAME s5_newton_scaling_tests COMMAND s5_newton_scaling_tests)
+set_tests_properties(s5_newton_scaling_tests PROPERTIES
+  LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
+
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5)
 
 add_test(NAME s5_identity_cli
@@ -354,6 +388,25 @@ add_test(NAME s5_blasius_cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/blasius_smoke.json)
 set_tests_properties(s5_blasius_cli PROPERTIES
   LABELS s5 PASS_REGULAR_EXPRESSION "\"wrong_tags\":0")
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME s5_blasius_grid_labels
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_blasius_grid_labels.py
+          $<TARGET_FILE:s5_navier_cli>
+          ${CMAKE_CURRENT_SOURCE_DIR}/../datasets/benchmarks/nasa_grc_laminar_flat_plate
+          ${CMAKE_CURRENT_BINARY_DIR}/blasius_grid_labels.json)
+set_tests_properties(s5_blasius_grid_labels PROPERTIES
+  LABELS s5
+  PASS_REGULAR_EXPRESSION "PASS: reference/C-06 labels follow the finest grid"
+  TIMEOUT 200)
+
+# Synthetic-data regression for the independent S5-R-07 acceptance gate.
+# It does not read or overwrite shared measurement results.
+add_test(NAME s5_r07_acceptance_regression
+  COMMAND ${Python3_EXECUTABLE} -B
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/s5/test_r07_acceptance.py)
+set_tests_properties(s5_r07_acceptance_regression PROPERTIES LABELS s5)
 
 # The full S5 acceptance driver (programs/tests/s5/acceptance.py) re-reads the
 # saved JSON and the criteria hash; it is run after `ctest -L s5` and is not
