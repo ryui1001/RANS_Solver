@@ -538,3 +538,175 @@ rules): `verify.json`, `acceptance.json`, `acceptance.log`, `identity.json`,
 `scalar_advection.json`, `ctest_s*.log`, `bench_after_hoist.json`,
 `bench_after_alignas.json`, `diagnostic_vkeps_on_2026-11-13.json`,
 `limiter_configurations.json`.
+
+## Attempt 4 — throughput pass: exhaustive candidate sweep + two-pass parallel assembly (2026-11-17, branch `perf/s4-headroom`)
+
+Scope: same production configuration as the closed S4 stage (`MUSCL2` + `VK-eps`,
+`K=1.0`, `upwind_bound = OFF`), *not* the historical `upwind_bound = ON` record of
+§2. The equivalence criterion stays the `s4-bench` checksum triple:
+
+| case | checksum |
+|---|---|
+| V5_256 | `17401812440039887604` |
+| V6_64  | `17602710160185226089` |
+| V6_128 | `7448963167973079309` |
+
+Baseline of this branch (`e41a4e1`, one binary, 6 runs): V5_256 0.335 ms,
+V6_64 6.318 ms, V6_128 25.72 ms (median `t_step_median`).
+
+### Method
+
+Timings on this host drift by 3-4% with unrelated load, so single-binary runs
+cannot be compared. Every table below comes from `cmpbench.py`, which runs all
+binaries **once per rep, round-robin** (4-10 reps) and reports the per-case
+median of each binary against the baseline binary of the same round-robin
+series. All binaries were built from the same tree with the same compiler
+(GCC 15.2, `-O3 -std=gnu++20`), so the only differences are the ones named.
+
+### Measured and rejected (binary/flag level, no source change)
+
+| variant | V6_128 | ruling |
+|---|---|---|
+| PGO (`-fprofile-generate` on 3 bench runs, `-fprofile-use`) | 27.16 ms (+5.6%) | checksums identical, slower: over-eager inlining on this hot function |
+| PGO + `-fno-inline` | 50.0 ms | discarded |
+| `-mavx2 -ffp-contract=off` | +2.4% | slower |
+| `-march=znver2 -ffp-contract=off` | +8.1% | slower |
+| `-funroll-loops` | +9.0% | slower |
+| `-fno-tree-vectorize` | +0.7% | SIMD contributes ~nothing here |
+| `-O2` | ±0% (CMake maps Release to `-O3`; same object) | no-op |
+
+### Measured and rejected (source variants, restored)
+
+| variant | V6_128 | ruling |
+|---|---|---|
+| SLP/loop vectorisation of the 10 limiter lanes (array form, 5 components × 2 sides) | +29% to +38% | GCC 15.2 emits **0** `divpd`/`vdivpd`: SLP refuses FP division outright, and `-ftrapping-math` plus the two ternaries (`fmin`/`fmax`) block if-conversion. Restructured code was pure overhead, so it was reverted. |
+| `alignas(64)` on `s2::Primitive` | +0.9% | slower *and* it edits `programs/src/s2_flux/s2_state.hpp`, a tracked S1/S2 source (S4-P-02) |
+| `finish_primitive` / `validate_face_state` trimming | -0.4% | removes the S4-C-04 abort checks; not admissible |
+| gradient sweep disabled (record only) | -27% | changes the answer (checksum = FirstOrder `9333843487548748819`); only bounds what the sweep costs (≈6.9 ms of the 25.7 ms) |
+| OpenMP on the per-cell gradient/primitive sweeps only (`S3_THREADS`) | 4 threads -1%, default +1.6% | the sweeps are not the bottleneck (Amdahl); rejected as a standalone change, folded into the adopted work below |
+
+### Adopted: two-pass parallel face assembly (`S3_THREADS`, default 1)
+
+The face loop is the remaining 80% of the step, and it cannot simply be
+threaded because the residual accumulation order per cell is bitwise relevant.
+The adopted scheme splits it:
+
+1. **Pass 1 (parallel)**: every face flux is computed into `face_flux_` /
+   `exchange_flux_`. Faces are independent.
+2. **Pass 2 (parallel, per cell)**: each cell sums exactly the contributions the
+   serial loop would add to it, in the serial order — regular faces in ascending
+   face index, then periodic exchanges in ascending exchange index, each with the
+   sign the serial `add_face_residual` would apply. `build_accumulation_links()`
+   builds that list once as CSR (`link_start_`/`link_index_`/`link_sign_`).
+   `x + (+1.0)*f` and `x + (-1.0)*f` are bitwise `x + f` and `x - f`, so the sum
+   is identical, not merely close.
+3. The per-cell gradient and primitive-conversion sweeps are parallelised too
+   (independent writes, no reductions).
+
+Source layout: the serial fused loop, the gradients used by it and the assembler
+plumbing stay in `s3_residual.cpp`, which is compiled **without** `-fopenmp`;
+`assemble_two_pass()`, `build_accumulation_links()` and
+`compute_primitive_gradients_parallel()` live in `s3_parallel.cpp`, the only
+file that gets `-fopenmp`. That split is a measured requirement, not taste (see
+the first cost bullet below).
+
+`S3_THREADS=<n>` selects the thread count; it is parsed once, clamped to
+`[1, hardware_concurrency]`, and **defaults to 1**, which keeps the historical
+fused serial loop and therefore the gate runs and everything recorded above
+unchanged. It is deliberately not `OMP_NUM_THREADS`/`omp_get_max_threads()` so
+an unrelated OpenMP setting cannot change the result. A run with the limiter
+diagnostic hooks enabled (verify's `LimiterDiagGuard`) always stays serial: those
+hooks touch a process-global counter.
+
+Measured (round-robin, 8 reps, all binaries in one interleaved series), median
+`t_step_median` per step:
+
+| binary | V6_128 | V6_64 | V5_256 | ratio V6_128 |
+|---|---|---|---|---|
+| baseline (`e41a4e1`) | 25.740 ms | 6.318 ms | 0.335 ms | 1.000 |
+| `S3_THREADS=1` | 25.688 ms | 6.324 ms | 0.337 ms | 0.998 |
+| `S3_THREADS=2` | 14.424 ms | 3.573 ms | 0.241 ms | 0.560 |
+| `S3_THREADS=4` | 8.247 ms | 2.087 ms | 0.180 ms | 0.320 |
+| `S3_THREADS=8` | 5.102 ms | 1.309 ms | 0.139 ms | 0.198 |
+
+Two independent earlier series of the same design (6 and 10 reps) agreed:
+`S3_THREADS=1` at 1.000-1.004 / 0.998-1.003 and `S3_THREADS=4` at 0.315-0.323 /
+0.310 (V6_128), i.e. the serial path is at parity and 4 threads is ~3.1-3.2x.
+All checksums in every row and every series are identical to the baseline
+triple, and repeat runs at 1/2/4/8 threads reproduce them (deterministic: pass 2
+has no reduction).
+
+Costs and caveats, stated plainly:
+
+- The default serial path is **not measurably slower** (0.998-1.003 on all three
+  cases, two independent interleaved series). Getting there required removing
+  three separate regressions, each isolated with a single-variable build:
+  1. `-fopenmp` on the serial translation unit cost 2.8-3.5%: with the pragmas
+     compiled out but `-fopenmp` still applied the same source ran at
+     0.990/0.998/0.999, with them enabled at 1.031/1.035. The threaded code now
+     lives in `s3_parallel.cpp`, the only file that gets `-fopenmp`
+     (`programs/CMakeLists.txt` sets it per source), and the serial object
+     contains zero `GOMP_*` references.
+  2. A parallel copy inlined into `assemble()` cost 15% (`assemble()` 6596 ->
+     8438 B, the serial flux lambda stopped being emitted out of line). It stays
+     a separate `[[gnu::noinline]]` function in the other TU.
+  3. Helpers shared between the two TUs (one header-inline `fail`/
+     `check_finite_flux`/`fast_flux` with two callers per TU) cost 1.5%
+     (1.014 -> 1.029). Each TU now carries its own anonymous-namespace copies;
+     the duplicated bodies are pinned by the checksum triple.
+  Two other shapes were measured and rejected earlier: one shared out-of-line
+  `face_flux()` (+1.4%) and one shared lambda via a template parameter (+5.3%,
+  GCC re-inlines the two-caller body differently: 16 -> 10 `divsd`, 4 -> 2
+  `sqrtsd` in the hot body).
+- Scaling is real but sub-linear and case dependent: V6_128 reaches 5.1x on 8
+  threads (3.1x on 4), V6_64 4.8x (3.0x on 4), V5_256 only 2.4x (tiny case,
+  per-call thread overhead). The host was shared (load average 4-14) during all
+  runs.
+- Opting in is the caller's decision: the default stays serial, so the closed S4
+  stage and its recorded results are untouched; a throughput run sets
+  `S3_THREADS=<n>` (1..hardware_concurrency) around the same binary.
+- Error reporting: a single-fault input produces exactly the serial error (same
+  exception type, code, message and context). On the parallel path an input with
+  several bad faces can name a different offending face/cell than the serial run,
+  because the first exception seen by any worker is rethrown; that error's type,
+  code and message are the serial ones. `build_accumulation_links()` reports a
+  face whose owner is out of range with the face loop's own
+  `S3Error(CountMismatch, "face owner index out of range", "face=<i>")` and a bad
+  neighbour with the `S2Error(IndexOutOfRange, "residual face index out of
+  range")` that `s2::add_face_residual` would raise. Every throw site inside a
+  parallel region is captured per iteration and rethrown after the join —
+  including the gradient sweep's per-cell `make_cell_limiter()` check, which can
+  reject a non-positive cell length from a caller-supplied `CellGeometry` — so no
+  exception can escape an OpenMP worker (`std::terminate`).
+- `diag.interior_faces`/`boundary_faces` are accumulated per group on the parallel
+  path instead of per face; the totals match. If an exception aborts the pass,
+  the parallel counters stay at zero while the serial ones would be partial — a
+  difference that only shows up in an aborted run.
+
+### Reproduce
+
+```
+cmake -S programs -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCGNS_DIR=<repo>/build/cgns-bld -DCGNS_SRC_DIR=<repo>/build/CGNS-4.5.0/src
+cmake --build build --target s3_euler_cli -j 8
+./build/s3_euler_cli s4-bench --recon MUSCL2 --limiter vk-eps --out /tmp/b1.json
+S3_THREADS=4 ./build/s3_euler_cli s4-bench --recon MUSCL2 --limiter vk-eps --out /tmp/b4.json
+```
+
+Both outputs must carry the checksum triple above. Round-robin timing:
+`python3 cmpbench.py 10 base=<baseline-cli> t1=<cli> ...` with `S3_THREADS` set
+by wrapper scripts.
+
+Regression gate (the same S1..S4 labels the stage was accepted with), run for the
+default serial build and for `S3_THREADS=4`:
+
+```
+cd build
+unset S3_THREADS;   for L in s1 s2 s3 s4; do ctest -L $L --output-on-failure; done
+export S3_THREADS=4; for L in s1 s2 s3 s4; do ctest -L $L --output-on-failure; done
+```
+
+Both configurations pass every label (s1 14/14, s2 7/7, s3 10/10, s4 7/7,
+0 skipped). The `OpenMP` package is optional: when it is absent,
+`s3_parallel.cpp` compiles the same loops without pragmas and everything stays
+serial.
