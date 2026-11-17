@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 namespace s5::newton_detail {
@@ -16,8 +17,9 @@ void apply_scaled_right_preconditioner(const Vec& rhs, Vec& out,
                                        const Vec& row_weight,
                                        const double* column_scale,
                                        std::size_t variables_per_cell,
-                                       RawApply&& raw_apply) {
-  Vec raw_rhs(rhs.size());
+                                       RawApply&& raw_apply,
+                                       Vec& raw_rhs) {
+  raw_rhs.resize(rhs.size());
   for (std::size_t cell = 0; cell < row_weight.size(); ++cell)
     for (std::size_t k = 0; k < variables_per_cell; ++k) {
       const std::size_t i = variables_per_cell * cell + k;
@@ -31,6 +33,20 @@ void apply_scaled_right_preconditioner(const Vec& rhs, Vec& out,
       const std::size_t i = variables_per_cell * cell + k;
       out[i] /= column_scale[k];
     }
+}
+
+// Compatibility overload for standalone callers. Production passes its
+// persistent raw_rhs buffer through the overload above.
+template <typename RawApply>
+void apply_scaled_right_preconditioner(const Vec& rhs, Vec& out,
+                                       const Vec& row_weight,
+                                       const double* column_scale,
+                                       std::size_t variables_per_cell,
+                                       RawApply&& raw_apply) {
+  Vec raw_rhs(rhs.size());
+  apply_scaled_right_preconditioner(rhs, out, row_weight, column_scale,
+                                    variables_per_cell,
+                                    std::forward<RawApply>(raw_apply), raw_rhs);
 }
 
 // Dispatch the production Newton preconditioner choices. Modes 1 and 6
@@ -47,7 +63,7 @@ void apply_newton_preconditioner(int mode, const Vec& rhs, Vec& out,
                                  ScalarApply&& scalar_apply,
                                  BlockApply&& block_apply,
                                  RawApply&& raw_apply,
-                                 LineApply&& line_apply) {
+                                 LineApply&& line_apply, Vec& raw_rhs) {
   if (mode == 0) {
     out = rhs;
     return;
@@ -69,12 +85,30 @@ void apply_newton_preconditioner(int mode, const Vec& rhs, Vec& out,
 
   if (mode == 5)
     apply_scaled_right_preconditioner(rhs, out, row_weight, column_scale,
-                                      variables_per_cell, line_apply);
+                                      variables_per_cell, line_apply, raw_rhs);
   else if (mode == 2 || mode == 3 || mode == 4)
     apply_scaled_right_preconditioner(rhs, out, row_weight, column_scale,
-                                      variables_per_cell, raw_apply);
+                                      variables_per_cell, raw_apply, raw_rhs);
   else
     raw_apply(rhs, out);
+}
+
+template <typename ScalarApply, typename BlockApply, typename RawApply,
+          typename LineApply>
+void apply_newton_preconditioner(int mode, const Vec& rhs, Vec& out,
+                                 const Vec& row_weight,
+                                 const double* column_scale,
+                                 std::size_t variables_per_cell,
+                                 ScalarApply&& scalar_apply,
+                                 BlockApply&& block_apply,
+                                 RawApply&& raw_apply,
+                                 LineApply&& line_apply) {
+  Vec raw_rhs;
+  apply_newton_preconditioner(
+      mode, rhs, out, row_weight, column_scale, variables_per_cell,
+      std::forward<ScalarApply>(scalar_apply),
+      std::forward<BlockApply>(block_apply), std::forward<RawApply>(raw_apply),
+      std::forward<LineApply>(line_apply), raw_rhs);
 }
 
 void add_ptc_diagonal(Vec& product, const Vec& physical_step,

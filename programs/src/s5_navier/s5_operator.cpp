@@ -149,6 +149,108 @@ Prim bc_face_state(const Prim& w, const Gas& gas, const Freestream& fs,
 
 }  // namespace
 
+detail::WallReconstructionCache detail::make_wall_reconstruction_cache(
+    double d1, double d2, double d3) {
+  detail::WallReconstructionCache cache;
+  cache.d1 = d1;
+  cache.d2 = d2;
+  cache.d3 = d3;
+
+  // G2 coefficients and determinant depend only on the fixed wall distances.
+  cache.g2_h1 = 2.0 * d1;
+  cache.g2_h2 = 2.0 * (d2 - cache.g2_h1);
+  cache.g2_a00 = 0.5 * cache.g2_h1;
+  cache.g2_a01 = (1.0 / 3.0) * cache.g2_h1 * cache.g2_h1;
+  cache.g2_a10 = cache.g2_h1 + 0.5 * cache.g2_h2;
+  cache.g2_a11 = cache.g2_h1 * cache.g2_h1 +
+                 cache.g2_h1 * cache.g2_h2 +
+                 (1.0 / 3.0) * cache.g2_h2 * cache.g2_h2;
+  cache.g2_determinant = cache.g2_a00 * cache.g2_a11 -
+                         cache.g2_a01 * cache.g2_a10;
+
+  // G3 cell-average matrix. Preserve the original width recurrence, interval
+  // arithmetic, and matrix entry expressions; only move them to construction.
+  double w[3];
+  w[0] = 2.0 * d1;
+  w[1] = 2.0 * (d2 - d1) - w[0];
+  w[2] = 2.0 * (d3 - d2) - w[1];
+  double lo = 0.0;
+  cache.g3_widths_valid = true;
+  for (int j = 0; j < 3; ++j) {
+    const double h = w[j];
+    const double A = lo;
+    const double B = lo + h;
+    if (!(h > 0.0) || !(B > A)) {
+      cache.g3_widths_valid = false;
+      break;
+    }
+    const double k1 = (B * B - A * A) / 2.0;
+    const double k2 = (B * B * B - A * A * A) / 3.0;
+    const double k3 = (B * B * B * B - A * A * A * A) / 4.0;
+    cache.g3_matrix[j][0] = k1 / h;
+    cache.g3_matrix[j][1] = k2 / h;
+    cache.g3_matrix[j][2] = k3 / h;
+    lo = B;
+  }
+  if (cache.g3_widths_valid) {
+    const double M[3][3] = {{cache.g3_matrix[0][0], cache.g3_matrix[0][1],
+                             cache.g3_matrix[0][2]},
+                            {cache.g3_matrix[1][0], cache.g3_matrix[1][1],
+                             cache.g3_matrix[1][2]},
+                            {cache.g3_matrix[2][0], cache.g3_matrix[2][1],
+                             cache.g3_matrix[2][2]}};
+    cache.g3_determinant =
+        M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) -
+        M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
+        M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+  }
+  return cache;
+}
+
+double detail::wall_derivative(const WallReconstructionCache& geometry,
+                               double phi_w, double phi1, double phi2,
+                               bool has_second) {
+  if (!(geometry.d1 > 0.0) || !std::isfinite(phi1))
+    throw S5Error(ErrCode::InvalidParameter, "invalid wall distance/value",
+                  "wall_derivative");
+  if (!has_second || !(geometry.d2 > geometry.d1) || !std::isfinite(phi2))
+    return (phi1 - phi_w) / geometry.d1;
+  if (!(geometry.g2_h2 > 0.0)) return (phi1 - phi_w) / geometry.d1;
+  if (!std::isfinite(geometry.g2_determinant) ||
+      std::fabs(geometry.g2_determinant) < 1e-300)
+    return (phi1 - phi_w) / geometry.d1;
+  const double r0 = phi1 - phi_w;
+  const double r1 = phi2 - phi_w;
+  return (r0 * geometry.g2_a11 - r1 * geometry.g2_a01) /
+         geometry.g2_determinant;
+}
+
+double detail::wall_derivative_avg(const WallReconstructionCache& geometry,
+                                   double phi_w, double phi1, double phi2,
+                                   double phi3) {
+  if (!(geometry.d1 > 0.0) || !(geometry.d2 > geometry.d1) ||
+      !(geometry.d3 > geometry.d2) || !std::isfinite(phi1) ||
+      !std::isfinite(phi2) || !std::isfinite(phi3))
+    return detail::wall_derivative(
+        geometry, phi_w, phi1, phi2,
+        std::isfinite(phi2) && geometry.d2 > geometry.d1);
+  if (!geometry.g3_widths_valid)
+    return detail::wall_derivative(geometry, phi_w, phi1, phi2, true);
+  if (!std::isfinite(geometry.g3_determinant) ||
+      std::fabs(geometry.g3_determinant) < 1e-300)
+    return detail::wall_derivative(geometry, phi_w, phi1, phi2, true);
+  const double rhs[3] = {phi1 - phi_w, phi2 - phi_w, phi3 - phi_w};
+  const double (*M)[3] = geometry.g3_matrix;
+  const double num =
+      rhs[0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) -
+      M[0][1] * (rhs[1] * M[2][2] - M[1][2] * rhs[2]) +
+      M[0][2] * (rhs[1] * M[2][1] - M[1][1] * rhs[2]);
+  const double b = num / geometry.g3_determinant;
+  if (!std::isfinite(b))
+    return detail::wall_derivative(geometry, phi_w, phi1, phi2, true);
+  return b;
+}
+
 Prim primitive(const s2::Conservative& u, const Gas& gas) {
   return detail::to_primitive(u, gas);
 }
@@ -277,6 +379,8 @@ Operator::Operator(const Mesh& mesh, const Gas& gas, const Options& opt)
   build_reduced_s3();
   build_adjacency();
   build_face_distances();
+  build_gradient_geometry();
+  build_wall_geometry();
   residual_.assign(static_cast<std::size_t>(mesh_.n_cells), s2::Flux{});
   prim_.resize(static_cast<std::size_t>(mesh_.n_cells));
   grad_u_.resize(static_cast<std::size_t>(mesh_.n_cells));
@@ -391,45 +495,85 @@ void Operator::build_face_distances() {
   }
 }
 
-long long Operator::wall_second_cell(long long face, long long first) const {
-  const s2::FaceGeometry& f = mesh_.faces[static_cast<std::size_t>(face)];
-  const double n[3] = {-f.s[0] / f.area, -f.s[1] / f.area, -f.s[2] / f.area};
-  double best = -1.0;
-  long long pick = -1;
-  for (const Adj& a : adj_[static_cast<std::size_t>(first)]) {
-    const double len = std::sqrt(a.d[0] * a.d[0] + a.d[1] * a.d[1] +
-                                 a.d[2] * a.d[2]);
-    if (!(len > 0.0)) continue;
-    const double c = (a.d[0] * n[0] + a.d[1] * n[1] + a.d[2] * n[2]) / len;
-    if (c > best) {
-      best = c;
-      pick = a.other;
-    }
+void Operator::build_gradient_geometry() {
+  gradient_geometry_.assign(static_cast<std::size_t>(mesh_.n_cells), {});
+  for (long long c = 0; c < mesh_.n_cells; ++c) {
+    const auto& neighbors = adj_[static_cast<std::size_t>(c)];
+    // This is the ATA accumulation order used by the legacy scalar LS helper;
+    // only the geometry-only pseudoinverse moves out of the residual loop.
+    double ata[3][3] = {{0.0, 0.0, 0.0},
+                        {0.0, 0.0, 0.0},
+                        {0.0, 0.0, 0.0}};
+    for (const Adj& a : neighbors)
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) ata[i][j] += a.d[i] * a.d[j];
+    double inverse[3][3];
+    detail::LeastSquaresGeometryCache& cache =
+        gradient_geometry_[static_cast<std::size_t>(c)];
+    cache.rank = s3::detail::sym3_pseudoinverse(ata, inverse);
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        cache.pseudoinverse[static_cast<std::size_t>(3 * i + j)] =
+            inverse[i][j];
   }
-  return best > 0.75 ? pick : -1;
 }
 
-// Third cell along the inward wall normal: neighbour of the second cell that is
-// most aligned with the inward normal and is not the wall owner.
-long long Operator::wall_third_cell(long long face, long long first) const {
-  const long long second = wall_second_cell(face, first);
-  if (second < 0) return -1;
-  const s2::FaceGeometry& f = mesh_.faces[static_cast<std::size_t>(face)];
-  const double n[3] = {-f.s[0] / f.area, -f.s[1] / f.area, -f.s[2] / f.area};
-  double best = -1.0;
-  long long pick = -1;
-  for (const Adj& a : adj_[static_cast<std::size_t>(second)]) {
-    if (a.other == first) continue;
-    const double len = std::sqrt(a.d[0] * a.d[0] + a.d[1] * a.d[1] +
-                                 a.d[2] * a.d[2]);
-    if (!(len > 0.0)) continue;
-    const double c = (a.d[0] * n[0] + a.d[1] * n[1] + a.d[2] * n[2]) / len;
-    if (c > best) {
-      best = c;
-      pick = a.other;
+void Operator::build_wall_geometry() {
+  wall_geometry_.assign(mesh_.faces.size(), {});
+  for (std::size_t fi = 0; fi < mesh_.faces.size(); ++fi) {
+    if (mesh_.bc[fi] != BcType::NoSlipWall) continue;
+    const s2::FaceGeometry& f = mesh_.faces[fi];
+    const long long first = f.owner;
+    const double n[3] = {-f.s[0] / f.area, -f.s[1] / f.area,
+                         -f.s[2] / f.area};
+    auto most_aligned = [&](long long cell, long long excluded) {
+      double best = -1.0;
+      long long pick = -1;
+      for (const Adj& a : adj_[static_cast<std::size_t>(cell)]) {
+        if (a.other == excluded) continue;
+        const double len = std::sqrt(a.d[0] * a.d[0] + a.d[1] * a.d[1] +
+                                     a.d[2] * a.d[2]);
+        if (!(len > 0.0)) continue;
+        const double alignment =
+            (a.d[0] * n[0] + a.d[1] * n[1] + a.d[2] * n[2]) / len;
+        if (alignment > best) {
+          best = alignment;
+          pick = a.other;
+        }
+      }
+      return best > 0.75 ? pick : -1;
+    };
+
+    detail::WallFaceGeometryCache& cache = wall_geometry_[fi];
+    cache.second_cell = most_aligned(first, -1);
+    if (cache.second_cell >= 0)
+      cache.third_cell = most_aligned(cache.second_cell, first);
+
+    double d2 = 0.0;
+    if (cache.second_cell >= 0) {
+      const std::size_t c1 = static_cast<std::size_t>(first);
+      const std::size_t c2 = static_cast<std::size_t>(cache.second_cell);
+      double dist = 0.0;
+      for (int k = 0; k < 3; ++k)
+        dist += (mesh_.centroid[3 * c2 + static_cast<std::size_t>(k)] -
+                 mesh_.centroid[3 * c1 + static_cast<std::size_t>(k)]) *
+                n[k];
+      d2 = d_owner_[fi] + dist;
     }
+    double d3 = 0.0;
+    if (cache.second_cell >= 0 && cache.third_cell >= 0) {
+      const std::size_t c2 = static_cast<std::size_t>(cache.second_cell);
+      const std::size_t c3 = static_cast<std::size_t>(cache.third_cell);
+      double dist = 0.0;
+      for (int k = 0; k < 3; ++k)
+        dist += (mesh_.centroid[3 * c3 + static_cast<std::size_t>(k)] -
+                 mesh_.centroid[3 * c2 + static_cast<std::size_t>(k)]) *
+                n[k];
+      d3 = d2 + dist;
+    }
+    cache.reconstruction = detail::make_wall_reconstruction_cache(
+        d_owner_[fi], d2, d3);
   }
-  return best > 0.75 ? pick : -1;
 }
 
 void Operator::compute_primitives(const std::vector<s2::Conservative>& states,
@@ -455,33 +599,33 @@ void Operator::compute_primitives(const std::vector<s2::Conservative>& states,
 }
 
 void Operator::compute_gradients() {
-  using s3::detail::least_squares_gradient;
-  std::vector<std::array<double, 3>> offsets;
-  std::vector<double> dq;
   for (long long c = 0; c < mesh_.n_cells; ++c) {
     const auto& nb = adj_[static_cast<std::size_t>(c)];
-    offsets.clear();
-    offsets.reserve(nb.size());
-    for (const Adj& a : nb)
-      offsets.push_back({a.d[0], a.d[1], a.d[2]});
+    const detail::LeastSquaresGeometryCache& geometry =
+        gradient_geometry_[static_cast<std::size_t>(c)];
     auto grad_of = [&](auto value_of, Grad& out) {
-      dq.clear();
-      dq.reserve(nb.size());
       const double base = value_of(prim_[static_cast<std::size_t>(c)]);
-      for (const Adj& a : nb)
-        dq.push_back(value_of(prim_[static_cast<std::size_t>(a.other)]) - base);
-      if (offsets.empty()) {
+      if (nb.empty()) {
         out.g[0] = out.g[1] = out.g[2] = 0.0;
         out.usable = false;
         return;
       }
-      int rank = 0;
-      const std::array<double, 3> g =
-          least_squares_gradient(offsets, dq, &rank);
+      double b[3] = {0.0, 0.0, 0.0};
+      // Keep the legacy neighbor order and per-component scalar accumulation.
+      for (const Adj& a : nb) {
+        const double dq = value_of(prim_[static_cast<std::size_t>(a.other)]) -
+                          base;
+        for (int i = 0; i < 3; ++i) b[i] += a.d[i] * dq;
+      }
+      double g[3] = {0.0, 0.0, 0.0};
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          g[i] += geometry.pseudoinverse[static_cast<std::size_t>(3 * i + j)] *
+                  b[j];
       out.g[0] = g[0];
       out.g[1] = g[1];
       out.g[2] = g[2];
-      out.usable = rank > 0;
+      out.usable = geometry.rank > 0;
     };
     grad_of([](const Prim& w) { return w.u; },
             grad_u_[static_cast<std::size_t>(c)]);
@@ -613,28 +757,10 @@ s2::Flux Operator::wall_flux(long long face, WallMeasure& meas) const {
   const int wi = mesh_.wall_index[fi];
   const WallGroup& wg = mesh_.walls[static_cast<std::size_t>(wi)];
   const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
-  const double d1 = d_owner_[fi];
-  const long long c2l = wall_second_cell(face, f.owner);
-  double d2 = 0.0;
-  if (c2l >= 0) {
-    const std::size_t c2 = static_cast<std::size_t>(c2l);
-    double dist = 0.0;
-    for (int k = 0; k < 3; ++k)
-      dist += (mesh_.centroid[3 * c2 + k] - mesh_.centroid[3 * c1 + k]) *
-              (-n[k]);
-    d2 = d1 + dist;
-  }
-  const long long c3l = wall_third_cell(static_cast<long long>(fi), f.owner);
-  double d3 = 0.0;
-  if (c2l >= 0 && c3l >= 0) {
-    const std::size_t c2 = static_cast<std::size_t>(c2l);
-    const std::size_t c3 = static_cast<std::size_t>(c3l);
-    double dist = 0.0;
-    for (int k = 0; k < 3; ++k)
-      dist += (mesh_.centroid[3 * c3 + k] - mesh_.centroid[3 * c2 + k]) *
-              (-n[k]);
-    d3 = d2 + dist;
-  }
+  const detail::WallFaceGeometryCache& wall = wall_geometry_[fi];
+  const long long c2l = wall.second_cell;
+  const long long c3l = wall.third_cell;
+  const detail::WallReconstructionCache& reconstruction = wall.reconstruction;
 
   const double uw[3] = {wg.moving ? wg.velocity[0] : 0.0,
                         wg.moving ? wg.velocity[1] : 0.0,
@@ -657,10 +783,10 @@ s2::Flux Operator::wall_flux(long long face, WallMeasure& meas) const {
                                      : prim_[static_cast<std::size_t>(c3l)].w))
                  : phi2;
     const double b = c3l >= 0
-                         ? detail::wall_derivative_avg(phi_w, phi1, d1, phi2,
-                                                       d2, phi3, d3)
-                         : detail::wall_derivative(phi_w, phi1, d1, phi2, d2,
-                                                   c2l >= 0);
+                         ? detail::wall_derivative_avg(reconstruction, phi_w,
+                                                       phi1, phi2, phi3)
+                         : detail::wall_derivative(reconstruction, phi_w, phi1,
+                                                   phi2, c2l >= 0);
     const double gn = gi[0] * n[0] + gi[1] * n[1] + gi[2] * n[2];
     for (int j = 0; j < 3; ++j)
       G[i][j] = (gi[j] - gn * n[j]) - b * n[j];
@@ -672,9 +798,9 @@ s2::Flux Operator::wall_flux(long long face, WallMeasure& meas) const {
     const double T2 = c2l >= 0 ? prim_[static_cast<std::size_t>(c2l)].T : q1.T;
     const double T3 = c3l >= 0 ? prim_[static_cast<std::size_t>(c3l)].T : T2;
     const double dT =
-        c3l >= 0 ? detail::wall_derivative_avg(wg.T_wall, q1.T, d1, T2, d2, T3,
-                                               d3)
-                 : detail::wall_derivative(wg.T_wall, q1.T, d1, T2, d2,
+        c3l >= 0 ? detail::wall_derivative_avg(reconstruction, wg.T_wall, q1.T,
+                                               T2, T3)
+                 : detail::wall_derivative(reconstruction, wg.T_wall, q1.T, T2,
                                            c2l >= 0);
     // q . n = -kappa dT/dn and dT/dn = -dT/ds.
     qn = gas_.kappa * dT;

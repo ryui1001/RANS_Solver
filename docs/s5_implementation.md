@@ -1,5 +1,90 @@
 # S5 実装・検証記録
 
+## 2026-11-17: 高速化 第1段階（統合結果）
+
+- **範囲:** 優先度1の17 IDのみ実施。項目別の事前時間計測なし。第2段階は未着手。合否criteria・正式結果は変更せず、S5 acceptanceは未合格。
+- **基準と作業場所:** 参照baseline commit `f046021`。candidateは専用worktree `s5-perf-phase1` のnamed branch `perf/s5-phase1` に保持。branchはmainへmergeしておらず、pushなし。
+- **先行S5-only統合:** Release configureと全target build成功（100%）。S5 CTest **15/15 PASS**、11 CLI scenarioは数値を含むJSON全項目が完全一致（`walltime`値だけ除外）、ASan/UBSan unit **8/8 PASS**。この時点ではS1–S4の37登録testを再実行していなかった。NASA参照データはsandboxに共有されず、formal `identity/mms/cases` は別出力先で前後SHA-256一致を確認。
+- **最終full-suite follow-up:** filterなし `ctest --test-dir /build --output-on-failure` は **54/54 PASS、skipなし、632.53秒**（S1 14 / S2 7 / S3 10 / S4 6 / S5 15、harness 1、smoke 1）。最終ログは[こちら](../results/S5/phase1/integration-20261117/final-full-ctest.log)、exit code `0`。8つのS3/S4/S5 formal JSONは前後SHA-256およびbackupとのbyte比較が一致（[before](../results/S5/phase1/integration-20261117/final-full-ctest-formal-before.sha256)、[after](../results/S5/phase1/integration-20261117/final-full-ctest-formal-after.sha256)）。全体reviewは[こちら](../results/S5/phase1/integration-20261117/final-review.md)。これらもS5 formal acceptanceではない。
+- **性能計測:** `S3_THREADS=1`、CPU 0にpin、baseline/candidate交互実行。各CLI subprocess全体（setup・warm start・diagnostics込み）を計時。LU-SGSは5反復、Newtonは3反復。仕事量と終了状態が一致した24 paired runs。Newtonはrestart/max 20/20、warm 20 + 10 step、`S5_NEWTON_DEBUG=1`。以下は各5/3反復のmedianで、正式判定や一般的な性能保証ではない。
+
+| 条件 | baseline → candidate median (s) | speedup |
+|---|---:|---:|
+| LU-SGS grid 0 (64×48), 400 steps | 1.220524 → 0.919968 | 1.327× |
+| LU-SGS grid 1 (128×64), 400 steps | 3.275662 → 2.423236 | 1.352× |
+| LU-SGS grid 2 (256×96), 400 steps | 9.941853 → 7.435535 | 1.337× |
+| Newton precond 1, grid 0; warm 20 + 10 steps | 0.970099 → 0.669100 | 1.450× |
+| Newton precond 2, grid 0; warm 20 + 10 steps | 0.919857 → 0.619170 | 1.486× |
+| Newton precond 5, grid 0; warm 20 + 10 steps | 1.821782 → 0.769831 | 2.366× |
+
+- 6条件すべてbaseline/candidateでstep数、GMRES表示count、converged/aborted/plateau等が一致。全24 pairで未abort・未収束。Newton各stepの`gmres=21`は20 Arnoldi iterationに真の残差再計算matvecを1回加えた表示で、設定上限を21へ変更したものではない。
+- **計測guardの経緯:** 初回計測は`gmres=21`を設定max 20超過と誤認するguardで停止し、初回partial結果は採用していない。実装を調査して「設定20/20を維持、表示21を許容し、baseline/candidateの各step countは厳密比較」へ修正。guard self-testをRED→GREEN確認後、6条件を再計測して全24 pair一致を監査した。
+- **独立review:** Operator / Newtonともspec compliance PASS・quality PASS、production blockerなし。nonblocking P3は4件: Operator exactness helperの`+0/-0`同一扱い、wall統合fixtureのshear/work出力比較不足、Newton恒久fixtureのmulti-pivot line factor不足（一時probeは旧実装と`maxerr=0`）、JSON duplicate-key validatorがPython equalityで`true`と`1`を同一扱いしうるmalformed-input edge。いずれも観測されたproduction不具合ではなく、今回修正せずfollow-upとして記録する。
+- **計装上の限界:** Newtonのrow-weight、`dstar/dcell`、選択的mode data、Lusgs object、mesh adjacencyの構築回数/寿命を直接数えるsolver-level counterはない。helper testsとsource/review、完全なCLI出力一致で確認したが、カウンターで再利用回数を証明したとは扱わない。steady allocation testはstate/residualサイズのallocationを数え、elapsed timeは測っていない。
+- **証拠:** [統合・比較・計測ログとJSON](../results/S5/phase1/integration-20261117/)（Git ignored）。初回失敗を含む詳細、全run JSON/log、性能summaryを保存。正式`results/S5`とcriteriaは変更なし。
+
+### 主な再現コマンド
+
+全build/test/benchmarkは`/tmp/opencode/s5-phase1/run-sandbox.py`経由。Release configure/build:
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py cmake -S /work/programs -B /build -DCMAKE_BUILD_TYPE=Release -DCGNS_DIR=/deps/cgns -DCGNS_SRC_DIR=/deps/cgns-src
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py cmake --build /build --parallel 2
+```
+
+先行S5-only CTest command (そのrunでは`identity/mms/cases` outputをformal `results/S5`から一時redirectし、前後SHAを確認。再実行時も保護する):
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py ctest --test-dir /build --output-on-failure -L '^s5$'
+```
+
+最終full-suite command (そのrunでは8 formal JSONを一時redirectし、restore後にhash/bytes比較):
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py ctest --test-dir /build --output-on-failure
+```
+
+formal結果を守る同等の一時redirectなしに上記CTestを再実行しない。最終suiteのbackup・output・hash evidenceはintegration evidence folderに保存。
+
+Independent CLI comparison:
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py python3 -B /work/programs/tests/s5/test_phase1_equivalence.py --compare --candidate /build/s5_navier_cli --reference-dir /build/phase1-reference-correctness --out-dir /build/phase1-candidate-equivalence
+```
+
+Use a fresh `--out-dir` for a rerun; the comparator refuses to overwrite evidence.
+
+Paired timing self-test and driver:
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py python3 -B /work/results/S5/phase1/integration-20261117/benchmark.py --self-test
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py python3 -B /work/results/S5/phase1/integration-20261117/benchmark.py
+```
+
+The driver writes to a fixed evidence directory and refuses overwrite; use a fresh evidence directory for another timing run. Reproduction inputs/results and ASan/UBSan logs are listed in the linked integration evidence folder.
+
+### 第1段階17 ID: 実装・寿命・検証対応
+
+| ID | 実装箇所 | 再利用・cache寿命 | 試験・比較結果と限界 |
+|---:|---|---|---|
+| 1 | `s5_operator.cpp`, `s5_geometry_cache.hpp`, `s5_navier.hpp` | 固定meshのcellごとにOperator初期化時構築、Operator lifetime | `s5_cache_tests` PASS。非一様・周期・rank 0/1/2と旧LS参照を確認。P3: signed zeroは同一扱い。 |
+| 2 | 同上 | cell geometryを保持し、u/v/w/Tで疑似逆行列を共有 | `s5_cache_tests` PASS。4勾配とstencil形状を確認。signed-zero oracle caveatはID 1参照。 |
+| 14 | `s5_operator.cpp`, `s5_geometry_cache.hpp`, `s5_navier.hpp` | no-slip faceごとに第2/第3 inward cellをOperator初期化時に探索 | `s5_cache_tests` PASS。第2/第3セル有無・fallbackを確認。 |
+| 16 | 同上 | wall face geometry・G2/G3係数をOperator lifetime保持。値依存検査/fallbackは評価時 | `s5_cache_tests` PASS。finite/NaN/Inf・退化geometryを確認。P3: 統合wall fixtureはshear/work出力を比較しない。 |
+| 20 | `s5_newton.cpp` | `row_weight`をNewton呼出し内で一度計算、step間保持 | scaling/workspace tests PASS。Newton mode 0–6の2-step CLI比較は完全一致。mode 1/2/5も性能計測。row-weight construction counterなし。 |
+| 22 | `s5_steady.cpp` | `Rnext`をsteady_solve呼出し内で保持。borrowed residualは次回評価前にcopy | steady workspace allocation/abort test PASS、3-step LU-SGS CLI比較一致。3格子400-step性能計測済み。 |
+| 23 | `s5_steady.cpp` | state/trialをstep内swap、残差成功後のみcommit | 初回abort・1 step commit後abortでstate保持。3-step LU-SGS CLI比較一致。 |
+| 24 | `s5_newton.cpp`, `s5_newton_workspace.hpp` | packed residual、RHS、matvec/FD scratchをNewton呼出し内で再利用 | workspace test PASS、mode 0–6 CLI比較一致。FD/各bufferのsolver-level lifetime counterはなし。 |
+| 25 | `s5_newton.cpp` | Newton呼出し内のLusgsが`dstar`/`dcell`を保持、各適用で全cell上書き | 統合build・mode 0–6 CLI比較PASS。`dstar/dcell`専用reuse test/countなし。 |
+| 26 | `s5_newton_operator.hpp`, `s5_newton.cpp` | `raw_rhs`をNewton呼出し内で保持し、適用ごとに上書き | `s5_workspace_tests` allocation RED/GREEN、legacy scaling一致。Newton CLI比較PASS。 |
+| 27 | `s5_newton_workspace.hpp`, `s5_newton.cpp` | GMRES basis/Hessenberg等をNewton呼出し内で保持 | independent dense solve、異なるRHS、allocation reuse tests PASS。Newton CLI比較PASS。 |
+| 28 | `s5_steady.cpp`, `s5_newton.cpp`, `s5_newton_workspace.hpp` | steady/Newtonで全上書きbufferを再利用。必要なzero/fallbackは維持 | steady allocation/abortとworkspace overwrite tests PASS。CLI比較PASS。steady allocation countはelapsed timeではない。 |
+| 30 | `s5_newton.cpp`, `s5_newton_workspace.hpp` | `add_state_direction`出力をtrial bufferとして再利用、base copyなしで全成分上書き | 変更base stateとoutput reuse test PASS。Newton CLI比較PASS。 |
+| 41 | `s5_newton.cpp` | modeを先に選択。scalar diagは全mode、block inverseはmode 6、line factorはmode 5のみ | mode 0–6式とCLI比較PASS。構築回数counterなし。 |
+| 42 | `s5_newton.cpp` | LusgsをNewton loop外に保持し、状態依存量をstepごと更新 | CLI比較PASS。実solver寿命を直接測るfixture/counterなし。 |
+| 43 | `s5_newton.cpp` | fixed meshのcell-face adjacency/dimensionsをNewton呼出し内で構築 | CLI比較PASS。cache構築回数counterなし。 |
+| 47 | `s5_newton.cpp`, `s5_newton_workspace.hpp` | mode 5 line matrix/factorをstepごとに更新、同じstepのGMRESで再利用 | old Thomasとbitwise一致、異なるRHS/matrix/fallback test PASS。P3: permanent multi-pivot fixtureなし。一時probe `maxerr=0`。 |
+
 ## 2026-11-17: criteria 合格に向けた修正・検証の高速化整理
 
 ### 位置付け・背景

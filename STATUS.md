@@ -42,6 +42,7 @@
 - S4 の面流束・残差組立の並列化を導入済み。`S3_THREADS` 既定 1。S5 固有の粘性・熱伝導・Newton 計算は対象外。
 
 ### 検証状況と残課題
+- 第1段階完了（全suite CTest 54/54、6性能条件で1.327–2.366×）；NASA参照未共有で正式S5 acceptance未合格、第2段階未着手、criteria/baseline不変。
 - 正式記録のベースライン（`results/S5/blasius.json`）: 100k steps、残差比 `0.0503 / 0.0520 / 0.0490`、`converged = false`（`incomplete_step_cap`）。
 - 20物理コアの隔離診断: 64×48、warm 200 + Newton 1000 step、実時間 438.34 秒、収束せず。S5全体の正式判定や results は更新していない。詳細は `docs/s5_implementation.md`。
 - 残っている fail 項目（`results/S5/acceptance.json`）:

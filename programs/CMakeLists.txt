@@ -333,7 +333,9 @@ set_tests_properties(s4_verification_full PROPERTIES
 # the identity/cases/MMS/Blasius verification records. Additive only; S1-S4
 # remain selectable and keep their own tests and gates.
 # ---------------------------------------------------------------------------
-foreach(t s5_kernel_tests s5_mesh_tests s5_operator_tests)
+foreach(t
+    s5_kernel_tests s5_mesh_tests s5_operator_tests
+    s5_steady_workspace_tests s5_cache_tests s5_workspace_tests)
   add_executable(${t} tests/unit/${t}.cpp)
   target_link_libraries(${t} PRIVATE s5_navier)
   add_test(NAME ${t} COMMAND ${t})
@@ -390,6 +392,12 @@ set_tests_properties(s5_blasius_cli PROPERTIES
   LABELS s5 PASS_REGULAR_EXPRESSION "\"wrong_tags\":0")
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME s5_phase1_equivalence_selftest
+  COMMAND ${Python3_EXECUTABLE} -B
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/s5/test_phase1_equivalence.py
+          --self-test)
+set_tests_properties(s5_phase1_equivalence_selftest PROPERTIES LABELS s5)
+
 add_test(NAME s5_blasius_grid_labels
   COMMAND ${Python3_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_blasius_grid_labels.py

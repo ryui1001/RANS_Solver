@@ -164,6 +164,9 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
   std::vector<double> diagv(nc, 0.0);
   std::vector<Delta> dstar(nc), dcell(nc);
   std::vector<s2::Conservative> trial(nc);
+  // Keep the next residual's storage across iterations. Copying the Operator's
+  // borrowed buffer is still necessary: a subsequent residual call mutates it.
+  std::vector<s2::Flux> Rnext(nc);
 
   std::vector<s2::Flux> R = op.residual(states, diag);
   rep.residual0 = residual_norm(mesh, R);
@@ -543,7 +546,6 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
       break;
     }
 
-    std::vector<s2::Flux> Rnext;
     try {
       Rnext = op.residual(trial, diag);
     } catch (const S5Error& e) {
@@ -558,8 +560,10 @@ StepReport steady_solve(std::vector<s2::Conservative>& states, Operator& op,
           std::string("implicit post-step residual (S3): ") + e.what();
       break;
     }
-    states = trial;
-    R = std::move(Rnext);
+    // Commit only after a successful residual evaluation. Both old buffers
+    // become scratch for the next step; an abort never mutates the last state.
+    states.swap(trial);
+    R.swap(Rnext);
     ++rep.steps;
     norm = residual_norm(mesh, R);
     const double ratio = norm / rep.residual0;

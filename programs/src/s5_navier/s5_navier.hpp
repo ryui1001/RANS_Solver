@@ -23,6 +23,7 @@
 #include "s2_state.hpp"
 #include "s3_assembly.hpp"
 #include "s3_euler.hpp"
+#include "s5_geometry_cache.hpp"
 
 namespace s5 {
 
@@ -233,6 +234,8 @@ class Operator {
   void build_reduced_s3();
   void build_adjacency();
   void build_face_distances();
+  void build_gradient_geometry();
+  void build_wall_geometry();
   void compute_primitives(const std::vector<s2::Conservative>& states,
                           s2::Diagnostics& diag);
   void compute_gradients();
@@ -257,12 +260,12 @@ class Operator {
 
   std::vector<Prim> prim_;
   std::vector<std::vector<Adj>> adj_;
+  std::vector<detail::LeastSquaresGeometryCache> gradient_geometry_;
+  std::vector<detail::WallFaceGeometryCache> wall_geometry_;
   std::vector<Grad> grad_u_, grad_v_, grad_w_, grad_T_;  // per cell
   std::vector<char> interior_has_both_face_;
   std::vector<double> d_owner_;  // (face_c - cell_c(owner)).n
   std::vector<double> d_other_;  // (face_c - cell_c(other)).n
-  long long wall_second_cell(long long face, long long first) const;
-  long long wall_third_cell(long long face, long long first) const;
 
   std::vector<s2::Flux> residual_;
   s2::Flux boundary_flux_{};
