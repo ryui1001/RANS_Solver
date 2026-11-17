@@ -1,0 +1,89 @@
+// Internal Newton linear-operator/residual helpers shared by production
+// and tests.
+#pragma once
+
+#include <cstddef>
+#include <vector>
+
+namespace s5::newton_detail {
+using Vec = std::vector<double>;
+
+// Apply a raw-space approximate inverse M^-1 as a right preconditioner for
+// A = S M D.  The corresponding inverse is D^-1 M^-1 S^-1; S is constant
+// across the variables in each cell, while D repeats the component scales.
+template <typename RawApply>
+void apply_scaled_right_preconditioner(const Vec& rhs, Vec& out,
+                                       const Vec& row_weight,
+                                       const double* column_scale,
+                                       std::size_t variables_per_cell,
+                                       RawApply&& raw_apply) {
+  Vec raw_rhs(rhs.size());
+  for (std::size_t cell = 0; cell < row_weight.size(); ++cell)
+    for (std::size_t k = 0; k < variables_per_cell; ++k) {
+      const std::size_t i = variables_per_cell * cell + k;
+      raw_rhs[i] = rhs[i] / row_weight[cell];
+    }
+
+  raw_apply(raw_rhs, out);
+
+  for (std::size_t cell = 0; cell < row_weight.size(); ++cell)
+    for (std::size_t k = 0; k < variables_per_cell; ++k) {
+      const std::size_t i = variables_per_cell * cell + k;
+      out[i] /= column_scale[k];
+    }
+}
+
+// Dispatch the production Newton preconditioner choices. Modes 1 and 6
+// retain their cell-local scalar/block inverse followed by S^-1 D^-1; since
+// S is constant within each cell, this is equivalent to D^-1 M^-1 S^-1.
+// Modes 2-4 use the configured LU-SGS sweep inverse and mode 5 uses the line
+// inverse, both composed with the full D^-1 M^-1 S^-1 scaling.
+template <typename ScalarApply, typename BlockApply, typename RawApply,
+          typename LineApply>
+void apply_newton_preconditioner(int mode, const Vec& rhs, Vec& out,
+                                 const Vec& row_weight,
+                                 const double* column_scale,
+                                 std::size_t variables_per_cell,
+                                 ScalarApply&& scalar_apply,
+                                 BlockApply&& block_apply,
+                                 RawApply&& raw_apply,
+                                 LineApply&& line_apply) {
+  if (mode == 0) {
+    out = rhs;
+    return;
+  }
+
+  if (mode == 1 || mode == 6) {
+    if (mode == 1)
+      scalar_apply(rhs, out);
+    else
+      block_apply(rhs, out);
+
+    for (std::size_t cell = 0; cell < row_weight.size(); ++cell)
+      for (std::size_t k = 0; k < variables_per_cell; ++k) {
+        const std::size_t i = variables_per_cell * cell + k;
+        out[i] /= row_weight[cell] * column_scale[k];
+      }
+    return;
+  }
+
+  if (mode == 5)
+    apply_scaled_right_preconditioner(rhs, out, row_weight, column_scale,
+                                      variables_per_cell, line_apply);
+  else if (mode == 2 || mode == 3 || mode == 4)
+    apply_scaled_right_preconditioner(rhs, out, row_weight, column_scale,
+                                      variables_per_cell, raw_apply);
+  else
+    raw_apply(rhs, out);
+}
+
+void add_ptc_diagonal(Vec& product, const Vec& physical_step,
+                      const Vec& row_weight, const Vec& cell_diagonal,
+                      double ptc_diag, std::size_t variables_per_cell);
+
+double relative_system_residual(const Vec& rhs, Vec& scaled_jacobian_step,
+                                const Vec& physical_step,
+                                const Vec& row_weight,
+                                const Vec& cell_diagonal, double ptc_diag,
+                                std::size_t variables_per_cell);
+}  // namespace s5::newton_detail

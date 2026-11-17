@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include "s5_kernel.hpp"
@@ -54,6 +55,17 @@ bool bitwise_flux(const s2::Flux& a, const s2::Flux& b) {
 bool flux_is_zero(const s2::Flux& f) {
   return f.mass == 0.0 && f.mx == 0.0 && f.my == 0.0 && f.mz == 0.0 &&
          f.energy == 0.0;
+}
+
+template <typename T>
+auto tangential_wall_measure(const T& measure, int)
+    -> decltype(measure.tau_t) {
+  return measure.tau_t;
+}
+
+template <typename T>
+double tangential_wall_measure(const T&, long) {
+  return std::numeric_limits<double>::quiet_NaN();
 }
 
 s5::Gas make_gas() {
@@ -324,6 +336,65 @@ void test_adiabatic_moving_wall() {
   CHECK(!std::signbit(bf.mass));
 }
 
+// A flat-wall Couette/normal-strain state distinguishes tangential shear from
+// the full traction magnitude while preserving the documented tau_n value.
+void test_wall_tangential_traction_measure() {
+  const s5::Gas gas = make_gas();
+  std::array<s5::BcType, 6> sides{};
+  sides[0] = s5::BcType::Periodic;
+  sides[1] = s5::BcType::Periodic;
+  sides[2] = s5::BcType::NoSlipWall;
+  sides[3] = s5::BcType::NoSlipWall;
+  sides[4] = s5::BcType::Periodic;
+  sides[5] = s5::BcType::Periodic;
+  std::array<int, 6> wall_index{};
+  wall_index.fill(-1);
+  wall_index[2] = 0;
+  wall_index[3] = 1;
+
+  const double H = 0.01;
+  const double du_dy = 2.5 / H;
+  const double dv_dy = 1.5 / H;
+  s5::Mesh mesh = s5::make_box_mesh(
+      s5::uniform_box(1, 8, 1, 1.0, H, 1.0, sides, wall_index));
+  s5::WallGroup lower;
+  lower.name = "lower";
+  s5::WallGroup upper;
+  upper.name = "upper";
+  mesh.walls.push_back(lower);
+  mesh.walls.push_back(upper);
+
+  s5::Options opt;
+  opt.gas = gas;
+  s5::Operator op(mesh, gas, opt);
+  const double p0 = 101325.0;
+  const double T0 = 300.0;
+  const double rho0 = p0 / (gas.R * T0);
+  std::vector<s2::Conservative> states;
+  states.reserve(static_cast<std::size_t>(mesh.n_cells));
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    const double y = mesh.centroid[3 * static_cast<std::size_t>(c) + 1];
+    const s5::Prim q = make_prim(gas, rho0, du_dy * y, dv_dy * y, 0.0, p0);
+    states.push_back(s5::conservative(q, gas));
+  }
+  s2::Diagnostics diag;
+  op.residual(states, diag);
+
+  const double tau_xy = gas.mu * du_dy;
+  const double tau_yy = (4.0 / 3.0) * gas.mu * dv_dy;
+  const double tau_n_expected = std::sqrt(tau_xy * tau_xy + tau_yy * tau_yy);
+  const double tau_t_expected = std::fabs(tau_xy);
+  bool seen_lower = false;
+  for (const s5::WallMeasure& measure : op.wall_measures()) {
+    if (measure.wall != 0) continue;
+    seen_lower = true;
+    CHECK_NEAR(measure.tau_n, tau_n_expected, 1e-10);
+    CHECK_NEAR(tangential_wall_measure(measure, 0), tau_t_expected, 1e-10);
+    CHECK(measure.tau_n > tangential_wall_measure(measure, 0));
+  }
+  CHECK(seen_lower);
+}
+
 // I-06: isothermal walls impose T_face = T_wall exactly and Q_w follows the
 // hot-to-cold sign convention (positive leaves the fluid).
 void test_isothermal_wall_sign() {
@@ -514,6 +585,7 @@ int main() {
   s5test::test_uniform_quiescent_periodic();
   s5test::test_additive_identity();
   s5test::test_adiabatic_moving_wall();
+  s5test::test_wall_tangential_traction_measure();
   s5test::test_isothermal_wall_sign();
   s5test::test_invalid_state_abort();
   s5test::test_uniform_freestream_bcs();

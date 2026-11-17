@@ -180,6 +180,7 @@ struct WallMeasure {
   double Q_w = 0.0;      // q . n, W/m^2 (positive leaves the fluid)
   double W_w = 0.0;      // -(tau.u_wall) . n, W/m^2
   double tau_n = 0.0;    // ||tau . n||, Pa
+  double tau_t = 0.0;    // ||(I - n n^T)(tau . n)||, Pa
   double mass_flux = 0.0;         // exact +0.0 (no penetration)
   double velocity_wall[3] = {0.0, 0.0, 0.0};
 };

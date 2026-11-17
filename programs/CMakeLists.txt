@@ -341,6 +341,18 @@ foreach(t s5_kernel_tests s5_mesh_tests s5_operator_tests)
     LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
 endforeach()
 
+add_executable(s5_newton_operator_tests tests/unit/s5_newton_operator_tests.cpp)
+target_link_libraries(s5_newton_operator_tests PRIVATE s5_navier)
+add_test(NAME s5_newton_operator_tests COMMAND s5_newton_operator_tests)
+set_tests_properties(s5_newton_operator_tests PROPERTIES
+  LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
+
+add_executable(s5_newton_scaling_tests tests/unit/s5_newton_scaling_tests.cpp)
+target_link_libraries(s5_newton_scaling_tests PRIVATE s5_navier)
+add_test(NAME s5_newton_scaling_tests COMMAND s5_newton_scaling_tests)
+set_tests_properties(s5_newton_scaling_tests PROPERTIES
+  LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
+
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5)
 
 add_test(NAME s5_identity_cli
@@ -376,6 +388,25 @@ add_test(NAME s5_blasius_cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/blasius_smoke.json)
 set_tests_properties(s5_blasius_cli PROPERTIES
   LABELS s5 PASS_REGULAR_EXPRESSION "\"wrong_tags\":0")
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME s5_blasius_grid_labels
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_blasius_grid_labels.py
+          $<TARGET_FILE:s5_navier_cli>
+          ${CMAKE_CURRENT_SOURCE_DIR}/../datasets/benchmarks/nasa_grc_laminar_flat_plate
+          ${CMAKE_CURRENT_BINARY_DIR}/blasius_grid_labels.json)
+set_tests_properties(s5_blasius_grid_labels PROPERTIES
+  LABELS s5
+  PASS_REGULAR_EXPRESSION "PASS: reference/C-06 labels follow the finest grid"
+  TIMEOUT 200)
+
+# Synthetic-data regression for the independent S5-R-07 acceptance gate.
+# It does not read or overwrite shared measurement results.
+add_test(NAME s5_r07_acceptance_regression
+  COMMAND ${Python3_EXECUTABLE} -B
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/s5/test_r07_acceptance.py)
+set_tests_properties(s5_r07_acceptance_regression PROPERTIES LABELS s5)
 
 # The full S5 acceptance driver (programs/tests/s5/acceptance.py) re-reads the
 # saved JSON and the criteria hash; it is run after `ctest -L s5` and is not
