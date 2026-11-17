@@ -758,4 +758,3 @@ OFF 構成で gate 再実行。A-02 は未着手のまま。
   `-mavx2`/`-march=znver2`/`-funroll-loops` は悪化、`alignas(64)` と検証削減は
   S1/S2・S4-C-04 のため不可（効果も ±1% 未満）、勾配無効・limiter bypass は非等価。
 - 詳細と全計測表: `docs/s4_implementation.md`「Attempt 4」。
-
