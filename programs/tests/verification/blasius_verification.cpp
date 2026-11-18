@@ -295,8 +295,11 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  BlasiusGridResult r = run_one_grid(
-      nx, ny, c, gas, flux_mode, visc_mode, solver_mode, cfl, steps, warm, nullptr, nullptr);
+  std::vector<BlasiusGridResult> single;
+  single.push_back(run_one_grid(
+      nx, ny, c, gas, flux_mode, visc_mode, solver_mode, cfl, steps, warm, nullptr, nullptr));
+  const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, single);
+  const BlasiusGridResult& r = single[0];
   std::ostringstream js;
   js << std::setprecision(17)
      << "{\"stage\":\"Blasius\",\"quick\":" << (quick ? "true" : "false")
@@ -309,7 +312,11 @@ int main(int argc, char** argv) {
      << ",\"residual_ratio\":" << r.residual_ratio
      << ",\"converged\":" << (r.converged ? "true" : "false")
      << ",\"aborted\":" << (r.aborted ? "true" : "false")
-     << ",\"e_max_u\":" << r.e_max_u << ",\"e_max_cf\":" << r.e_max_cf << "}";
+     << ",\"reference_available\":" << (meta.ref_ok ? "true" : "false")
+     << ",\"e_max_u\":" << r.e_max_u << ",\"e_l2_u\":" << r.e_l2_u
+     << ",\"e_max_cf\":" << r.e_max_cf << ",\"e_l2_cf\":" << r.e_l2_cf;
+  append_blasius_profile_json(js, r);
+  js << "}";
   if (!out_path.empty()) {
     std::ofstream os(out_path);
     os << js.str() << "\n";

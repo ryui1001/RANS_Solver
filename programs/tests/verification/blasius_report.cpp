@@ -3,6 +3,7 @@
 //    Blasius 検証（NASA GRC 参照読込・壁面トポロジ検査・境界保存会計・C-06/R-07 JSON 生成）実装。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - check_blasius_topology(), record_boundary_account(), sample_blasius_fields()
+//    - evaluate_blasius_references(), append_blasius_profile_json()
 //    - build_blasius_acceptance_json(): S5 acceptance.py 準拠 JSON スキーマ構築
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §3, §8
@@ -247,20 +248,19 @@ void sample_blasius_fields(const Mesh& mesh, const IdealGas& gas,
   }
 }
 
-std::string build_blasius_acceptance_json(
-    const BlasiusCond& c, const IdealGas& gas, const std::string& scheme_name,
-    const std::string& dataset_dir, double cfl_init, long long max_steps,
-    bool quick, bool grid_seq, double freestream_rel,
-    std::vector<BlasiusGridResult>& grids) {
+BlasiusRefMeta evaluate_blasius_references(const BlasiusCond& c,
+                                           const std::string& dataset_dir,
+                                           std::vector<BlasiusGridResult>& grids) {
   std::vector<std::string> candidates;
   if (!dataset_dir.empty()) {
     candidates.push_back(dataset_dir);
     candidates.push_back(dataset_dir + "/nasa_grc_laminar_flat_plate");
   }
   candidates.push_back("datasets/benchmarks/nasa_grc_laminar_flat_plate");
+  candidates.push_back("../datasets/benchmarks/nasa_grc_laminar_flat_plate");
   candidates.push_back("../../datasets/benchmarks/nasa_grc_laminar_flat_plate");
 
-  std::string ref_dir = "datasets/benchmarks/nasa_grc_laminar_flat_plate";
+  BlasiusRefMeta meta;
   Table utab, cftab;
   for (const std::string& dir : candidates) {
     std::ifstream probe(dir + "/u.blasius");
@@ -269,16 +269,15 @@ std::string build_blasius_acceptance_json(
     if (load_table(dir + "/u.blasius", 1, u) && load_table(dir + "/cf.blasius", 0, cf)) {
       utab = u;
       cftab = cf;
-      ref_dir = dir;
+      meta.ref_dir = dir;
       break;
     }
   }
-  const bool ref_ok = utab.ok && cftab.ok;
-  bool fplam_ok = static_cast<bool>(std::ifstream(ref_dir + "/fplam.blasius"));
-  double cf_tab_rel = 0.0;
+  meta.ref_ok = utab.ok && cftab.ok;
+  meta.fplam_ok = static_cast<bool>(std::ifstream(meta.ref_dir + "/fplam.blasius"));
 
   for (BlasiusGridResult& r : grids) {
-    r.reference_available = ref_ok;
+    r.reference_available = meta.ref_ok;
     const std::size_t npts = r.u_over_U.size();
     r.ref_u.assign(npts, 0.0);
     r.err_u.assign(npts, 0.0);
@@ -310,11 +309,42 @@ std::string build_blasius_acceptance_json(
       r.err_cf[q] = err;
       e_maxc = std::fmax(e_maxc, err);
       sumc2 += err * err;
-      if (formula > 0.0) cf_tab_rel = std::fmax(cf_tab_rel, std::fabs(ref - formula) / formula);
+      if (formula > 0.0) meta.cf_tab_rel = std::fmax(meta.cf_tab_rel, std::fabs(ref - formula) / formula);
     }
     r.e_max_cf = e_maxc;
     r.e_l2_cf = ncf > 0 ? std::sqrt(sumc2 / static_cast<double>(ncf)) : 0.0;
   }
+  meta.d_interp = std::fmax(max_abs_diff_second(utab, false), max_abs_diff_second(cftab, true));
+  return meta;
+}
+
+void append_blasius_profile_json(std::ostream& s, const BlasiusGridResult& r) {
+  auto write_arr = [&](const char* key, const double* data, std::size_t n) {
+    s << ",\"" << key << "\":[";
+    for (std::size_t i = 0; i < n; ++i) {
+      if (i > 0) s << ",";
+      s << data[i];
+    }
+    s << "]";
+  };
+  write_arr("x_over_L", kXl, 9);
+  write_arr("eta", kEta, 7);
+  write_arr("cf_num", r.cf.data(), r.cf.size());
+  write_arr("cf_ref", r.ref_cf.data(), r.ref_cf.size());
+  write_arr("cf_formula", r.formula_cf.data(), r.formula_cf.size());
+  write_arr("err_cf", r.err_cf.data(), r.err_cf.size());
+  write_arr("u_over_U", r.u_over_U.data(), r.u_over_U.size());
+  write_arr("u_ref", r.ref_u.data(), r.ref_u.size());
+  write_arr("err_u", r.err_u.data(), r.err_u.size());
+  write_arr("T_over_Tinf", r.T_over_Tinf.data(), r.T_over_Tinf.size());
+}
+
+std::string build_blasius_acceptance_json(
+    const BlasiusCond& c, const IdealGas& gas, const std::string& scheme_name,
+    const std::string& dataset_dir, double cfl_init, long long max_steps,
+    bool quick, bool grid_seq, double freestream_rel,
+    std::vector<BlasiusGridResult>& grids) {
+  const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, grids);
 
   double d1_u = 0.0, d2_u = 0.0, d1_cf = 0.0, d2_cf = 0.0, p_obs_u = 0.0, p_obs_cf = 0.0;
   bool dec_u = false, dec_cf = false;
@@ -376,11 +406,11 @@ std::string build_blasius_acceptance_json(
     << ",\"reconstruction\":\"Upwind4\",\"local_time\":true,\"cfl\":" << cfl_init
     << ",\"residual_tol\":1e-8,\"max_steps\":" << max_steps
     << ",\"grid_sequencing\":" << B(grid_seq && grids.size() > 1) << "},"
-    << "\"reference\":{\"dir\":\"" << json_escape(ref_dir) << "\""
+    << "\"reference\":{\"dir\":\"" << json_escape(meta.ref_dir) << "\""
     << ",\"files\":[\"u.blasius\",\"cf.blasius\",\"fplam.blasius\"]"
     << ",\"sha256_verified_by\":\"acceptance.py\",\"interpolation\":\"piecewise_linear\""
-    << ",\"available\":" << B(ref_ok) << ",\"fplam_readable\":" << B(fplam_ok)
-    << ",\"cf_table_formula_max_rel\":" << cf_tab_rel << "},";
+    << ",\"available\":" << B(meta.ref_ok) << ",\"fplam_readable\":" << B(meta.fplam_ok)
+    << ",\"cf_table_formula_max_rel\":" << meta.cf_tab_rel << "},";
 
   s << "\"grids\":[";
   for (std::size_t gi = 0; gi < grids.size(); ++gi) {
@@ -395,13 +425,14 @@ std::string build_blasius_acceptance_json(
       << ",\"boundary_account\":{\"mass\":" << r.bc_mass << ",\"momentum\":" << r.bc_momentum
       << ",\"energy\":" << r.bc_energy << "}"
       << ",\"e_max_u\":" << r.e_max_u << ",\"e_l2_u\":" << r.e_l2_u
-      << ",\"e_max_cf\":" << r.e_max_cf << ",\"e_l2_cf\":" << r.e_l2_cf << "}";
+      << ",\"e_max_cf\":" << r.e_max_cf << ",\"e_l2_cf\":" << r.e_l2_cf;
+    append_blasius_profile_json(s, r);
+    s << "}";
   }
   s << "],";
 
-  const double d_interp = std::fmax(max_abs_diff_second(utab, false), max_abs_diff_second(cftab, true));
   s << "\"decomposition\":{\"D_ref_model\":" << (c.M * c.M) << ",\"D_data\":5e-6"
-    << ",\"D_interp\":" << d_interp << ",\"D_domain_bc\":5e-3"
+    << ",\"D_interp\":" << meta.d_interp << ",\"D_domain_bc\":5e-3"
     << ",\"D_discretization\":" << d2_u << ",\"D_discretization_cf\":" << d2_cf
     << ",\"D_iter\":" << finest.residual_ratio << "},";
 

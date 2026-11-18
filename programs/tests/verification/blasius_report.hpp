@@ -4,12 +4,14 @@
 //    Blasius 平板境界層検証（NASA GRC 参照読込・壁面トポロジ検査・境界会計・
 //    速度/Cf サンプリング・格子自己収束・S5-C-06/R-07 JSON 出力）の補助モジュール。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - struct BlasiusCond, struct BlasiusGridResult
-//    - check_blasius_topology(), sample_blasius_grid(), build_blasius_acceptance_json()
+//    - struct BlasiusCond, struct BlasiusGridResult, struct BlasiusRefMeta
+//    - check_blasius_topology(), sample_blasius_fields(), evaluate_blasius_references(),
+//      append_blasius_profile_json(), build_blasius_acceptance_json()
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §3, §8
 //    - docs/s5_criteria_proposal.md §5.7
 // ============================================================================
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -109,6 +111,14 @@ struct BlasiusGridResult {
   double e_l2_cf = 0.0;
 };
 
+struct BlasiusRefMeta {
+  std::string ref_dir = "datasets/benchmarks/nasa_grc_laminar_flat_plate";
+  bool ref_ok = false;
+  bool fplam_ok = false;
+  double cf_tab_rel = 0.0;
+  double d_interp = 0.0;
+};
+
 bool check_blasius_topology(const Mesh& mesh, long long nx, long long ny,
                             BlasiusTopo& t, std::string& note);
 
@@ -119,6 +129,12 @@ void sample_blasius_fields(const Mesh& mesh, const IdealGas& gas,
                            const BlasiusCond& c, const StateField& states,
                            const std::vector<WallMeasure>& wall_measures,
                            BlasiusGridResult& r);
+
+BlasiusRefMeta evaluate_blasius_references(const BlasiusCond& c,
+                                           const std::string& dataset_dir,
+                                           std::vector<BlasiusGridResult>& grids);
+
+void append_blasius_profile_json(std::ostream& s, const BlasiusGridResult& r);
 
 std::string build_blasius_acceptance_json(
     const BlasiusCond& c, const IdealGas& gas, const std::string& scheme_name,
