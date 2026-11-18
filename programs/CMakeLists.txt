@@ -440,12 +440,19 @@ add_library(rans_solver_lib STATIC
   src/terms/inviscid_term.cpp
   src/terms/source_term.cpp
   src/terms/time_term.cpp
+  src/terms/viscous_term.cpp
+  src/model/molecular_viscosity.cpp
+  src/model/turbulence_model.cpp
+  src/grad/gradient_evaluator.cpp
   src/time/time_integrator.cpp
-  src/time/ssprk2_integrator.cpp)
+  src/time/ssprk2_integrator.cpp
+  src/time/lusgs_integrator.cpp
+  src/solver/equation_system.cpp
+  src/solver/solver.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate)
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})
