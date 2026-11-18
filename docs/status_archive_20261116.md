@@ -5,7 +5,7 @@
 GitHub https://github.com/ryui1001/RANS_Solver.git からcb01781を復元。
 これは事故前の最新状態ではなく、鍵・loopctl廃止前の古い時点。
 運転停止中。承認/起動状態を事故前から継承したとは扱わない。
-復元コード・モデル・Ralph・テストは今回実行していない。
+復元コード・モデル・テストは今回実行していない。
 
 救出済みデータはdatasets/に保全。内容と不足一覧はRECOVERY_STATUS.mdを参照。
 コードとGit履歴はリモート分を復元。docs/等Git不入りの文書はリモートから戻らない。
@@ -15,7 +15,7 @@ GitHub https://github.com/ryui1001/RANS_Solver.git からcb01781を復元。
 ## 環境再整備（2026-11-07）
 
 新経路: ../local_llm/rans_autonomy/。単一ローカルQwen、standalone実ツール隔離、外部通信遮断。
-作業コピーのみRW、原本と救出証拠は非共有。旧loopctl入口は無効化。Ralph/鍵は運転に使わない。
+作業コピーのみRW、原本と救出証拠は非共有。旧loopctl入口は無効化。鍵は運転に使わない。
 モデル応答・C++生成/実行/ローカルコミット・停止を実測。整備結果は同環境のREADINESS.md参照。
 datasetsには今回アクセスせず、文献や原本の取得も未実施。ソルバー実装は未開始。
 mesh_ioは事故前のreadログから承認済みR1〜R10版を復元。本文ハッシュf31877ef63ba…と完全一致。新規承認・基準変更なし。
@@ -74,34 +74,13 @@ su2code/TestCases/turbomachinery/Aachen_turbineからcoarseメッシュ（26,378
 STATUS.md・docs/をGit追跡対象へ変更。datasets/・results/は引き続きGit除外。
 保存先 /home/inui/ドキュメント/RANS_Solver_Backup/。初回datasetsバックアップ199ファイル、論理サイズ22690040114 bytes、コピーSHA-256照合済み。
 datasetsは一般ユーザーのrans-datasets-backup.serviceで15秒間隔監視し、保存後の安定確認で自動反映。取得処理から同期実行も可能。過去版の自動削除なし。
-resultsはS1/S2等の段階完了時に保存する専用フックを用意。Ralphの新しい段階制御は未整備なので接続は今後。worker/会話終了での自動保存ではない。
+resultsはS1/S2等の段階完了時に保存する専用フックを用意。worker/会話終了での自動保存ではない。
 旧版復元・破損検出・監視反映・pending段階拒否を含む5試験pass。詳細 docs/backup.md。GitHubへのpushは未実施。
-
-## Ralph移行・push方針（2026-11-07）
-
-- 合意: Ralph最大3並列。既存Qwen＋指定DeepSeek/GLMのfree low、無料制限時Qwen直列。S10前停止。
-- 実測: Ralph mock 3並列/マージ成功。実Qwenの専用sandbox内C++20生成/ビルド/実行成功、DBモデル監査一致。
-- 無料側: 独立した空設定では両方HTTP429。既存Desktopのアカウント残量は未調査。
-- 未完了: 3モデル振分け、fallback、数値ゲートとマージ、段階終了フックの本番統合。
-- 合意: 各S段階の検証・resultsバックアップ・文書/コードcommit後に自動push。途中はローカルのみ。
-- 今回は環境試験だけ。本番allow_real_run=false、ソルバー未着手、GitHub未push。
-
-## 当面の直列方針（2026-11-07 最新指示）
-
-Ralph＋既存Strata/Qwenのみ、1 workerで進める。無料DeepSeek/GLMは設定を保持して無効化し、
-自動呼出し・再試行・並列復帰をしない。無料枠の回復待ちは直列経路整備の停止理由にしない。
-直列の段階検証・バックアップ/pushフック接続を優先。ソルバー実装開始許可は今回変更していない。
-
-## 直列接続の確認完了（2026-11-07）
-
-実Ralph＋既存Qwenで2つの模擬段階を実行し、独立検証→バックアップ→ローカルbare remoteへのpush→次タスクを確認。検証FAIL/PENDING・backup失敗・push失敗・worker timeoutでは次段階を起動しない。13単体試験pass。
-証拠と適用範囲はdocs/serial_check_report.md。これは環境試験で、S1メッシュ実装・数値合格ではない。
-本番S1開始時は実タスク・承認済み基準に対応するゲート・入力を設定して同じフックを適用する。今回はrun.toml=false維持、S1本体未着手、GitHub未push、実データ未参照。
 
 ## S1開始許可（2026-11-07 最新チャット）
 
 人間がR1-R10を採用し、S1を既存ローカルQwenに実施させることを明示承認。
-Ralph直列・最大20反復/5時間、PLAN→IMPLEMENT→REVIEW。公開TMRと文献/CGNSソースのみRO共有。
+最大20反復/5時間、PLAN→IMPLEMENT→REVIEW。公開TMRと文献/CGNSソースのみRO共有。
 S1完了後停止。実装・数値テスト・レビューはQwenが担当し、Codexは起動と少量の状態確認のみ。
 本番状態は隣接 local_llm/rans_autonomy/state/s1-production/status.json に記録する。
 

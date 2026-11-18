@@ -6,8 +6,8 @@
 
 - S1 は完了済みとして記録し、再実装を計画に戻さない。
 - S2 は、現行ツリーにある `docs/s2_implementation_plan.md` を今回のロードマップ生成用作業コピーから除外し、内容を参照せず、段階定義、OpenSpec、criteria 草案、S1 の残存ソース、公開 README レベルの取得記録だけから新しく整理する。
-- `programs/tools/autonomy/stages.toml` は**旧資料**であり、本稿では段階の題名・依存・`criteria_files`・`data_ready` の定義だけを参照する。worker 実行、承認、鍵、Ralph、resource limits などの旧制御方針を現行ルールとして再掲・再設計しない。同ファイルは実行・承認ポリシーではない。
-- 本書は将来の制御機構や Ralph 構成を設計しない。段階の目的、実装範囲、検証、criteria 承認、停止条件だけを扱う。
+- 段階の題名・依存・`criteria_files`・`data_ready` の定義のみを扱い、旧制御方針は扱わない。
+- 本書は段階の目的、実装範囲、検証、criteria 承認、停止条件だけを扱う。
 - 本コピーには `datasets/` 全体、GPPS 原本、ベンチマーク生データが無い。内容を推測せず、要求もしない。GPPS は「許可された環境で、データ受領・利用条件を確認後に比較する」とだけ計画する。
 - 文献 ID の確認には criteria 草案・STATUS と、読取専用で渡された knowledge の索引/README を使う。PDF 本文は作業コピーに含めていないため、数式・節・式番号・ページ番号を精読確認したとは扱わない。不確かな書誌対応は未確認と明記する。
 
@@ -21,7 +21,7 @@
 | TBD / 要承認 | 数値閾値、格子、条件、モデル選択などが未確定。人間の承認または資料取得が必要 |
 | blocked | criteria 未承認、データ不足、依存段階未達などで、段階 pass にできない状態 |
 
-**skip を pass としない。** draft criteria、`pass_with_skips`、文献数・データ取得数、パイプラインの成功、Ralph の通過だけでは段階完了にしない。
+**skip を pass としない。** draft criteria、`pass_with_skips`、文献数・データ取得数、パイプラインの成功だけでは段階完了にしない。
 
 ---
 
@@ -611,7 +611,7 @@ S10 は最終段階であり、pass すればプロジェクトの最終検証�
 - **skip を pass にしない。** `pass_with_skips` や「関連テストを実行しなかった」状態を段階完了にしない。skip が残る場合は blocked か人間判断とする。
 - **独立段階を止めない。** S8 は S5 のみに依存し、S6/S7 と独立である。S7 が blocked でも S8 の準備・検証は進められる。ただし S9 は S7 と S8 の両方を待つ。
 - **依存の追加を勝手にしない。** LS89 の回転フレーム、S7 と S8 の関係、S9 の BLADE3 など、`stages.toml` に無い依存が必要と判明した場合は、人間へ相談する。
-- **制御・承認・Ralph を再設計しない。** 本書は段階計画であり、worker 実行、承認、鍵、Ralph、resource limits の構成を定義しない。旧 `programs/tools/autonomy` は参照のみである。
+- 本書は段階計画であり、制御・承認・resource limits の構成は定義しない。
 
 ---
 
@@ -625,7 +625,7 @@ S10 は最終段階であり、pass すればプロジェクトの最終検証�
 - criteria の状態: S1 のみ approved。`numerical_verification`、`nasa_tmr`、`ls89`、`spleen_c1`、`su2_aachen`、`gpps_dturbine` は draft。閾値は空、または未承認の案である。
 - 取得記録: TMR 参照 ZIP 8・DAT 2・入力 4、LS89 ZIP と mur43〜49、SPLEEN ZIP（CRC 合格・未展開）、Aachen coarse メッシュ・solution・SU2 設定 4。これらは資料準備の記録であり、solver 検証合格ではない。
 - 本コピーには `datasets/`、GPPS 原本、S1 の結果 JSON、ビルド成果物が無い。内容を推測しない。
-- 旧 `programs/tools/autonomy` と `stages.toml` は参照資料であり、実行・承認ポリシーではない。Ralph・鍵・worker の制御は本書の対象外。
+- 旧制御・承認・鍵・worker の運用は本書の対象外。
 
 ### (b) 未解決のため、後段前に取得または承認が必要な情報
 
