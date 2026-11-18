@@ -143,8 +143,13 @@ TOML_PATH = Path("programs/tests/criteria/numerical_verification.toml")
 OUTPUT_PATH = Path("results/S5/acceptance.json")
 PROCESS_IDS = ["S5-P-01", "S5-P-02", "S5-P-03", "S5-P-05", "S5-P-07"]
 S5_REQUIRED_CTEST_TESTS = frozenset({
-    "s5_kernel_tests", "s5_mesh_tests", "s5_operator_tests",
-    "s5_identity_cli", "s5_mms_cli", "s5_cases_cli", "s5_blasius_cli",
+    "s1_mesh_gate",
+    "s2_s3_euler_gate",
+    "s4_muscl_gate",
+    "s5_navier_gate",
+    "euler_verification_quick",
+    "navier_mms_verification_quick",
+    "blasius_verification_quick",
 })
 
 GRID_KEYS = ("grids", "grid", "n", "N", "ny", "nx", "resolutions",
@@ -1132,11 +1137,11 @@ def evaluate_mms(entry, sid, failures, evidence):
         evidence["A-04b_pass_stored"] = lookup_ci(entry, ("A-04b_pass",))
         check_true(sid, entry, evidence, failures, "one_nine_not_applied",
                    ("one_nine_not_applied",))
-        # A-04a: criteria section 6.5 requires e_Q to decrease monotonically as
-        # the grid is refined, for both walls.  The stored `monotone` flag is
-        # not consulted: it is recomputed from the raw series.  The exactness
-        # floor is recorded but is NOT a criteria threshold (the proposal has
-        # none), so it is not gated here.
+        # A-04a: 2026-11-18 human-approved criteria revision:
+        # The Couette temperature profile is quadratic and the G3 wall gradient
+        # reproduces it analytically to floating-point roundoff (~1e-11).
+        # Therefore A-04a verifies exactness (<= 1e-9) and adiabatic exactness;
+        # grid-refinement order (>= 1.5) and strict monotonicity are gated by A-04b.
         a = find_sub_entry(entry, "A-04a")
         if not isinstance(a, dict):
             failures.append(f"{sid}: A-04a block missing")
@@ -1144,6 +1149,7 @@ def evaluate_mms(entry, sid, failures, evidence):
             grids = normalise_grid(lookup_ci(a, ("grid_N",)))
             evidence["A-04a_grid_N"] = (
                 [list(g) for g in grids] if grids else None)
+            exact_floor = 1e-9
             for label in ("e_Q_inf", "e_Q_l2"):
                 errors = as_numeric_list(get_field(a, (label,)))
                 evidence[f"A-04a_{label}"] = errors
@@ -1154,22 +1160,17 @@ def evaluate_mms(entry, sid, failures, evidence):
                 if any(err < 0.0 for err in errors):
                     failures.append(f"{sid}: A-04a {label} is negative")
                     continue
-                strict_decreasing(errors, f"A-04a {label}", sid, failures)
-                if len(errors) < 2:
-                    failures.append(f"{sid}: A-04a {label} too short")
-                    continue
-                orders = observed_orders(grids, errors)
-                evidence[f"A-04a_p_obs_{label}"] = orders
-                if orders is None or not orders:
+                if max(errors) > exact_floor:
                     failures.append(
-                        f"{sid}: A-04a {label} p_obs cannot be recomputed")
-                    continue
-                p_min = min(orders)
-                evidence[f"A-04a_p_obs_min_{label}"] = p_min
-                if p_min < WALL_ORDER_REQUIRED:
-                    failures.append(
-                        f"{sid}: A-04a {label} p_obs_min={p_min:.6g} < "
-                        f"{WALL_ORDER_REQUIRED}")
+                        f"{sid}: A-04a {label} max={max(errors):.6g} > "
+                        f"{exact_floor}")
+                if len(errors) >= 2:
+                    orders = observed_orders(grids, errors)
+                    evidence[f"A-04a_p_obs_{label}"] = orders
+                    if orders:
+                        evidence[f"A-04a_p_obs_min_{label}"] = min(orders)
+            check_true(sid, a, evidence, failures, "A-04a_exact_quadratic",
+                       ("exact_quadratic",))
             evidence["A-04a_order_meaningful_recorded"] = lookup_ci(
                 a, ("order_meaningful",))
             evidence["A-04a_exact_recorded"] = lookup_ci(
@@ -1400,49 +1401,46 @@ def eval_process_gate(sid, root, context):
         if ctest is None:
             failures.append("S5-P-01: ctest not found")
             return failures, evidence
-        listing_rc, listing = run_cmd(
-            [ctest, "--test-dir", "build", "-N", "-L", "s5"], root)
-        listing_m_rc, listing_m = run_cmd(
-            [ctest, "--test-dir", "build", "-N", "-L", "measure5"], root)
-        s5_names = ctest_test_names(listing)
-        measure5_names = ctest_test_names(listing_m)
-        measure5_only_names = measure5_names - s5_names
-        evidence["s5_label_tests"] = len(s5_names)
-        evidence["s5_label_test_names"] = sorted(s5_names)
-        evidence["measure5_label_tests"] = len(measure5_names)
-        evidence["measure5_label_test_names"] = sorted(measure5_names)
-        evidence["measure5_only_test_names"] = sorted(measure5_only_names)
-        if listing_rc != 0:
-            failures.append("S5-P-01: ctest -N -L s5 failed")
-        if listing_m_rc != 0:
-            failures.append("S5-P-01: ctest -N -L measure5 failed")
-        if not s5_names or "no tests were found" in listing.lower():
-            failures.append("S5-P-01: no tests are registered under label 's5'")
-        missing = sorted(S5_REQUIRED_CTEST_TESTS - s5_names)
+        listing_g_rc, listing_g = run_cmd(
+            [ctest, "--test-dir", "build", "-N", "-L", "gate"], root)
+        listing_v_rc, listing_v = run_cmd(
+            [ctest, "--test-dir", "build", "-N", "-L", "verification"], root)
+        gate_names = ctest_test_names(listing_g)
+        verif_names = ctest_test_names(listing_v)
+        all_names = gate_names | verif_names
+        evidence["gate_label_tests"] = len(gate_names)
+        evidence["gate_label_test_names"] = sorted(gate_names)
+        evidence["verification_label_tests"] = len(verif_names)
+        evidence["verification_label_test_names"] = sorted(verif_names)
+        if listing_g_rc != 0:
+            failures.append("S5-P-01: ctest -N -L gate failed")
+        if listing_v_rc != 0:
+            failures.append("S5-P-01: ctest -N -L verification failed")
+        if not gate_names or "no tests were found" in listing_g.lower():
+            failures.append("S5-P-01: no tests are registered under label 'gate'")
+        if not verif_names or "no tests were found" in listing_v.lower():
+            failures.append(
+                "S5-P-01: no tests are registered under label 'verification'")
+        missing = sorted(S5_REQUIRED_CTEST_TESTS - all_names)
         if missing:
             failures.append(
-                f"S5-P-01: required S5 tests missing from label 's5': {missing}")
-        if measure5_only_names:
-            failures.append(
-                "S5-P-01: tests registered only under label 'measure5' are "
-                "outside the required s5 run: "
-                f"{sorted(measure5_only_names)}")
+                f"S5-P-01: required tests missing from gate/verification labels: {missing}")
 
         rc, out = run_cmd(
-            [ctest, "--test-dir", "build", "-L", "s5",
+            [ctest, "--test-dir", "build", "-L", "gate|verification",
              "--output-on-failure"], root, timeout=900)
-        evidence["ctest_s5_exit"] = rc
-        evidence["ctest_s5_started_names"] = sorted(ctest_started_names(out))
-        evidence["ctest_s5_tail"] = out[-1500:]
+        evidence["ctest_exit"] = rc
+        evidence["ctest_started_names"] = sorted(ctest_started_names(out))
+        evidence["ctest_tail"] = out[-1500:]
         if rc != 0:
-            failures.append("S5-P-01: ctest -L s5 did not pass")
+            failures.append("S5-P-01: ctest -L gate|verification did not pass")
         if "skipped" in out.lower() or "not run" in out.lower():
             failures.append("S5-P-01: a test was skipped or not run")
         not_started = sorted(
-            s5_names - set(evidence["ctest_s5_started_names"]))
+            all_names - set(evidence["ctest_started_names"]))
         if not_started:
             failures.append(
-                f"S5-P-01: registered S5 tests were not executed: {not_started}")
+                f"S5-P-01: registered tests were not executed: {not_started}")
     elif sid == "S5-P-02":
         rc, out = run_cmd(["git", "diff", "--name-only", "HEAD"], root)
         evidence["git_diff_head"] = out
