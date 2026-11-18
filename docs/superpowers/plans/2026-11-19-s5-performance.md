@@ -282,10 +282,10 @@ Expected: 全 `task6_t*.json` の `residual_checksum` と `state_checksum` が**
 - Produces: `GmresConfig` に `bool parallel_reductions = false;`
 - `dot` は固定順序ブロック部分和（スレッド数に依らず一定の順序）で実装するが、**直列の 1 本ループとは一致しない**ことを文書に明記する。
 
-- [ ] **Step 1: `--parallel-off` を既定で検証**（`parallel_reductions = false` のとき Task 7 時点とチェックサム完全一致）
-- [ ] **Step 2: 並列実装を opt-in で追加し、`newton` モードで速度・matvec 数・収束残差を before/after で記録**
-- [ ] **Step 3: 判定**（`perf_bench --mode newton` の `median_ms` 改善と、Gate pass・`blasius_verification --quick` pass を確認。収束 step 数が悪化したら既定 OFF のまま理由を `docs/s5_implementation.md` に記録して据え置く）
-- [ ] **Step 4: コミット** `perf: opt-in parallel GMRES reductions`
+- [x] **Step 1: `--parallel-off` を既定で検証**（`parallel_reductions = false` のとき Task 7 時点とチェックサム完全一致）
+- [x] **Step 2: 並列実装を opt-in で追加し、`newton` モードで速度・matvec 数・収束残差を before/after で記録**
+- [x] **Step 3: 判定**（`perf_bench --mode newton` の `median_ms` 改善と、Gate pass・`blasius_verification --quick` pass を確認。収束 step 数が悪化したら既定 OFF のまま理由を `docs/s5_implementation.md` に記録して据え置く）
+- [x] **Step 4: コミット** `perf: opt-in parallel GMRES reductions`
 
 ---
 

@@ -27,6 +27,10 @@ struct NewtonKrylovConfig {
   double ser_max_growth = 2.0;
   double cfl_max = 1e12;
   GmresConfig gmres{};
+  // Task 8 (opt-in): true のとき GMRES の dot/axpy を並列化する（true は
+  // GmresConfig::parallel_reductions を強制 on にする。丸め順が変わるため
+  // Arnoldi の収束経路が変わりうる → 既定 false）。
+  bool gmres_parallel = false;
   bool use_eisenstat_walker = true;
   int cd_mode = -1;  // -1: auto hybrid FD/CD, 0: FD only, 1: CD only
   double eps_rel_fd = 1e-7;

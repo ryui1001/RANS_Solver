@@ -507,3 +507,48 @@ probe 内訳（512×192・t1・一時計測コード、撤去済み）: inviscid
 
 - `ctest --test-dir build` = 8/8 pass。
 - 計測 JSON: `results/S5/perf/task7/`・`ab_task7_*.json`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 8 — GMRES 線形代数の並列化（opt-in・既定 OFF）
+
+### 変更内容
+
+- `GmresConfig::parallel_reductions`（既定 false）を追加。true のとき `solve()` 内の
+  線形代数を並列化:
+  - `dot`: 固定順序ブロック部分和（4096 要素/ブロック、部分和は昇順に 1 本合成）。
+    分割・合成順は長さ n だけで決まり**スレッド数に依らない**が、丸め順序が
+    直列 1 本ループと**一致しない**（= Arnoldi の収束経路が変わりうる）。
+  - `axpy` / ベクトルスケーリング（v0 正規化・vnext 生成）/ 残差更新 `r=b-Jv` は
+    要素別に一意なので並列化しても直列とビット一致。
+- **最低長さガード** `kDotMinParallel=16384`: MGS の内側は dot ごとに OpenMP 領域を
+  作るため、小ベクトルではチーム作成が勝つ（48×36 の n=6912 で **0.615×** の退行を
+  実測）。ガード未満では直列 1 本ループ（opt-in ON でもビット一致）。
+- `NewtonKrylovConfig::gmres_parallel`（既定 false）と perf_bench の
+  `--gmres-parallel` / 環境変数 `RANS_GMRES_PARALLEL=1` を追加（ABBA 計測用）。
+
+### 数値一致（before = Task 7 完了時 HEAD `386bb3b` を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| 既定 OFF（4 条件: residual 64×48・128×64 / lusgs 64×48 / newton 48×36） | 3 値とも**ビット一致** |
+| opt-in ON・ガード後 48×36（n=6912 < 16384 → 直列フォールバック） | OFF と**ビット一致** |
+| opt-in ON・128×96（n=49152 → ブロック dot 発火） | チェックサムは直列と違う（契約どおり）。**matvec 数は不変**（106=106、48×36 も 81=81）で収束経路は安定 |
+| ブロック dot 経路のスレッド数非依存（128×96 ON・t1 vs t6） | 全チェックサム**完全一致** |
+
+### 速度実測（ABBA paired・node3 ピン・同一バイナリで env 切替 OFF vs ON）
+
+| 比較 | ケース | median | min–max |
+|---|---|---|---|
+| ON / OFF | newton 128×96・gmres-max 120 | **1.244×** | 1.235–1.280 |
+| ON / OFF | newton 48×36・ガード後 | 0.989×（±3% 内＝無退行） | 0.864–0.991 |
+
+### 判定（計画 Task 8 Step 3）
+
+- GMRES 支配の大きいケース（n≥16k・GMRES イテレーション多数）で 1.24× の改善。
+- matvec 数は両ケースで不変だが、丸め順が変わる設計のため**既定は OFF を維持**
+  （opt-in のみ）。小メッシュでは中立〜不利なので、ON は GMRES 支配ケースに限定して
+  使うこと。基準の自己緩和ではなく、既定動作を従来とビット一致に固定した判断。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass（gate/blasius は既定 OFF のため経路不変）。
+- 計測 JSON: `results/S5/perf/task8/`・`ab_task8_*.json`（非登録）。

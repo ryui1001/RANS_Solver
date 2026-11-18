@@ -311,6 +311,7 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
     };
 
     GmresConfig gcfg = cfg_.gmres;
+    if (cfg_.gmres_parallel) gcfg.parallel_reductions = true;
     if (cfg_.use_eisenstat_walker) {
       gcfg.tol = eisenstat_walker_eta(norm, prev_norm_);
       if (last_alpha_ < 1.0 || norm > 0.7 * prev_norm_ || consecutive_rejects > 0) {
