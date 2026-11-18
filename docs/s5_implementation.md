@@ -311,4 +311,49 @@ Newton 経路は GMRES の平坦バッファ化を通すための実測（48×36
 
 ### 検証
 
-- `ctest --test-dir build` = 8/8 pass（Task 2・3 各自）。`pytest`（`programs/tools`）= 20 passed / 3 failed（3 件は main からも再現する既知失敗）。
+- `ctest --test-dir build` = 8/8 pass（Task 2・3 各自）。`pytest`（`programs/tools`）= 20 passed / 3 failed（3 件は main でも再現する既知失敗）。
+
+## 2026-11-19: 計算高速化 Task 4 — 面基本状態量の再利用（許容差タスク）
+
+### 変更内容
+
+- 再構成部品（FirstOrder / Upwind4 / MUSCL）が、面の保存量 `qL/qR` に加えて**作り終えた面の
+  基本状態量** `wL_out` / `wR_out` を返すようになった。MUSCL・Upwind4 は `finish_and_check`
+  済みの `Primitive` を保存、FirstOrder は `prim[cell]` をそのまま使う。境界面スロットは未使用。
+- `InviscidFlux::compute_faces` は `wL` / `wR` の span を受け取り、Roe / Rusanov / Central の
+  カーネルは面あたり 2 回の `gas.to_primitive(...)` を呼ばない。境界用の `evaluate_single`
+  は従来どおり内部で変換するため、**境界流束・BC 経路はビット一致のまま**。
+
+### 数値一致（before = Task 3 完了時のソースを /tmp に展開してビルド）
+
+| 条件 | 相対差（`residual_checksum` / `state_checksum` / `residual_l2`） |
+|---|---|
+| `residual` 64×48・固定状態 20 評価 | **0 / 0 / 0（ビット一致）** |
+| `residual` 128×64・固定状態 50 評価 | **0 / 0 / 0（ビット一致）** |
+| `lusgs` 64×48・100 steps | 1.5e-11 / 3.7e-16 / 5.6e-13 |
+| `newton` 48×36・warm20 5 steps | 3.9e-05 / 4.5e-10 / 6.4e-05（`matvecs 81/81`） |
+
+- 固定状態の 1 残差評価は 2 条件とも**完全一致**で、計画の目標 `<=1e-12` を超過達成した。
+- lusgs / newton の多段反復経路に残った差は、MUSCL 再構成の完成済み Primitive を流束へ渡す
+  ことで `finish -> to_conservative -> to_primitive` の往復丸めが 1 段消えたことによる ulp 差が、
+  反復と GMRES で増幅した結果である。数値離散の変更ではなく計画どおりの許容差タスクで、
+  Gate 4 本・`ctest` 8/8 pass、`aborted` なし・GMRES 反復数も同一。
+
+### 速度実測（ABBA paired・4 rounds・node3 固定）
+
+| 比較 | 条件 | speedup median | min | max |
+|---|---|---|---|---|
+| Task 4 単独（before = Task 3 時点） | `residual` 256×96 | **1.102** | 1.074 | 1.114 |
+| Task 4 単独（before = Task 3 時点） | `lusgs` 128×64 | **1.056** | 1.037 | 1.099 |
+| **累積（before = Task 1 時点 baseline）** | `residual` 256×96 | **1.145** | 1.136 | 1.148 |
+
+- 単独・累積とも 4 ラウンドすべて `speedup > 1`。ノイズフロア（median 0.998・min 0.963）に対し有意。
+- `lusgs` の paired 比較は上記の丸め差で `checksum_equal: false` になるため、速度の証拠として
+  引用しつつ、数値の一致判定は上の固定状態 2 条件（完全一致）を使う。
+- 絶対時間: `residual` 256×96 が baseline 29.05 → 25.4 ms/eval 相当。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。JSON は `results/S5/perf/task4/`、
+  `ab_task4_residual_256x96.json` / `ab_task4_lusgs_128x64.json` /
+  `ab_task4_vs_baseline_residual_256x96.json`（いずれも非登録）。

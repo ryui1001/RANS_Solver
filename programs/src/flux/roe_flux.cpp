@@ -25,11 +25,12 @@ inline double harten_phi(double lambda, bool apply, double coeff, double a_t) {
   return std::fabs(lambda);
 }
 
+// wL/wR は Reconstructor が finish 済みの面基本状態量。evaluate_single 経由（境界）だけ
+// 呼び出し側で to_primitive して渡す（docs/s5_perf_design.md §5 A4）。
 inline Flux5 roe_kernel(const IdealGas& gas, const Conservative& L,
-                        const Conservative& R, const double n[3], double area,
+                        const Conservative& R, const Primitive& wL,
+                        const Primitive& wR, const double n[3], double area,
                         const RoeParams& params, double* spec_rad_out) {
-  const Primitive wL = gas.to_primitive(L);
-  const Primitive wR = gas.to_primitive(R);
   const double area_vec[3] = {n[0] * area, n[1] * area, n[2] * area};
   const double spec = face_convective_spec_rad(wL, wR, n, area);
   if (spec_rad_out) *spec_rad_out = spec;
@@ -143,8 +144,11 @@ RoeFlux::RoeFlux(RoeParams params) : params_(params) {
 void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                             std::span<const Conservative> qL,
                             std::span<const Conservative> qR,
+                            std::span<const Primitive> wL,
+                            std::span<const Primitive> wR,
                             ResidualWorkspace& ws) const {
   if (qL.size() != mesh.faces.size() || qR.size() != mesh.faces.size() ||
+      wL.size() != mesh.faces.size() || wR.size() != mesh.faces.size() ||
       static_cast<long long>(ws.residual.size()) != mesh.n_cells ||
       ws.face_spec_rad.size() != mesh.faces.size()) {
     throw SolverError(ErrCode::CountMismatch,
@@ -155,8 +159,8 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& face = mesh.faces[idx];
     double spec = 0.0;
-    const Flux5 f = roe_kernel(gas, qL[idx], qR[idx], face.normal, face.area,
-                               params_, &spec);
+    const Flux5 f = roe_kernel(gas, qL[idx], qR[idx], wL[idx], wR[idx],
+                               face.normal, face.area, params_, &spec);
     ws.face_spec_rad[idx] = spec;
     ws.residual[static_cast<std::size_t>(face.owner)] += f;
     ws.residual[static_cast<std::size_t>(face.neighbour)] -= f;
@@ -167,8 +171,8 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     const std::size_t ib = static_cast<std::size_t>(pp.face_b);
     const FaceGeom& fa = mesh.faces[ia];
     double spec = 0.0;
-    const Flux5 f = roe_kernel(gas, qL[ia], qR[ia], fa.normal, fa.area,
-                               params_, &spec);
+    const Flux5 f = roe_kernel(gas, qL[ia], qR[ia], wL[ia], wR[ia],
+                               fa.normal, fa.area, params_, &spec);
     ws.face_spec_rad[ia] = spec;
     ws.face_spec_rad[ib] = spec;
     ws.residual[static_cast<std::size_t>(pp.cell_a)] += f;
@@ -179,7 +183,9 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
 Flux5 RoeFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,
                                const Conservative& qR, const double n[3],
                                double area, double* spec_rad_out) const {
-  return roe_kernel(gas, qL, qR, n, area, params_, spec_rad_out);
+  const Primitive wL = gas.to_primitive(qL);
+  const Primitive wR = gas.to_primitive(qR);
+  return roe_kernel(gas, qL, qR, wL, wR, n, area, params_, spec_rad_out);
 }
 
 }  // namespace rans

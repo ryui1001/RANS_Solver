@@ -23,8 +23,8 @@ InviscidTerm::InviscidTerm(std::unique_ptr<Reconstructor> recon,
 void InviscidTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
                               const StateField& states, std::span<const Primitive> prim,
                               ResidualWorkspace& ws) {
-  recon_->reconstruct_faces(mesh, gas, states, prim, qL_, qR_);
-  flux_->compute_faces(mesh, gas, qL_, qR_, ws);
+  recon_->reconstruct_faces(mesh, gas, states, prim, qL_, qR_, wL_, wR_);
+  flux_->compute_faces(mesh, gas, qL_, qR_, wL_, wR_, ws);
 }
 
 }  // namespace rans

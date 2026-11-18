@@ -31,9 +31,12 @@ class InviscidFlux {
   virtual ~InviscidFlux() = default;
 
   // Batch-evaluates all interior + periodic faces in tight loops (zero per-face virtual dispatch).
+  // wL/wR は Reconstructor が作り終えた面の基本状態量（qL/qR とは to_conservative/w 対）。
+  // 流束側での to_primitive 再変換を省略する（docs/s5_perf_design.md §5 A4）。
   virtual void compute_faces(
       const Mesh& mesh, const IdealGas& gas,
       std::span<const Conservative> qL, std::span<const Conservative> qR,
+      std::span<const Primitive> wL, std::span<const Primitive> wR,
       ResidualWorkspace& ws) const = 0;
 
   virtual Flux5 evaluate_single(
@@ -48,6 +51,8 @@ class AusmFlux final : public InviscidFlux {
   void compute_faces(const Mesh& mesh, const IdealGas& gas,
                      std::span<const Conservative> qL,
                      std::span<const Conservative> qR,
+                     std::span<const Primitive> wL,
+                     std::span<const Primitive> wR,
                      ResidualWorkspace& ws) const override;
   Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
                         const Conservative& qR, const double n[3],
@@ -60,6 +65,8 @@ class ShusFlux final : public InviscidFlux {
   void compute_faces(const Mesh& mesh, const IdealGas& gas,
                      std::span<const Conservative> qL,
                      std::span<const Conservative> qR,
+                     std::span<const Primitive> wL,
+                     std::span<const Primitive> wR,
                      ResidualWorkspace& ws) const override;
   Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
                         const Conservative& qR, const double n[3],

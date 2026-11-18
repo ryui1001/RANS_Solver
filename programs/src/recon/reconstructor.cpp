@@ -125,25 +125,37 @@ void FirstOrderReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas
                                                 const StateField& states,
                                                 std::span<const Primitive> prim,
                                                 std::vector<Conservative>& qL_out,
-                                                std::vector<Conservative>& qR_out) {
+                                                std::vector<Conservative>& qR_out,
+                                                std::vector<Primitive>& wL_out,
+                                                std::vector<Primitive>& wR_out) {
   if (static_cast<long long>(states.size()) != mesh.n_cells) {
     throw SolverError(ErrCode::CountMismatch, "state count mismatch in FirstOrderReconstructor");
   }
+  if (static_cast<long long>(prim.size()) != mesh.n_cells) {
+    throw SolverError(ErrCode::CountMismatch, "primitive count mismatch in FirstOrderReconstructor");
+  }
   (void)gas;
-  (void)prim;  // 1 次風上はセル値をそのまま使うため基本状態量が不要
   qL_out.resize(mesh.faces.size());
   qR_out.resize(mesh.faces.size());
+  wL_out.resize(mesh.faces.size());
+  wR_out.resize(mesh.faces.size());
 
+  // 1 次風上は面状態 = 隣接セル値そのもの。prim は to_primitive_batch の出力なので
+  // 流束側が従来自前で計算していた to_primitive(states[owner]) とビット一致する。
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
     qL_out[idx] = states[static_cast<std::size_t>(f.owner)];
     qR_out[idx] = states[static_cast<std::size_t>(f.neighbour)];
+    wL_out[idx] = prim[static_cast<std::size_t>(f.owner)];
+    wR_out[idx] = prim[static_cast<std::size_t>(f.neighbour)];
   }
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
     qL_out[ia] = states[static_cast<std::size_t>(pp.cell_a)];
     qR_out[ia] = states[static_cast<std::size_t>(pp.cell_b)];
+    wL_out[ia] = prim[static_cast<std::size_t>(pp.cell_a)];
+    wR_out[ia] = prim[static_cast<std::size_t>(pp.cell_b)];
   }
 }
 
@@ -182,7 +194,9 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
                                              const StateField& states,
                                              std::span<const Primitive> prim,
                                              std::vector<Conservative>& qL_out,
-                                             std::vector<Conservative>& qR_out) {
+                                             std::vector<Conservative>& qR_out,
+                                             std::vector<Primitive>& wL_out,
+                                             std::vector<Primitive>& wR_out) {
   if (static_cast<long long>(states.size()) != mesh.n_cells) {
     throw SolverError(ErrCode::CountMismatch, "state count mismatch in Upwind4Reconstructor");
   }
@@ -192,14 +206,19 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
   ensure_cache(mesh);
   qL_out.resize(mesh.faces.size());
   qR_out.resize(mesh.faces.size());
+  wL_out.resize(mesh.faces.size());
+  wR_out.resize(mesh.faces.size());
 
   auto eval_pair = [&](long long a, long long b, const FaceStencil& st,
-                       Conservative& qL, Conservative& qR) {
+                       Conservative& qL, Conservative& qR,
+                       Primitive& wL, Primitive& wR) {
     const Primitive& q0 = prim[static_cast<std::size_t>(a)];
     const Primitive& qp0 = prim[static_cast<std::size_t>(b)];
     if (is_contact_face(q0, qp0)) {
       qL = states[static_cast<std::size_t>(a)];
       qR = states[static_cast<std::size_t>(b)];
+      wL = q0;  // セル値のまま（流束側の to_primitive(states[a]) とビット一致）
+      wR = qp0;
       return;
     }
     const Primitive& qm1 = (st.o1 >= 0) ? prim[static_cast<std::size_t>(st.o1)] : q0;
@@ -212,7 +231,6 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
       lo = a0 + (1.0 / 16.0) * (am2 - a0) - (5.0 / 16.0) * (am1 - a0) + (5.0 / 16.0) * (b0 - a0);
       hi = b0 + (5.0 / 16.0) * (a0 - b0) - (5.0 / 16.0) * (b1 - b0) + (1.0 / 16.0) * (b2 - b0);
     };
-    Primitive wL{}, wR{};
     pair4(q0.rho, qm1.rho, qm2.rho, qp0.rho, qp1.rho, qp2.rho, wL.rho, wR.rho);
     pair4(q0.u, qm1.u, qm2.u, qp0.u, qp1.u, qp2.u, wL.u, wR.u);
     pair4(q0.v, qm1.v, qm2.v, qp0.v, qp1.v, qp2.v, wL.v, wR.v);
@@ -227,12 +245,14 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
-    eval_pair(f.owner, f.neighbour, stencils_[idx], qL_out[idx], qR_out[idx]);
+    eval_pair(f.owner, f.neighbour, stencils_[idx], qL_out[idx], qR_out[idx],
+              wL_out[idx], wR_out[idx]);
   }
   for (std::size_t pi = 0; pi < mesh.periodic_pairs.size(); ++pi) {
     const PeriodicPair& pp = mesh.periodic_pairs[pi];
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
-    eval_pair(pp.cell_a, pp.cell_b, periodic_stencils_[pi], qL_out[ia], qR_out[ia]);
+    eval_pair(pp.cell_a, pp.cell_b, periodic_stencils_[pi], qL_out[ia], qR_out[ia],
+              wL_out[ia], wR_out[ia]);
   }
 }
 
@@ -289,7 +309,9 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
                                            const StateField& states,
                                            std::span<const Primitive> prim,
                                            std::vector<Conservative>& qL_out,
-                                           std::vector<Conservative>& qR_out) {
+                                           std::vector<Conservative>& qR_out,
+                                           std::vector<Primitive>& wL_out,
+                                           std::vector<Primitive>& wR_out) {
   if (static_cast<long long>(states.size()) != mesh.n_cells) {
     throw SolverError(ErrCode::CountMismatch, "state count mismatch in MusclReconstructor");
   }
@@ -329,6 +351,8 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
 
   qL_out.resize(mesh.faces.size());
   qR_out.resize(mesh.faces.size());
+  wL_out.resize(mesh.faces.size());
+  wR_out.resize(mesh.faces.size());
 
   const double one_minus_kappa = 1.0 - kappa_;
   const double half_kappa = 0.5 * kappa_;
@@ -364,8 +388,12 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
     const double* xR = &mesh.cell_centroid[3 * ir];
     const double rL[3] = {f.centroid[0] - xL[0], f.centroid[1] - xL[1], f.centroid[2] - xL[2]};
     const double rR[3] = {f.centroid[0] - xR[0], f.centroid[1] - xR[1], f.centroid[2] - xR[2]};
-    qL_out[idx] = gas.to_conservative(extrap(f.owner, prim[ir], rL));
-    qR_out[idx] = gas.to_conservative(extrap(f.neighbour, prim[il], rR));
+    const Primitive wL = extrap(f.owner, prim[ir], rL);
+    const Primitive wR = extrap(f.neighbour, prim[il], rR);
+    wL_out[idx] = wL;
+    wR_out[idx] = wR;
+    qL_out[idx] = gas.to_conservative(wL);
+    qR_out[idx] = gas.to_conservative(wR);
   }
 
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
@@ -379,8 +407,12 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
     const double* xR = &mesh.cell_centroid[3 * ir];
     const double rL[3] = {fa.centroid[0] - xL[0], fa.centroid[1] - xL[1], fa.centroid[2] - xL[2]};
     const double rR[3] = {fb.centroid[0] - xR[0], fb.centroid[1] - xR[1], fb.centroid[2] - xR[2]};
-    qL_out[ia] = gas.to_conservative(extrap(pp.cell_a, prim[ir], rL));
-    qR_out[ia] = gas.to_conservative(extrap(pp.cell_b, prim[il], rR));
+    const Primitive wL = extrap(pp.cell_a, prim[ir], rL);
+    const Primitive wR = extrap(pp.cell_b, prim[il], rR);
+    wL_out[ia] = wL;
+    wR_out[ia] = wR;
+    qL_out[ia] = gas.to_conservative(wL);
+    qR_out[ia] = gas.to_conservative(wR);
   }
 }
 

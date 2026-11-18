@@ -169,14 +169,14 @@ Expected: `residual_checksum`、`state_checksum`、`residual_l2` が before と*
   `InviscidFlux::compute_faces(const Mesh&, const IdealGas&, std::span<const Conservative> qL, std::span<const Conservative> qR, std::span<const Primitive> wL, std::span<const Primitive> wR, ResidualWorkspace&)`。
   Roe/Rusanov カーネルは `gas.to_primitive(...)` を呼ばず `wL[idx]` / `wR[idx]` を使う。`physical_inviscid_flux(L, wL, area_vec)` の引数は `(保存量, 基本状態量)` の組のまま。
 
-- [ ] **Step 1: 変更前チェックサム保存**（`task4_before.json`、`--mode residual --nx 64 --ny 48 --steps 20` と `--nx 128 --ny 64` の 2 条件）
-- [ ] **Step 2: 実装**（`finish_and_check` 済みの `Primitive` を保存する。FirstOrder は `prim[cell]` をそのまま入れる。境界面のスロットは 0 埋めとし、flux は内面と周期面だけ読む）
-- [ ] **Step 3: 許容差の確認**
+- [x] **Step 1: 変更前チェックサム保存**（`task4_before.json`、`--mode residual --nx 64 --ny 48 --steps 20` と `--nx 128 --ny 64` の 2 条件）
+- [x] **Step 2: 実装**（`finish_and_check` 済みの `Primitive` を保存する。FirstOrder は `prim[cell]` をそのまま入れる。境界面のスロットは 0 埋めとし、flux は内面と周期面だけ読む）
+- [x] **Step 3: 許容差の確認**
 
 Run: `./build/perf_bench ... --out results/S5/perf/task4_after.json`（before と同じ 2 条件）
 Expected: 相対差 `<= 1e-12`（丸め順序の違いのみ）。Gate 4 本は pass。差が `1e-12` を超えたら、**保存量側の経路を変えない方向**で原因を特定する（基準側は変えない）
-- [ ] **Step 4: `ctest --test-dir build` 全件 pass、`docs/s5_implementation.md` に実測差を追記**
-- [ ] **Step 5: コミット** `perf: reuse face primitive states in inviscid flux kernels`
+- [x] **Step 4: `ctest --test-dir build` 全件 pass、`docs/s5_implementation.md` に実測差を追記**
+- [x] **Step 5: コミット** `perf: reuse face primitive states in inviscid flux kernels`
 
 ---
 

@@ -154,9 +154,9 @@ int main() {
   MusclReconstructor muscl_vk(std::make_unique<VenkatakrishnanLimiter>(1.0));
   GATE_CHECK(muscl_vk.kappa() == 0.0);
   std::vector<Conservative> qL, qR;
-  std::vector<Primitive> lprim;
+  std::vector<Primitive> lprim, wLf, wRf;
   gas.to_primitive_batch(lstates, lprim);
-  muscl_vk.reconstruct_faces(lmesh, gas, lstates, lprim, qL, qR);
+  muscl_vk.reconstruct_faces(lmesh, gas, lstates, lprim, qL, qR, wLf, wRf);
   for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
     const FaceGeom& f = lmesh.faces[static_cast<std::size_t>(fi)];
     if (f.owner == 0 || f.neighbour == lmesh.n_cells - 1) continue;  // skip boundary-adjacent cells
@@ -171,7 +171,7 @@ int main() {
   for (const double kappa_val : {1.0 / 3.0, 1.0, -1.0}) {
     MusclReconstructor muscl_k(std::make_unique<VenkatakrishnanLimiter>(1.0), kappa_val);
     GATE_CHECK(std::fabs(muscl_k.kappa() - kappa_val) < 1e-15);
-    muscl_k.reconstruct_faces(lmesh, gas, lstates, lprim, qL, qR);
+    muscl_k.reconstruct_faces(lmesh, gas, lstates, lprim, qL, qR, wLf, wRf);
     for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
       const FaceGeom& f = lmesh.faces[static_cast<std::size_t>(fi)];
       if (f.owner == 0 || f.neighbour == lmesh.n_cells - 1) continue;

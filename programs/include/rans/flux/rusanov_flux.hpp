@@ -22,6 +22,8 @@ class RusanovFlux final : public InviscidFlux {
   void compute_faces(const Mesh& mesh, const IdealGas& gas,
                      std::span<const Conservative> qL,
                      std::span<const Conservative> qR,
+                     std::span<const Primitive> wL,
+                     std::span<const Primitive> wR,
                      ResidualWorkspace& ws) const override;
 
   Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
@@ -37,6 +39,8 @@ class CentralFlux final : public InviscidFlux {
   void compute_faces(const Mesh& mesh, const IdealGas& gas,
                      std::span<const Conservative> qL,
                      std::span<const Conservative> qR,
+                     std::span<const Primitive> wL,
+                     std::span<const Primitive> wR,
                      ResidualWorkspace& ws) const override;
 
   Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
