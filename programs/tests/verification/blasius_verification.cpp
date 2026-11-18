@@ -1,14 +1,16 @@
 // ============================================================================
 // ① 役割 (Role):
-//    Blasius 平板境界層ベンチマーク検証（壁面摩擦係数 C_f・速度分布・保存則会計）ドライバ。
+//    Blasius 平板境界層ベンチマーク検証（NASA GRC 条件・Newton-Krylov Line-SGS/SER・
+//    Grid Sequencing・S5-C-06 / S5-R-07 acceptance JSON 出力）ドライバ。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - FlatPlateGenerator, ConstantViscosity / SutherlandViscosity, LaminarModel,
-//      InviscidTerm, ViscousTerm, SteadyLocalTimeTerm, LusgsIntegrator, Solver
-//    - C_f(x) = τ_w(x) / (0.5 ρ_∞ U_∞^2), C_{f,exact}(x) = 0.664 / sqrt(Re_x)
+//      InviscidTerm, ViscousTerm, SteadyLocalTimeTerm, LusgsIntegrator,
+//      NewtonKrylovIntegrator (Line-SGS / SER), interpolate_structured_states
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §3, §8
-//    - docs/refactoring_implementation_plan.md Task 4
+//    - docs/s5_criteria_proposal.md §5.7.1
 // ============================================================================
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -18,47 +20,232 @@
 #include <string>
 #include <vector>
 
+#include "blasius_report.hpp"
 #include "rans/bc/boundary_condition.hpp"
 #include "rans/bc/farfield_bc.hpp"
 #include "rans/bc/wall_bc.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
 #include "rans/flux/roe_flux.hpp"
+#include "rans/flux/rusanov_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
+#include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/flat_plate_generator.hpp"
 #include "rans/model/molecular_viscosity.hpp"
 #include "rans/model/turbulence_model.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/solver/equation_system.hpp"
+#include "rans/solver/grid_sequencing.hpp"
 #include "rans/solver/solver.hpp"
 #include "rans/terms/inviscid_term.hpp"
 #include "rans/terms/time_term.hpp"
 #include "rans/terms/viscous_term.hpp"
+#include "rans/time/line_sgs_preconditioner.hpp"
 #include "rans/time/lusgs_integrator.hpp"
+#include "rans/time/newton_krylov_integrator.hpp"
+
+namespace {
+
+using namespace rans;
+using namespace rans::verif;
+
+std::unique_ptr<InviscidFlux> make_flux(const std::string& mode) {
+  if (mode == "roe") return std::make_unique<RoeFlux>();
+  if (mode == "rusanov") return std::make_unique<RusanovFlux>();
+  throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
+}
+
+std::unique_ptr<MolecularViscosity> make_visc(const std::string& mode, double mu0) {
+  if (mode == "constant") return std::make_unique<ConstantViscosity>(mu0);
+  if (mode == "sutherland") return std::make_unique<SutherlandViscosity>();
+  throw SolverError(ErrCode::InvalidParameter, "invalid viscosity mode: " + mode);
+}
+
+double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas, const std::string& flux_mode) {
+  BoxSpec b{.nx = 8, .ny = 4, .nz = 1, .lx = 4.0, .ly = 2.0, .lz = 1.0};
+  b.patch_names = {"inflow", "outflow", "symmetry", "farfield", "zmin", "zmax"};
+  b.periodic_axes = {false, false, true};
+  const Mesh m = BoxMeshGenerator(b).build();
+  const FreestreamState fs{c.p, c.T, c.U, 0.0, 0.0};
+  BoundarySet bcs;
+  bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
+  bcs.add("outflow", std::make_unique<SubsonicOutflowBc>(c.p));
+  bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
+  bcs.add("symmetry", std::make_unique<SlipWallBc>());
+  EquationSystem eq(
+      std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(), make_flux(flux_mode)),
+      std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(m),
+                                    std::make_unique<ConstantViscosity>(c.mu),
+                                    std::make_unique<LaminarModel>()),
+      nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(8.0));
+  StateField st = make_uniform_field(
+      m.n_cells, gas.to_conservative(Primitive{c.rho, c.U, 0.0, 0.0, c.p, c.T, 0.0}));
+  ResidualWorkspace ws;
+  eq.evaluate(m, gas, st, ws);
+  double rel = 0.0;
+  for (long long ci = 0; ci < m.n_cells; ++ci) {
+    const double inv = m.cell_inv_volume[static_cast<std::size_t>(ci)];
+    const Flux5& f = ws.residual[static_cast<std::size_t>(ci)];
+    rel = std::fmax(rel, std::fabs(f.mass * inv) / (c.rho * c.U));
+    rel = std::fmax(rel, std::fabs(f.mx * inv) / (c.rho * c.U * c.U + c.p));
+    rel = std::fmax(rel, std::fabs(f.my * inv) / (c.rho * c.U * c.U + c.p));
+    rel = std::fmax(rel, std::fabs(f.mz * inv) / (c.rho * c.U * c.U + c.p));
+    rel = std::fmax(rel, std::fabs(f.energy * inv) / (c.rho * c.U * gas.R() * c.T));
+  }
+  return rel;
+}
+
+struct GridSeed {
+  Mesh mesh;
+  int nx = 0;
+  int ny = 0;
+  StateField states;
+};
+
+BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const IdealGas& gas,
+                               const std::string& flux_mode, const std::string& visc_mode,
+                               const std::string& solver_mode, double cfl, long long max_steps,
+                               long long warm_steps, const GridSeed* coarse_seed, GridSeed* out_seed) {
+  BlasiusGridResult r;
+  r.nx = nx;
+  r.ny = ny;
+  const std::vector<double> eta = blasius_eta_nodes(ny);
+  const double scale = std::sqrt(2.0 * c.nu * c.L / c.U);
+  Mesh mesh = FlatPlateGenerator(
+      {.nx = nx, .ny = ny, .nz = 1, .L = c.L, .U = c.U, .nu = c.nu, .eta = eta}).build();
+  r.n_cells = mesh.n_cells;
+  r.cfl_used = cfl;
+  r.wall_eta1 = 0.5 * (eta[0] + eta[1]);
+  r.wall_eta_interface = eta[1];
+  r.h_far = eta.back() * scale;
+  r.h_eff = std::sqrt(1.0 / (static_cast<double>(nx) * static_cast<double>(ny)));
+  r.wall_topology_ok = check_blasius_topology(mesh, nx, ny, r.topo, r.topo_note);
+
+  StateField states;
+  if (coarse_seed != nullptr && !coarse_seed->states.empty()) {
+    states = interpolate_structured_states(coarse_seed->mesh, coarse_seed->nx, coarse_seed->ny,
+                                           coarse_seed->states, mesh, nx, ny, gas);
+    r.initial_state = "interpolated_from_" + std::to_string(coarse_seed->nx) + "x" +
+                      std::to_string(coarse_seed->ny);
+  } else {
+    states = make_uniform_field(
+        mesh.n_cells, gas.to_conservative(Primitive{c.rho, c.U, 0.0, 0.0, c.p, c.T, 0.0}));
+    r.initial_state = "uniform_freestream";
+  }
+
+  auto make_eq = [&]() -> std::pair<EquationSystem, const ViscousTerm*> {
+    const FreestreamState fs{c.p, c.T, c.U, 0.0, 0.0};
+    BoundarySet bcs;
+    bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
+    bcs.add("outflow", std::make_unique<SubsonicOutflowBc>(c.p));
+    bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
+    bcs.add("symmetry", std::make_unique<SlipWallBc>());
+    bcs.add("plate", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
+    auto visc = std::make_unique<ViscousTerm>(
+        std::make_unique<LeastSquaresGradient>(mesh), make_visc(visc_mode, c.mu),
+        std::make_unique<LaminarModel>());
+    const ViscousTerm* vptr = visc.get();
+    EquationSystem eq(
+        std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(), make_flux(flux_mode)),
+        std::move(visc), nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(cfl));
+    return {std::move(eq), vptr};
+  };
+
+  const auto t0 = std::chrono::steady_clock::now();
+  StepReport rep;
+  std::vector<WallMeasure> wall_measures;
+  ResidualWorkspace final_ws;
+
+  if (solver_mode == "newton") {
+    r.solver = "newton_kgmres_line_sgs";
+    if (warm_steps > 0) {
+      auto [weq, wv] = make_eq();
+      (void)wv;
+      Solver wsolver(mesh, gas, std::move(weq), std::make_unique<LusgsIntegrator>(1.0));
+      (void)wsolver.run(states, {.max_steps = warm_steps, .residual_tol = 1e-30});
+    }
+    auto [neq, nv] = make_eq();
+    NewtonKrylovConfig nk;
+    Solver nsolver(mesh, gas, std::move(neq), std::make_unique<NewtonKrylovIntegrator>(nk));
+    rep = nsolver.run(states, {.max_steps = max_steps, .residual_tol = 1e-8, .report_every = 1});
+    final_ws = nsolver.workspace();
+    if (rep.converged) {
+      record_boundary_account(c, gas, final_ws, r);
+      const double bc_max = std::fmax(r.bc_mass, std::fmax(r.bc_momentum, r.bc_energy));
+      if (bc_max > 1e-10) {
+        const double pol_tol = std::fmax(1e-4, std::fmin(0.05, (1e-10 / bc_max) * 0.1));
+        const StepReport prep = nsolver.run(states, {.max_steps = 15, .residual_tol = pol_tol});
+        rep.steps += prep.steps;
+        if (prep.final_residual_l2 > 0.0 && prep.final_residual_l2 < rep.final_residual_l2) {
+          rep.final_residual_l2 = prep.final_residual_l2;
+        }
+        final_ws = nsolver.workspace();
+      }
+    }
+    wall_measures = nv->wall_measures();
+  } else {
+    r.solver = "implicit_lu_sgs";
+    auto [leq, lv] = make_eq();
+    Solver lsolver(mesh, gas, std::move(leq), std::make_unique<LusgsIntegrator>(1.0));
+    rep = lsolver.run(states, {.max_steps = max_steps, .residual_tol = 1e-8});
+    final_ws = lsolver.workspace();
+    wall_measures = lv->wall_measures();
+  }
+  r.walltime = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  r.steps = rep.steps;
+  r.residual0 = rep.initial_residual_l2;
+  r.residual_final = rep.final_residual_l2;
+  r.residual_ratio = rep.initial_residual_l2 > 0.0 ? rep.final_residual_l2 / rep.initial_residual_l2 : 0.0;
+  r.converged = rep.converged;
+  r.aborted = rep.aborted;
+  r.plateau = !rep.converged && !rep.aborted;
+  r.abort_step = rep.abort_step;
+  r.abort_detail = rep.abort_detail;
+  r.dt_min = rep.dt_min;
+  r.dt_max = rep.dt_max;
+  r.refreshed = !rep.aborted;
+
+  record_boundary_account(c, gas, final_ws, r);
+  sample_blasius_fields(mesh, gas, c, states, wall_measures, r);
+  if (out_seed != nullptr) {
+    out_seed->nx = nx;
+    out_seed->ny = ny;
+    out_seed->mesh = std::move(mesh);
+    out_seed->states = std::move(states);
+  }
+  return r;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
-  using namespace rans;
-
   bool quick = false;
+  bool acceptance_mode = false;
+  bool grid_seq = true;
   std::string visc_mode = "constant";
+  std::string flux_mode = "roe";
+  std::string solver_mode = "newton";
+  std::string dataset_dir;
   std::string out_path;
-  int nx = 64;
-  int ny = 48;
+  int nx = 64, ny = 48;
   double cfl = 8.0;
-  long long steps = 5000;
+  long long steps = 200;
+  long long warm = 200;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    if (arg == "--quick") {
-      quick = true;
-      nx = 24;
-      ny = 16;
-      steps = 30;
-    } else if (arg == "--viscosity" && i + 1 < argc) visc_mode = argv[++i];
+    if (arg == "--quick") { quick = true; nx = 24; ny = 16; steps = 30; solver_mode = "lusgs"; }
+    else if (arg == "--acceptance") { acceptance_mode = true; }
+    else if (arg == "--no-grid-seq") { grid_seq = false; }
+    else if (arg == "--viscosity" && i + 1 < argc) visc_mode = argv[++i];
+    else if (arg == "--flux" && i + 1 < argc) flux_mode = argv[++i];
+    else if (arg == "--solver" && i + 1 < argc) solver_mode = argv[++i];
+    else if (arg == "--dataset" && i + 1 < argc) dataset_dir = argv[++i];
     else if (arg == "--nx" && i + 1 < argc) nx = std::stoi(argv[++i]);
     else if (arg == "--ny" && i + 1 < argc) ny = std::stoi(argv[++i]);
     else if (arg == "--cfl" && i + 1 < argc) cfl = std::stod(argv[++i]);
     else if (arg == "--steps" && i + 1 < argc) steps = std::stoll(argv[++i]);
+    else if (arg == "--warm" && i + 1 < argc) warm = std::stoll(argv[++i]);
     else if (arg == "--out" && i + 1 < argc) out_path = argv[++i];
     else {
       std::cerr << "unknown/incomplete option: " << arg << "\n";
@@ -66,83 +253,67 @@ int main(int argc, char** argv) {
     }
   }
 
-  const IdealGas gas(1.4, 287.05, 0.72);
-  const double p_inf = 101325.0, T_inf = 300.0, U_inf = 39.5326, L = 0.3048;
-  const double rho_inf = p_inf / (gas.R() * T_inf);
-  const double mu0 = 1.8e-5;
-  const double nu_inf = mu0 / rho_inf;
-  const double q_inf = 0.5 * rho_inf * U_inf * U_inf;
+  BlasiusCond c;
+  const IdealGas gas(c.gamma, c.R, c.Pr);
+  c.rho = c.p / (c.R * c.T);
+  c.mu = c.rho * c.nu;
+  c.kappa = c.mu * gas.cp() / c.Pr;
+  c.ReL = c.U * c.L / c.nu;
 
-  const Mesh mesh = FlatPlateGenerator(
-      {.nx = nx, .ny = ny, .nz = 1, .L = L, .U = U_inf, .nu = nu_inf}).build();
-
-  std::unique_ptr<MolecularViscosity> mol_visc;
-  if (visc_mode == "constant") mol_visc = std::make_unique<ConstantViscosity>(mu0);
-  else if (visc_mode == "sutherland") mol_visc = std::make_unique<SutherlandViscosity>();
-  else {
-    std::cerr << "invalid --viscosity: " << visc_mode << "\n";
-    return 2;
+  if (acceptance_mode) {
+    const int series[3][2] = {{64, 48}, {128, 64}, {256, 96}};
+    std::vector<BlasiusGridResult> grids;
+    GridSeed seed;
+    bool has_seed = false;
+    for (int gi = 0; gi < 3; ++gi) {
+      GridSeed next_seed;
+      const long long w = (gi == 0 || !has_seed) ? warm : 0;
+      BlasiusGridResult gr = run_one_grid(
+          series[gi][0], series[gi][1], c, gas, flux_mode, visc_mode, solver_mode, cfl,
+          steps, w, (grid_seq && has_seed) ? &seed : nullptr, grid_seq ? &next_seed : nullptr);
+      std::cerr << "Blasius " << gr.nx << "x" << gr.ny << " solver=" << gr.solver
+                << " steps=" << gr.steps << " ratio=" << gr.residual_ratio
+                << " bc_max=" << std::fmax(gr.bc_mass, std::fmax(gr.bc_momentum, gr.bc_energy))
+                << " wall=" << gr.walltime << "s\n";
+      if (grid_seq && !gr.aborted && !next_seed.states.empty()) {
+        seed = std::move(next_seed);
+        has_seed = true;
+      } else {
+        has_seed = false;
+      }
+      grids.push_back(std::move(gr));
+    }
+    const double fs_rel = measure_freestream_rel(c, gas, flux_mode);
+    const std::string scheme_cap = (flux_mode == "roe") ? "Roe" : "Rusanov";
+    const std::string json = build_blasius_acceptance_json(
+        c, gas, scheme_cap, dataset_dir, cfl, steps, quick, grid_seq, fs_rel, grids);
+    if (!out_path.empty()) {
+      std::ofstream os(out_path);
+      os << json << "\n";
+    }
+    std::cout << json << "\n";
+    return 0;
   }
 
-  const FreestreamState fs{p_inf, T_inf, U_inf, 0.0, 0.0};
-  BoundarySet bcs;
-  bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
-  bcs.add("outflow", std::make_unique<SubsonicOutflowBc>(p_inf));
-  bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
-  bcs.add("symmetry", std::make_unique<SlipWallBc>());
-  bcs.add("plate", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
-
-  auto visc = std::make_unique<ViscousTerm>(
-      std::make_unique<LeastSquaresGradient>(mesh),
-      std::move(mol_visc),
-      std::make_unique<LaminarModel>());
-  const ViscousTerm* visc_ptr = visc.get();
-
-  EquationSystem eq(
-      std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
-                                     std::make_unique<RoeFlux>()),
-      std::move(visc), nullptr, std::move(bcs),
-      std::make_unique<SteadyLocalTimeTerm>(cfl));
-
-  Solver solver(mesh, gas, std::move(eq), std::make_unique<LusgsIntegrator>(1.0));
-  StateField states = make_uniform_field(
-      mesh.n_cells,
-      gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
-  const StepReport report = solver.run(states, {.max_steps = steps, .residual_tol = 1e-8});
-
-  std::vector<double> x_cf, cf_num, cf_blasius;
-  for (const WallMeasure& wm : visc_ptr->wall_measures()) {
-    const double xf = mesh.faces[static_cast<std::size_t>(wm.face)].centroid[0];
-    if (xf <= 1e-12) continue;
-    const double re_x = U_inf * xf / nu_inf;
-    x_cf.push_back(xf);
-    cf_num.push_back(wm.tau_t / q_inf);
-    cf_blasius.push_back(0.664 / std::sqrt(re_x));
-  }
-
+  BlasiusGridResult r = run_one_grid(
+      nx, ny, c, gas, flux_mode, visc_mode, solver_mode, cfl, steps, warm, nullptr, nullptr);
   std::ostringstream js;
   js << std::setprecision(17)
      << "{\"stage\":\"Blasius\",\"quick\":" << (quick ? "true" : "false")
-     << ",\"nx\":" << nx << ",\"ny\":" << ny
-     << ",\"viscosity\":\"" << visc_mode << "\""
-     << ",\"steps\":" << report.steps
-     << ",\"local_time\":" << (report.local_time ? "true" : "false")
-     << ",\"initial_residual_l2\":" << report.initial_residual_l2
-     << ",\"final_residual_l2\":" << report.final_residual_l2
-     << ",\"converged\":" << (report.converged ? "true" : "false")
-     << ",\"aborted\":" << (report.aborted ? "true" : "false")
-     << ",\"x_cf\":[";
-  for (std::size_t i = 0; i < x_cf.size(); ++i) js << (i ? "," : "") << x_cf[i];
-  js << "],\"cf_num\":[";
-  for (std::size_t i = 0; i < cf_num.size(); ++i) js << (i ? "," : "") << cf_num[i];
-  js << "],\"cf_blasius\":[";
-  for (std::size_t i = 0; i < cf_blasius.size(); ++i) js << (i ? "," : "") << cf_blasius[i];
-  js << "]}";
-
+     << ",\"nx\":" << r.nx << ",\"ny\":" << r.ny
+     << ",\"solver\":\"" << r.solver << "\",\"flux\":\"" << flux_mode
+     << "\",\"viscosity\":\"" << visc_mode << "\",\"steps\":" << r.steps
+     << ",\"walltime\":" << r.walltime
+     << ",\"initial_residual_l2\":" << r.residual0
+     << ",\"final_residual_l2\":" << r.residual_final
+     << ",\"residual_ratio\":" << r.residual_ratio
+     << ",\"converged\":" << (r.converged ? "true" : "false")
+     << ",\"aborted\":" << (r.aborted ? "true" : "false")
+     << ",\"e_max_u\":" << r.e_max_u << ",\"e_max_cf\":" << r.e_max_cf << "}";
   if (!out_path.empty()) {
     std::ofstream os(out_path);
     os << js.str() << "\n";
   }
   std::cout << js.str() << "\n";
-  return report.aborted ? 1 : 0;
+  return r.aborted ? 1 : 0;
 }

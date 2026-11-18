@@ -30,11 +30,15 @@
 #include "rans/model/turbulence_model.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/solver/equation_system.hpp"
+#include "rans/solver/grid_sequencing.hpp"
 #include "rans/solver/solver.hpp"
 #include "rans/terms/inviscid_term.hpp"
 #include "rans/terms/time_term.hpp"
 #include "rans/terms/viscous_term.hpp"
+#include "rans/time/block_linalg.hpp"
+#include "rans/time/line_sgs_preconditioner.hpp"
 #include "rans/time/lusgs_integrator.hpp"
+#include "rans/time/newton_krylov_integrator.hpp"
 #include "rans/time/ssprk2_integrator.hpp"
 
 #define GATE_CHECK(cond)                                                     \
@@ -261,6 +265,93 @@ int main() {
     GATE_CHECK(std::fabs(after.mx - before.mx) / std::fmax(1.0, std::fabs(before.mx)) < 1e-12);
     GATE_CHECK(std::fabs(after.my - before.my) / std::fmax(1.0, std::fabs(before.my)) < 1e-12);
     GATE_CHECK(std::fabs(after.energy - before.energy) / before.energy < 1e-12);
+    GATE_CHECK(std::fabs((after.energy - before.energy) + rep.boundary_integral.energy) / before.energy < 1e-12);
+  }
+
+  // 6. NewtonKrylovIntegrator + LineSgsPreconditioner + Grid Sequencing (SER/PTC/Block-Thomas)
+  {
+    // 6a. Block-tridiagonal solver exactness check
+    const int ny = 4;
+    std::vector<M5> B(ny), L(ny), U(ny), K(ny), Bp_inv(ny);
+    for (int j = 0; j < ny; ++j) {
+      m5_identity(B[j]);
+      for (int r = 0; r < 5; ++r) B[j][static_cast<std::size_t>(r * 5 + r)] = 4.0;
+      m5_identity(L[j]);
+      m5_identity(U[j]);
+      for (int r = 0; r < 5; ++r) {
+        L[j][static_cast<std::size_t>(r * 5 + r)] = -1.0;
+        U[j][static_cast<std::size_t>(r * 5 + r)] = -0.5;
+      }
+    }
+    GATE_CHECK(factor_block_tridiagonal(ny, B.data(), L.data(), U.data(), K.data(), Bp_inv.data()));
+    std::vector<double> x_true(static_cast<std::size_t>(ny) * 5), rhs(static_cast<std::size_t>(ny) * 5, 0.0);
+    for (std::size_t i = 0; i < x_true.size(); ++i) x_true[i] = 0.2 * static_cast<double>(i + 1);
+    for (int j = 0; j < ny; ++j) {
+      for (int r = 0; r < 5; ++r) {
+        rhs[static_cast<std::size_t>(j * 5 + r)] += 4.0 * x_true[static_cast<std::size_t>(j * 5 + r)];
+        if (j > 0) rhs[static_cast<std::size_t>(j * 5 + r)] -= x_true[static_cast<std::size_t>((j - 1) * 5 + r)];
+        if (j + 1 < ny) rhs[static_cast<std::size_t>(j * 5 + r)] -= 0.5 * x_true[static_cast<std::size_t>((j + 1) * 5 + r)];
+      }
+    }
+    std::vector<double> x_sol(x_true.size(), 0.0);
+    std::vector<std::array<double, 5>> work(ny);
+    solve_block_tridiagonal(ny, K.data(), U.data(), Bp_inv.data(), rhs.data(), 5, x_sol.data(), work.data());
+    for (std::size_t i = 0; i < x_true.size(); ++i) {
+      GATE_CHECK(std::fabs(x_sol[i] - x_true[i]) < 1e-13);
+    }
+
+    // 6b. Mini flat plate with NewtonKrylovIntegrator (Line-SGS/SER) + Grid Sequencing 16x12 -> 32x24
+    const double U_inf = 39.5326, T_inf = 388.889, p_inf = 41368.54, nu_inf = 6.042817e-5;
+    const double rho_inf = p_inf / (gas.R() * T_inf);
+    const double mu0 = rho_inf * nu_inf;
+    Mesh coarse = FlatPlateGenerator({.nx = 16, .ny = 12, .nz = 1, .L = 0.3048, .U = U_inf, .nu = nu_inf}).build();
+    FreestreamState fs{p_inf, T_inf, U_inf, 0.0, 0.0};
+    auto make_plate_eq = [&](const Mesh& m) {
+      BoundarySet bcs;
+      bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
+      bcs.add("outflow", std::make_unique<SubsonicOutflowBc>(p_inf));
+      bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
+      bcs.add("symmetry", std::make_unique<SlipWallBc>());
+      bcs.add("plate", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
+      return EquationSystem(
+          std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
+                                         std::make_unique<RoeFlux>()),
+          std::make_unique<ViscousTerm>(
+              std::make_unique<LeastSquaresGradient>(m),
+              std::make_unique<ConstantViscosity>(mu0),
+              std::make_unique<LaminarModel>()),
+          nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(8.0));
+    };
+
+    StateField cstates = make_uniform_field(
+        coarse.n_cells, gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
+    Solver warm_solver(coarse, gas, make_plate_eq(coarse), std::make_unique<LusgsIntegrator>(1.0));
+    StepReport wrep = warm_solver.run(cstates, {.max_steps = 50, .residual_tol = 1e-12});
+    GATE_CHECK(!wrep.aborted);
+
+    auto line_pre = std::make_unique<LineSgsPreconditioner>();
+    const LineSgsPreconditioner* line_ptr = line_pre.get();
+    NewtonKrylovConfig nk_cfg;
+    nk_cfg.gmres.restart = 120;
+    nk_cfg.gmres.max_iter = 120;
+    Solver nk_solver(coarse, gas, make_plate_eq(coarse),
+                     std::make_unique<NewtonKrylovIntegrator>(nk_cfg, std::move(line_pre)));
+    StepReport nrep = nk_solver.run(cstates, {.max_steps = 10, .residual_tol = 1e-8});
+    std::cout << "Mini-plate Newton-Krylov: init=" << nrep.initial_residual_l2
+              << " final=" << nrep.final_residual_l2
+              << " steps=" << nrep.steps << " grid=" << line_ptr->inferred_nx() << "x"
+              << line_ptr->inferred_ny() << "\n";
+    GATE_CHECK(!nrep.aborted);
+    GATE_CHECK(line_ptr->inferred_nx() == 16 && line_ptr->inferred_ny() == 12);
+    GATE_CHECK(nrep.final_residual_l2 < nrep.initial_residual_l2 * 0.5);
+
+    Mesh fine = FlatPlateGenerator({.nx = 32, .ny = 24, .nz = 1, .L = 0.3048, .U = U_inf, .nu = nu_inf}).build();
+    StateField fstates = interpolate_structured_states(coarse, 16, 12, cstates, fine, 32, 24, gas);
+    GATE_CHECK(static_cast<long long>(fstates.size()) == fine.n_cells);
+    for (long long c = 0; c < fine.n_cells; ++c) {
+      const Primitive pw = gas.to_primitive(fstates[static_cast<std::size_t>(c)], c);
+      GATE_CHECK(pw.rho > 0.0 && pw.p > 0.0 && pw.T > 0.0);
+    }
   }
 
   std::cout << "s5_navier_gate: ALL PASS\n";

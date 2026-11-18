@@ -52,8 +52,14 @@ add_library(rans_solver_lib STATIC
   src/time/time_integrator.cpp
   src/time/ssprk2_integrator.cpp
   src/time/lusgs_integrator.cpp
+  src/time/block_linalg.cpp
+  src/time/newton_preconditioner.cpp
+  src/time/line_sgs_preconditioner.cpp
+  src/time/gmres_solver.cpp
+  src/time/newton_krylov_integrator.cpp
   src/solver/equation_system.cpp
-  src/solver/solver.cpp)
+  src/solver/solver.cpp
+  src/solver/grid_sequencing.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
 
@@ -78,10 +84,15 @@ endforeach()
 # ---------------------------------------------------------------------------
 # Numerical Verification Drivers (tests/verification/)
 # ---------------------------------------------------------------------------
-foreach(verif_name euler_verification navier_mms_verification blasius_verification)
+foreach(verif_name euler_verification navier_mms_verification navier_identity_verification navier_cases_verification)
   add_executable(${verif_name} tests/verification/${verif_name}.cpp)
   target_link_libraries(${verif_name} PRIVATE rans_solver_lib)
 endforeach()
+
+add_executable(blasius_verification
+  tests/verification/blasius_verification.cpp
+  tests/verification/blasius_report.cpp)
+target_link_libraries(blasius_verification PRIVATE rans_solver_lib)
 
 add_test(NAME euler_verification_quick COMMAND euler_verification --quick)
 set_tests_properties(euler_verification_quick PROPERTIES LABELS "verification")
