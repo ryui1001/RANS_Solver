@@ -31,7 +31,7 @@ struct NewtonKrylovConfig {
   int cd_mode = -1;  // -1: auto hybrid FD/CD, 0: FD only, 1: CD only
   double eps_rel_fd = 1e-7;
   double eps_rel_cd = 5e-6;
-  int max_rejects = 5;
+  int max_rejects = 8;
   int max_line_search = 12;
 };
 

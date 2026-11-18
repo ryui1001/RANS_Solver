@@ -79,6 +79,7 @@ std::unique_ptr<MolecularViscosity> make_visc(const std::string& mode, double mu
 std::unique_ptr<SlopeLimiter> make_limiter(const std::string& mode) {
   if (mode == "vk") return std::make_unique<VenkatakrishnanLimiter>(1.0);
   if (mode == "va") return std::make_unique<VanAlbadaLimiter>(1.0);
+  if (mode == "none") return std::make_unique<NoLimiter>();
   throw SolverError(ErrCode::InvalidParameter, "invalid limiter mode: " + mode);
 }
 
@@ -216,8 +217,9 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
       record_boundary_account(c, gas, final_ws, r);
       const double bc_max = std::fmax(r.bc_mass, std::fmax(r.bc_momentum, r.bc_energy));
       if (bc_max > 5e-11) {
-        const double pol_tol = std::fmax(1e-4, std::fmin(0.05, (5e-11 / bc_max) * 0.2));
-        const StepReport prep = nsolver.run(states, {.max_steps = 15, .residual_tol = pol_tol});
+        const double pol_tol = std::fmax(1e-5, std::fmin(0.05, (2e-11 / bc_max) * 0.5));
+        const StepReport prep = nsolver.run(
+            states, {.max_steps = 60, .residual_tol = pol_tol, .reset_integrator = false});
         rep.steps += prep.steps;
         if (prep.final_residual_l2 > 0.0 && prep.final_residual_l2 < rep.final_residual_l2) {
           rep.final_residual_l2 = prep.final_residual_l2;
@@ -373,7 +375,11 @@ int main(int argc, char** argv) {
       std::cerr << "Blasius " << gr.nx << "x" << gr.ny << " solver=" << gr.solver
                 << " steps=" << gr.steps << " ratio=" << gr.residual_ratio
                 << " bc_max=" << std::fmax(gr.bc_mass, std::fmax(gr.bc_momentum, gr.bc_energy))
-                << " wall=" << gr.walltime << "s\n";
+                << " wall=" << gr.walltime << "s";
+      if (gr.aborted) {
+        std::cerr << " ABORTED(step=" << gr.abort_step << "): " << gr.abort_detail;
+      }
+      std::cerr << "\n";
       if (grid_seq && !gr.aborted && !next_seed.states.empty()) {
         seed = std::move(next_seed);
         has_seed = true;

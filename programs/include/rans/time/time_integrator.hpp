@@ -25,6 +25,7 @@ struct StepControl {
   double t_final = 0.0;
   bool stop_on_t_final = false;
   long long report_every = 0;
+  bool reset_integrator = true;
 };
 
 struct StepStatus {

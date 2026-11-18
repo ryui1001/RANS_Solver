@@ -399,7 +399,8 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
         retry = true;
       } else if (cfl_used > cfg_.ptc_cfl0) {
         ser_damping_ = 1.0;
-        cfl_override = std::fmax(cfg_.ptc_cfl0, 0.1 * cfl_used);
+        const double factor = (cfl_used > 1e4) ? 0.01 : 0.1;
+        cfl_override = std::fmax(cfg_.ptc_cfl0, factor * cfl_used);
         retry = true;
       }
       if (retry) {

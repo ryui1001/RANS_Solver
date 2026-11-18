@@ -35,7 +35,9 @@ StepReport Solver::run(StateField& states, const StepControl& control) {
 
   StepReport rep;
   rep.local_time = eq_.is_local_time();
-  integrator_->begin_run();
+  if (control.reset_integrator) {
+    integrator_->begin_run();
+  }
 
   if (control.max_steps == 0) {
     eq_.evaluate(mesh_, gas_, states, ws_);
