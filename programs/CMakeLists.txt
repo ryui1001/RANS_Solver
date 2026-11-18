@@ -428,11 +428,26 @@ add_library(rans_solver_lib STATIC
   src/mesh/mesh.cpp
   src/mesh/cgns_reader.cpp
   src/mesh/box_generator.cpp
-  src/mesh/flat_plate_generator.cpp)
+  src/mesh/flat_plate_generator.cpp
+  src/flux/inviscid_flux.cpp
+  src/flux/rusanov_flux.cpp
+  src/flux/roe_flux.cpp
+  src/recon/slope_limiter.cpp
+  src/recon/reconstructor.cpp
+  src/bc/boundary_condition.cpp
+  src/bc/wall_bc.cpp
+  src/bc/farfield_bc.cpp
+  src/terms/inviscid_term.cpp
+  src/terms/source_term.cpp
+  src/terms/time_term.cpp
+  src/time/time_integrator.cpp
+  src/time/ssprk2_integrator.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
 
-add_executable(s1_mesh_gate tests/gates/s1_mesh_gate.cpp)
-target_link_libraries(s1_mesh_gate PRIVATE rans_solver_lib)
-add_test(NAME s1_mesh_gate COMMAND s1_mesh_gate)
-set_tests_properties(s1_mesh_gate PROPERTIES LABELS "gate")
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate)
+  add_executable(${gate_name} tests/gates/${gate_name}.cpp)
+  target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
+  add_test(NAME ${gate_name} COMMAND ${gate_name})
+  set_tests_properties(${gate_name} PROPERTIES LABELS "gate")
+endforeach()

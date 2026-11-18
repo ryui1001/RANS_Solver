@@ -1,0 +1,185 @@
+// ============================================================================
+// ① 役割 (Role):
+//    Roe FDS 数値流束（Roe 平均状態・5波特性分解・Harten エントロピー修正）の面一括実装。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - RoeFlux::compute_faces(), RoeFlux::evaluate_single()
+//    - |A_Roe| ΔQ = Σ_{k=1}^5 α_k φ(λ_k) r_k
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §4.2, §7.1, §7.2
+//    - 立石敦 博士論文 (2015) 第4章 §4.1.2
+// ============================================================================
+#include "rans/flux/roe_flux.hpp"
+
+#include <cmath>
+
+namespace rans {
+namespace {
+
+inline double harten_phi(double lambda, bool apply, double coeff, double a_t) {
+  if (apply && coeff > 0.0) {
+    const double delta = coeff * a_t;
+    if (delta > 0.0 && std::fabs(lambda) < delta) {
+      return (lambda * lambda + delta * delta) / (2.0 * delta);
+    }
+  }
+  return std::fabs(lambda);
+}
+
+inline Flux5 roe_kernel(const IdealGas& gas, const Conservative& L,
+                        const Conservative& R, const double n[3], double area,
+                        const RoeParams& params, double* spec_rad_out) {
+  const Primitive wL = gas.to_primitive(L);
+  const Primitive wR = gas.to_primitive(R);
+  const double area_vec[3] = {n[0] * area, n[1] * area, n[2] * area};
+  const double spec = face_convective_spec_rad(wL, wR, n, area);
+  if (spec_rad_out) *spec_rad_out = spec;
+
+  const double sl = std::sqrt(wL.rho);
+  const double sr = std::sqrt(wR.rho);
+  const double sum = sl + sr;
+  if (!(sum > 0.0) || !std::isfinite(sum)) {
+    throw SolverError(ErrCode::NonPositiveState, "invalid Roe density average");
+  }
+  const double rho_t = sl * sr;
+  const double u_t = (sl * wL.u + sr * wR.u) / sum;
+  const double v_t = (sl * wL.v + sr * wR.v) / sum;
+  const double w_t = (sl * wL.w + sr * wR.w) / sum;
+  const double HL = (L.rho_E + wL.p) / wL.rho;
+  const double HR = (R.rho_E + wR.p) / wR.rho;
+  const double H_t = (sl * HL + sr * HR) / sum;
+  const double kinetic = 0.5 * (u_t * u_t + v_t * v_t + w_t * w_t);
+  const double a2 = (gas.gamma() - 1.0) * (H_t - kinetic);
+  if (!std::isfinite(a2) || !(a2 > 0.0)) {
+    throw SolverError(ErrCode::NonPositiveState,
+                      "non-positive Roe-averaged sound speed squared");
+  }
+  const double a_t = std::sqrt(a2);
+  const double un_t = u_t * n[0] + v_t * n[1] + w_t * n[2];
+
+  const double dp = wR.p - wL.p;
+  const double drho = wR.rho - wL.rho;
+  const double du[3] = {wR.u - wL.u, wR.v - wL.v, wR.w - wL.w};
+  const double dun = du[0] * n[0] + du[1] * n[1] + du[2] * n[2];
+
+  double t1[3];
+  if (std::fabs(n[2]) < 0.9) {
+    t1[0] = n[1];
+    t1[1] = -n[0];
+    t1[2] = 0.0;
+  } else {
+    t1[0] = 0.0;
+    t1[1] = n[2];
+    t1[2] = -n[1];
+  }
+  const double t1n = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+  if (!(t1n > 0.0) || !std::isfinite(t1n)) {
+    throw SolverError(ErrCode::InvalidParameter, "degenerate Roe tangent");
+  }
+  t1[0] /= t1n;
+  t1[1] /= t1n;
+  t1[2] /= t1n;
+  const double t2[3] = {
+      n[1] * t1[2] - n[2] * t1[1],
+      n[2] * t1[0] - n[0] * t1[2],
+      n[0] * t1[1] - n[1] * t1[0],
+  };
+
+  const double dut1 = du[0] * t1[0] + du[1] * t1[1] + du[2] * t1[2];
+  const double dut2 = du[0] * t2[0] + du[1] * t2[1] + du[2] * t2[2];
+
+  const double alpha[5] = {
+      (dp - rho_t * a_t * dun) / (2.0 * a2),
+      drho - dp / a2,
+      rho_t * dut1,
+      rho_t * dut2,
+      (dp + rho_t * a_t * dun) / (2.0 * a2),
+  };
+
+  const bool all_eigen = !params.fix_acoustic_only;
+  const double phi1 = harten_phi(un_t - a_t, true, params.entropy_fix_coeff, a_t);
+  const double phi2 = harten_phi(un_t, all_eigen, params.entropy_fix_coeff, a_t);
+  const double phi5 = harten_phi(un_t + a_t, true, params.entropy_fix_coeff, a_t);
+  const double ph[5] = {phi1, phi2, phi2, phi2, phi5};
+
+  const double ut1 = u_t * t1[0] + v_t * t1[1] + w_t * t1[2];
+  const double ut2 = u_t * t2[0] + v_t * t2[1] + w_t * t2[2];
+  const double rv[5][5] = {
+      {1.0, u_t - a_t * n[0], v_t - a_t * n[1], w_t - a_t * n[2], H_t - un_t * a_t},
+      {1.0, u_t, v_t, w_t, kinetic},
+      {0.0, t1[0], t1[1], t1[2], ut1},
+      {0.0, t2[0], t2[1], t2[2], ut2},
+      {1.0, u_t + a_t * n[0], v_t + a_t * n[1], w_t + a_t * n[2], H_t + un_t * a_t},
+  };
+
+  double diss[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+  for (int k = 0; k < 5; ++k) {
+    const double c = alpha[k] * ph[k];
+    for (int j = 0; j < 5; ++j) diss[j] += c * rv[k][j];
+  }
+
+  const Flux5 fL = physical_inviscid_flux(L, wL, area_vec);
+  const Flux5 fR = physical_inviscid_flux(R, wR, area_vec);
+  const double scale = 0.5 * area;
+  Flux5 f{
+      0.5 * (fL.mass + fR.mass) - scale * diss[0],
+      0.5 * (fL.mx + fR.mx) - scale * diss[1],
+      0.5 * (fL.my + fR.my) - scale * diss[2],
+      0.5 * (fL.mz + fR.mz) - scale * diss[3],
+      0.5 * (fL.energy + fR.energy) - scale * diss[4],
+  };
+  check_finite_flux(f);
+  return f;
+}
+
+}  // namespace
+
+RoeFlux::RoeFlux(RoeParams params) : params_(params) {
+  if (!std::isfinite(params_.entropy_fix_coeff) || params_.entropy_fix_coeff < 0.0) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "Roe entropy_fix_coeff must be finite and >= 0");
+  }
+}
+
+void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
+                            std::span<const Conservative> qL,
+                            std::span<const Conservative> qR,
+                            ResidualWorkspace& ws) const {
+  if (qL.size() != mesh.faces.size() || qR.size() != mesh.faces.size() ||
+      static_cast<long long>(ws.residual.size()) != mesh.n_cells ||
+      ws.face_spec_rad.size() != mesh.faces.size()) {
+    throw SolverError(ErrCode::CountMismatch,
+                      "RoeFlux workspace/state span size mismatch");
+  }
+
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const std::size_t idx = static_cast<std::size_t>(fi);
+    const FaceGeom& face = mesh.faces[idx];
+    double spec = 0.0;
+    const Flux5 f = roe_kernel(gas, qL[idx], qR[idx], face.normal, face.area,
+                               params_, &spec);
+    ws.face_spec_rad[idx] = spec;
+    ws.residual[static_cast<std::size_t>(face.owner)] += f;
+    ws.residual[static_cast<std::size_t>(face.neighbour)] -= f;
+  }
+
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    const std::size_t ia = static_cast<std::size_t>(pp.face_a);
+    const std::size_t ib = static_cast<std::size_t>(pp.face_b);
+    const FaceGeom& fa = mesh.faces[ia];
+    double spec = 0.0;
+    const Flux5 f = roe_kernel(gas, qL[ia], qR[ia], fa.normal, fa.area,
+                               params_, &spec);
+    ws.face_spec_rad[ia] = spec;
+    ws.face_spec_rad[ib] = spec;
+    ws.residual[static_cast<std::size_t>(pp.cell_a)] += f;
+    ws.residual[static_cast<std::size_t>(pp.cell_b)] -= f;
+  }
+}
+
+Flux5 RoeFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,
+                               const Conservative& qR, const double n[3],
+                               double area, double* spec_rad_out) const {
+  return roe_kernel(gas, qL, qR, n, area, params_, spec_rad_out);
+}
+
+}  // namespace rans

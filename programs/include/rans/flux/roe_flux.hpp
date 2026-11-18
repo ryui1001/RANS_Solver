@@ -1,0 +1,39 @@
+#pragma once
+// ============================================================================
+// ① 役割 (Role):
+//    Roe の近似リーマンソルバ (FDS) および Harten エントロピー修正の面一括評価部品。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - struct rans::RoeParams (entropy_fix_coeff, fix_acoustic_only)
+//    - class rans::RoeFlux : InviscidFlux
+//      F_{1/2} = 1/2 (F(Q_L) + F(Q_R) - |A_Roe| (Q_R - Q_L))
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §4.2, §7.1, §7.2
+//    - 立石敦 博士論文 (2015) 第4章 §4.1.2
+// ============================================================================
+#include "rans/flux/inviscid_flux.hpp"
+
+namespace rans {
+
+struct RoeParams {
+  double entropy_fix_coeff = 0.1;
+  bool fix_acoustic_only = true;
+};
+
+class RoeFlux final : public InviscidFlux {
+ public:
+  explicit RoeFlux(RoeParams params = {});
+
+  void compute_faces(const Mesh& mesh, const IdealGas& gas,
+                     std::span<const Conservative> qL,
+                     std::span<const Conservative> qR,
+                     ResidualWorkspace& ws) const override;
+
+  Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
+                        const Conservative& qR, const double n[3],
+                        double area, double* spec_rad_out = nullptr) const override;
+
+ private:
+  RoeParams params_;
+};
+
+}  // namespace rans

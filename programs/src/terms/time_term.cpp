@@ -1,0 +1,128 @@
+// ============================================================================
+// ① 役割 (Role):
+//    SteadyLocalTimeTerm（立石 Eq. 4.80 局所時間刻み）および UniformTimeTerm の実装。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - SteadyLocalTimeTerm::accumulate_rhs_and_diag(): Δt_c = min_{f∈c}(CFL·ΔV_c / λ_f)
+//    - UniformTimeTerm::accumulate_rhs_and_diag(): 最小大域 Δt または固定 Δt
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §6.2, §7.1
+//    - 立石敦 博士論文 (2015) 第4章 §4.1.5 式(4.80)
+//    - docs/refactoring_implementation_plan.md Review Focus #5, Task 2
+// ============================================================================
+#include "rans/terms/time_term.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <vector>
+
+namespace rans {
+
+SteadyLocalTimeTerm::SteadyLocalTimeTerm(double cfl) : cfl_(cfl) {
+  if (!std::isfinite(cfl_) || !(cfl_ > 0.0)) {
+    throw SolverError(ErrCode::InvalidParameter, "SteadyLocalTimeTerm cfl must be positive");
+  }
+}
+
+double SteadyLocalTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const IdealGas&,
+                                                    const StateField& states,
+                                                    ResidualWorkspace& ws) const {
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  if (states.size() != nc || ws.cell_diag_add.size() != nc ||
+      ws.cell_dt.size() != nc || ws.face_spec_rad.size() != mesh.faces.size()) {
+    throw SolverError(ErrCode::CountMismatch, "SteadyLocalTimeTerm workspace size mismatch");
+  }
+
+  std::vector<double> max_spec(nc, 0.0);
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const std::size_t idx = static_cast<std::size_t>(fi);
+    const FaceGeom& f = mesh.faces[idx];
+    const double lam = ws.face_spec_rad[idx];
+    max_spec[static_cast<std::size_t>(f.owner)] =
+        std::fmax(max_spec[static_cast<std::size_t>(f.owner)], lam);
+    max_spec[static_cast<std::size_t>(f.neighbour)] =
+        std::fmax(max_spec[static_cast<std::size_t>(f.neighbour)], lam);
+  }
+  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
+    const std::size_t idx = static_cast<std::size_t>(fi);
+    const FaceGeom& f = mesh.faces[idx];
+    const double lam = ws.face_spec_rad[idx];
+    max_spec[static_cast<std::size_t>(f.owner)] =
+        std::fmax(max_spec[static_cast<std::size_t>(f.owner)], lam);
+  }
+
+  double dt_min = std::numeric_limits<double>::infinity();
+  for (std::size_t c = 0; c < nc; ++c) {
+    if (!std::isfinite(max_spec[c]) || !(max_spec[c] > 0.0)) {
+      throw SolverError(ErrCode::InvalidParameter,
+                        "non-positive cell spectral radius in SteadyLocalTimeTerm",
+                        "cell=" + std::to_string(c));
+    }
+    const double dt_c = cfl_ * mesh.cell_volume[c] / max_spec[c];
+    if (!std::isfinite(dt_c) || !(dt_c > 0.0)) {
+      throw SolverError(ErrCode::InvalidParameter, "non-positive local dt",
+                        "cell=" + std::to_string(c));
+    }
+    ws.cell_dt[c] = dt_c;
+    ws.cell_diag_add[c] += mesh.cell_volume[c] / dt_c;
+    dt_min = std::fmin(dt_min, dt_c);
+  }
+  return dt_min;
+}
+
+UniformTimeTerm::UniformTimeTerm(double cfl, double fixed_dt)
+    : cfl_(cfl), fixed_dt_(fixed_dt) {
+  if (!std::isfinite(cfl_) || !(cfl_ > 0.0)) {
+    throw SolverError(ErrCode::InvalidParameter, "UniformTimeTerm cfl must be positive");
+  }
+  if (!std::isfinite(fixed_dt_) || fixed_dt_ < 0.0) {
+    throw SolverError(ErrCode::InvalidParameter, "UniformTimeTerm fixed_dt must be >= 0");
+  }
+}
+
+double UniformTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const IdealGas&,
+                                                const StateField& states,
+                                                ResidualWorkspace& ws) const {
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  if (states.size() != nc || ws.cell_diag_add.size() != nc ||
+      ws.cell_dt.size() != nc || ws.face_spec_rad.size() != mesh.faces.size()) {
+    throw SolverError(ErrCode::CountMismatch, "UniformTimeTerm workspace size mismatch");
+  }
+
+  double dt_global = fixed_dt_;
+  if (dt_global <= 0.0) {
+    std::vector<double> sum_spec(nc, 0.0);
+    for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+      const std::size_t idx = static_cast<std::size_t>(fi);
+      const FaceGeom& f = mesh.faces[idx];
+      const double lam = ws.face_spec_rad[idx];
+      sum_spec[static_cast<std::size_t>(f.owner)] += lam;
+      sum_spec[static_cast<std::size_t>(f.neighbour)] += lam;
+    }
+    for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
+      const std::size_t idx = static_cast<std::size_t>(fi);
+      const FaceGeom& f = mesh.faces[idx];
+      sum_spec[static_cast<std::size_t>(f.owner)] += ws.face_spec_rad[idx];
+    }
+    dt_global = std::numeric_limits<double>::infinity();
+    for (std::size_t c = 0; c < nc; ++c) {
+      if (!std::isfinite(sum_spec[c]) || !(sum_spec[c] > 0.0)) {
+        throw SolverError(ErrCode::InvalidParameter,
+                          "non-positive spectral radius sum in UniformTimeTerm",
+                          "cell=" + std::to_string(c));
+      }
+      dt_global = std::fmin(dt_global, cfl_ * mesh.cell_volume[c] / sum_spec[c]);
+    }
+  }
+
+  if (!std::isfinite(dt_global) || !(dt_global > 0.0)) {
+    throw SolverError(ErrCode::InvalidParameter, "non-positive global dt in UniformTimeTerm");
+  }
+  for (std::size_t c = 0; c < nc; ++c) {
+    ws.cell_dt[c] = dt_global;
+    ws.cell_diag_add[c] += mesh.cell_volume[c] / dt_global;
+  }
+  return dt_global;
+}
+
+}  // namespace rans
