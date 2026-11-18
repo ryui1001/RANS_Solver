@@ -278,3 +278,37 @@ P-01の固定必須テスト名一覧へ後発テストを追加する保守性�
 - `ctest --test-dir build` = **8/8 pass**（Gate 4 本 + verification 3 本 + `perf_bench_smoke`）。`build/perf_bench --mode residual --nx 16 --ny 12 --steps 3` は exit 0。
 - 再現コマンド: `python3 programs/tools/scripts/perf_run.py --cores 18-23,42-47 --out results/S5/perf/<name>.json -- --mode residual --nx 256 --ny 96 --steps 100 --repeats 5`
 - 既知の pytest 失敗 3 件（`test_checksums_format.py`、`datasets/CHECKSUMS.sha256` 未存在）は main でも再現する元からの失敗で、本タスクとは無関係（ユーザー承認済み）。
+
+## 2026-11-19: 計算高速化 Task 2・3 — 確保の定常化と状態変換の一元化
+
+### 変更内容（数値はビット一致のまま）
+
+- **Task 2**（コミット `74276ae`）: 呼出ごとに行われていたヒープ確保を再利用バッファへ移した。
+  - `ResidualWorkspace` に `cell_scratch_a` / `cell_scratch_b`（`n_cells`）を追加。`resize()` で確保し `clear()` では消さない（使用前に部品が埋め直す契約）。`SteadyLocalTimeTerm` の `max_spec` と `UniformTimeTerm` の `sum_spec` をここへ移す。
+  - `VenkatakrishnanLimiter` の `q_min` / `q_max` / `eps3` を `mutable` メバへ（`k_ == 0` のときは明示的に 0 クリア）。
+  - `GmresSolver` の `V_` / `H_`（`vector<vector<double>>`）を平坦 1 本 `vbuf_`（`(m+1)*n`）/ `hbuf_` に変更。必要個数が増えたときだけ再確保し、各 restart で使用範囲を 0 クリア（Review Focus #5 の残値混入を防ぐ）。256×96 で 1 solve 約 355 MB 级の再確保が消失。
+- **Task 3**（コミット `0a87883`）: 保存量→基本状態量の変換を残差評価あたり **3 回 → 1 回** に集約。
+  - `EquationSystem::evaluate` が `prim_` を 1 回だけ作り、`std::span<const Primitive>` として `InviscidTerm` → `BoundarySet` → `ViscousTerm` へ渡す（呼出順は従来どおり）。
+  - `Reconstructor` / `InviscidTerm` / `ViscousTerm` のシグネチャに `prim` を追加し、部品内の `to_primitive_batch()` とメンバ `prim_` を除去（`n_cells` 分の `Primitive` バッファ 3 本が不要に）。`prim.size() == n_cells` の検査を追加。
+
+### 一致確認（before = 各タスク着手時のソースを /tmp に展開してビルド）
+
+4 条件（`residual 64×48` / `residual 128×64` / `lusgs 64×48` / `newton 48×36 gmres-max 80`）で
+`residual_checksum` / `state_checksum` / `residual_l2` / `matvecs_last_step` が**すべて完全一致**。
+Newton 経路は GMRES の平坦バッファ化を通すための実測（48×36・warm 20・5 step・`matvecs 81` 一致）。
+
+### 累積の速度効果（ABBA paired・`perf_ab.py`・node3 固定・baseline = Task 1 時点バイナリ）
+
+| 条件 | speedup median | min | max | checksum |
+|---|---|---|---|---|
+| `residual` 256×96（100 steps × 3、4 rounds） | **1.0377** | 1.0271 | 1.0573 | 一致 |
+| `lusgs` 128×64（200 steps × 2、4 rounds） | **1.0423** | 1.0197 | 1.0573 | 一致 |
+
+- 両条件とも 4 ラウンドすべて `speedup > 1`。ノイズフロア（§前の表: median 0.9977・min 0.9629）に対して有意。
+- JSON: `results/S5/perf/ab_task3_vs_baseline_residual_256x96.json`、`ab_task3_vs_baseline_lusgs_128x64.json`（非登録）。
+- 絶対時間: `residual` 256×96 が 29.05 → 27.7 ms/eval（この run では A=29.1 / B=27.7 相当）。
+- 効果は「無駄除去」の初期段階としては预期どおりの 4 パーセント级。本命は Task 6・7 の面/セルループ並列化と Task 10 の $Jv$ 削減。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass（Task 2・3 各自）。`pytest`（`programs/tools`）= 20 passed / 3 failed（3 件は main からも再現する既知失敗）。
