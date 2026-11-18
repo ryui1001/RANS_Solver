@@ -43,6 +43,7 @@ add_library(rans_solver_lib STATIC
   src/bc/wall_bc.cpp
   src/bc/farfield_bc.cpp
   src/grad/gradient_evaluator.cpp
+  src/grad/ls_stencil.cpp
   src/model/molecular_viscosity.cpp
   src/model/turbulence_model.cpp
   src/terms/inviscid_term.cpp

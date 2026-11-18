@@ -21,6 +21,7 @@
 
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/recon/slope_limiter.hpp"
 
@@ -90,12 +91,6 @@ class MusclReconstructor final : public Reconstructor {
                          std::vector<Primitive>& wR_out) override;
 
  private:
-  struct GradStencil {
-    std::vector<long long> cells;
-    std::vector<std::array<double, 3>> offsets;
-    std::array<double, 9> inv{};
-    int rank = 0;
-  };
   void ensure_cache(const Mesh& mesh);
 
   std::unique_ptr<SlopeLimiter> limiter_;
@@ -104,7 +99,8 @@ class MusclReconstructor final : public Reconstructor {
   const Mesh* cached_mesh_ = nullptr;
   long long cached_cells_ = -1;
   long long cached_int_faces_ = -1;
-  std::vector<GradStencil> grad_stencils_;
+  // 幾何ステンシルは共通部品 build_ls_stencils の出力（Task 5・重複実装の解消）。
+  std::vector<LsStencil> grad_stencils_;
   std::vector<double> cell_grad_;
   std::vector<double> phi_;
 };

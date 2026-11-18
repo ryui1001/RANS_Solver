@@ -203,11 +203,11 @@ Expected: 相対差 `<= 1e-12`（丸め順序の違いのみ）。Gate 4 本は 
   ```
   `LeastSquaresGradient` は `stencils_` を `build_ls_stencils` の結果に置き換える。`MusclReconstructor::ensure_cache` も `grad_stencils_` を同型に置き換える。
 
-- [ ] **Step 1: 変更前チェックサム保存**（`task5_before.json`）
-- [ ] **Step 2: 共通部品を実装し、両者が参照するようにする**（`reconstructor.cpp` と `gradient_evaluator.cpp` から重複した Jacobi 法・隣接走査を削除。隣接の列挙順序は既存の `build_cell_adj`／`add_edge` と同一順になること — 順序が変わると丸め差が出る）
-- [ ] **Step 3: 一致確認**（Expected: チェックサム完全一致。不一致なら隣接順・オフセット定義の差を特定して揃える）
-- [ ] **Step 4: `ctest --test-dir build` 全件 pass。行数上限チェック（`wc -l` で 500 行超がないこと）**
-- [ ] **Step 5: コミット** `perf: share one least-squares stencil builder between limiter and viscous gradients`
+- [x] **Step 1: 変更前チェックサム保存**（`task5_before.json`）
+- [x] **Step 2: 共通部品を実装し、両者が参照するようにする**（`reconstructor.cpp` と `gradient_evaluator.cpp` から重複した Jacobi 法・隣接走査を削除。隣接の列挙順序は既存の `build_cell_adj`／`add_edge` と同一順になること — 順序が変わると丸め差が出る）
+- [x] **Step 3: 一致確認**（Expected: チェックサム完全一致。不一致なら隣接順・オフセット定義の差を特定して揃える）
+- [x] **Step 4: `ctest --test-dir build` 全件 pass。行数上限チェック（`wc -l` で 500 行超がないこと）**
+- [x] **Step 5: コミット** `perf: share one least-squares stencil builder between limiter and viscous gradients`
 
 ---
 

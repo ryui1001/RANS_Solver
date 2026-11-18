@@ -38,56 +38,6 @@ inline void finish_and_check(Primitive& w, const IdealGas& gas, const char* side
   w.a = std::sqrt(gas.gamma() * w.p / w.rho);
 }
 
-int sym3_pseudoinverse(const double a[3][3], double inv[3][3]) {
-  double m[3][3];
-  double v[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) m[i][j] = a[i][j];
-  for (int sweep = 0; sweep < 24; ++sweep) {
-    int p = 0, q = 1;
-    double best = std::fabs(m[0][1]);
-    for (int i = 0; i < 3; ++i)
-      for (int j = i + 1; j < 3; ++j)
-        if (std::fabs(m[i][j]) > best) { best = std::fabs(m[i][j]); p = i; q = j; }
-    if (best == 0.0) break;
-    const double apq = m[p][q];
-    const double theta = (m[q][q] - m[p][p]) / (2.0 * apq);
-    const double t = (theta >= 0.0 ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
-    const double c = 1.0 / std::sqrt(t * t + 1.0);
-    const double s = t * c;
-    for (int k = 0; k < 3; ++k) {
-      if (k == p || k == q) continue;
-      const double mkp = m[k][p], mkq = m[k][q];
-      m[k][p] = m[p][k] = c * mkp - s * mkq;
-      m[k][q] = m[q][k] = s * mkp + c * mkq;
-    }
-    const double app = m[p][p], aqq = m[q][q];
-    m[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
-    m[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
-    m[p][q] = m[q][p] = 0.0;
-    for (int k = 0; k < 3; ++k) {
-      const double vkp = v[k][p], vkq = v[k][q];
-      v[k][p] = c * vkp - s * vkq;
-      v[k][q] = s * vkp + c * vkq;
-    }
-  }
-  double max_ev = 0.0;
-  for (int k = 0; k < 3; ++k) max_ev = std::fmax(max_ev, std::fabs(m[k][k]));
-  const double tol = 1e-12 * max_ev;
-  int rank = 0;
-  double keep[3] = {0.0, 0.0, 0.0};
-  for (int k = 0; k < 3; ++k) {
-    if (m[k][k] > tol) { keep[k] = 1.0 / m[k][k]; ++rank; }
-  }
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) {
-      double x = 0.0;
-      for (int k = 0; k < 3; ++k) x += v[i][k] * keep[k] * v[j][k];
-      inv[i][j] = x;
-    }
-  return rank;
-}
-
 struct AdjEntry { long long face, other, other_face; };
 
 std::vector<std::vector<AdjEntry>> build_cell_adj(const Mesh& mesh) {
@@ -270,36 +220,10 @@ MusclReconstructor::MusclReconstructor(std::unique_ptr<SlopeLimiter> limiter,
 void MusclReconstructor::ensure_cache(const Mesh& mesh) {
   if (cached_mesh_ == &mesh && cached_cells_ == mesh.n_cells &&
       cached_int_faces_ == mesh.n_interior_faces) return;
-  const auto adj = build_cell_adj(mesh);
-  grad_stencils_.resize(static_cast<std::size_t>(mesh.n_cells));
-
-  for (long long c = 0; c < mesh.n_cells; ++c) {
-    GradStencil gs;
-    double ata[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
-    for (const AdjEntry& e : adj[static_cast<std::size_t>(c)]) {
-      const std::size_t ic = 3 * static_cast<std::size_t>(c);
-      const std::size_t io = 3 * static_cast<std::size_t>(e.other);
-      const std::size_t fi = 3 * static_cast<std::size_t>(e.face);
-      const std::size_t fo = 3 * static_cast<std::size_t>(e.other_face);
-      std::array<double, 3> d{};
-      for (int k = 0; k < 3; ++k) {
-        d[static_cast<std::size_t>(k)] =
-            (mesh.faces[static_cast<std::size_t>(e.face)].centroid[k] - mesh.cell_centroid[ic + static_cast<std::size_t>(k)]) +
-            (mesh.cell_centroid[io + static_cast<std::size_t>(k)] - mesh.faces[static_cast<std::size_t>(e.other_face)].centroid[k]);
-      }
-      for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) ata[i][j] += d[static_cast<std::size_t>(i)] * d[static_cast<std::size_t>(j)];
-      gs.cells.push_back(e.other);
-      gs.offsets.push_back(d);
-      (void)fi;
-      (void)fo;
-    }
-    double inv[3][3];
-    gs.rank = sym3_pseudoinverse(ata, inv);
-    for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j) gs.inv[static_cast<std::size_t>(3 * i + j)] = inv[i][j];
-    grad_stencils_[static_cast<std::size_t>(c)] = std::move(gs);
-  }
+  // 幾何ステンシル・擬似逆は共通部品 build_ls_stencils に統一
+  // （LeastSquaresGradient と同一の隣接順序・同一演算。周期ペアの cell_a==cell_b
+  //   は自己隣接のため除外 — 除外前后的寄与は厳密に 0 で全メッシュビット不変）。
+  grad_stencils_ = build_ls_stencils(mesh);
   cached_mesh_ = &mesh;
   cached_cells_ = mesh.n_cells;
   cached_int_faces_ = mesh.n_interior_faces;
@@ -324,13 +248,13 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
   phi_.assign(5 * nc, 1.0);
 
   for (std::size_t c = 0; c < nc; ++c) {
-    const GradStencil& gs = grad_stencils_[c];
+    const LsStencil& gs = grad_stencils_[c];
     if (gs.rank <= 0) continue;
     const Primitive& qc = prim[c];
     double b[3][5] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
-    for (std::size_t k = 0; k < gs.cells.size(); ++k) {
-      if (gs.cells[k] == static_cast<long long>(c)) continue;
-      const Primitive& qn = prim[static_cast<std::size_t>(gs.cells[k])];
+    for (std::size_t k = 0; k < gs.neighbours.size(); ++k) {
+      if (gs.neighbours[k] == static_cast<long long>(c)) continue;
+      const Primitive& qn = prim[static_cast<std::size_t>(gs.neighbours[k])];
       const double dq[5] = {qn.rho - qc.rho, qn.u - qc.u, qn.v - qc.v, qn.w - qc.w, qn.p - qc.p};
       const std::array<double, 3>& d = gs.offsets[k];
       for (int i = 0; i < 3; ++i)

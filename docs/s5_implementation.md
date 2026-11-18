@@ -354,6 +354,45 @@ Newton 経路は GMRES の平坦バッファ化を通すための実測（48×36
 
 ### 検証
 
-- `ctest --test-dir build` = 8/8 pass。JSON は `results/S5/perf/task4/`、
+- `ctest --test-dir build` = 8/8 pass。JSON は `results/S5/perf/task5/`、
   `ab_task4_residual_256x96.json` / `ab_task4_lusgs_128x64.json` /
   `ab_task4_vs_baseline_residual_256x96.json`（いずれも非登録）。
+
+## 2026-11-19: 計算高速化 Task 5 — 勾配ステンシルの重複実装解消（ビット一致）
+
+### 変更内容
+
+- 新規 `grad/ls_stencil.hpp/.cpp` に最小二乗勾配の幾何部品（`LsStencil`・
+  `sym3_pseudoinverse`・`build_ls_stencils`）を集約した。従来 2 箇所にあった
+  Jacobi 擬似逆（`gradient_evaluator.cpp` の `jacobi_sym3_pinv` と
+  `reconstructor.cpp` の `sym3_pseudoinverse`）は演算順序まで同一の転載で 1 実装に統合。
+- `LeastSquaresGradient` と `MusclReconstructor::ensure_cache` の両方が
+  `build_ls_stencils` を参照するようになった（隣接列挙順・オフセット定義
+  `d = (x_face - x_cell) + (x_other - x_other_face)`・ATA 組み立て順は既存と同一）。
+- 挙動の揃え方: 周期ペアの `cell_a == cell_b`（自己隣接）は gradient 側の既存動作どおり
+  ステンシルから除外した。MUSCL 側は従来これを ATA に含め適用時 `cells[k] == c` で
+  スキップしていたが、除外前後で ATA の寄与は厳密に 0 のため数値不変（全テストメッシュに
+  自己隣接周期ペアは存在しないことを確認済み）。ランタイムの自己隣接ガードは維持。
+
+### 数値一致（before = Task 4 完了時 HEAD を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| `residual` 64×48・128×64（固定状態） | 3 値とも**ビット一致** |
+| `lusgs` 64×48・100 steps | 3 値とも**ビット一致** |
+| `newton` 48×36・GMRES 81 matvecs 同一 | 3 値とも**ビット一致** |
+
+- 純リファクタでステンシルデータの丸めが一切変わらないため、Task 4 まで増幅差の残った
+  lusgs / newton も含め全条件完全一致となった。
+
+### 速度実測（ABBA paired・4 rounds・node3 固定）
+
+- `residual` 256×96: speedup median **1.005**（min 1.004）— ノイズフロア内で、
+  ±3% 未満のため高速化としては申告しない（退行なしの確認のみ）。
+- 本タスクの目的は maintainability（重複 197 行削除・新規 159 行）と、Task 6 以降の
+  並列化で勾配ステンシル構築を 1 箇所で修正できること。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。全変更ファイル 500 行未満（最大 reconstructor.cpp 343 行）。
+- JSON は `results/S5/perf/task5/`（before/after 8 本・`ab_task5_residual_256x96.json`、非登録）。
