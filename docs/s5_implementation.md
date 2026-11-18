@@ -240,3 +240,41 @@ P-01の固定必須テスト名一覧へ後発テストを追加する保守性�
 - `S5_BLAS_GRID=0 S5_BLAS_MAXSTEPS=1000 S5_BLAS_NEWTON=1 S5_BLAS_WARM=200 S5_NEWTON_PTCFIX=200 S5_NEWTON_GMRES=120 S5_NEWTON_GMRES_MAX=120 S5_NEWTON_GMRES_TOL=1e-3 S5_NEWTON_PRECOND=2`。
 - elapsed 438.34 s（solver 出力 437.55 s）、Newton 1000 step、残差比 `7.685019e-7`、`converged=false`、abort なし。JSON とログは一時領域 `/tmp/s5-thread-eval/bench/`、正式 results は更新なし。
 - 以前の1スレッドの200 step記録（67.8 s）とは反復数が異なるため、1000 stepの厳密な高速化率は未測定。S5固有の粘性・熱伝導・Newton は S3 並列化の対象外。
+
+## 2026-11-19: 計算高速化 Task 1 — 計測基盤と基準値記録（s5-dev worktree）
+
+### 位置付け
+
+- 設計書 [s5_perf_design.md](s5_perf_design.md)、実装計画 [2026-11-19-s5-performance.md](superpowers/plans/2026-11-19-s5-performance.md) に従う Task 1。目的は「以後のすべての高速化変更の合否を機械判定できる基準」を置くことで、このコミット自体に数値変更はない。
+- 作業は別 worktree `s5-dev`（base `89ccc91`）。`main` チェックアウトでは S5 の criteria PASS 作業が並行中のため触らない。`datasets/` と CGNS バイナリは main の実体への symlink（読み取り専用）。削除操作は行っていない。
+- 現状の tree には並列化が一切無いことを grep で再確認した（`find_package(OpenMP)` / `#pragma omp` / `std::thread` ともに 0 件）。上記 11 行目の「S4 由来の並列化」はリファクタ `f66f24f` で失われており、`S3_THREADS` は効かない。この事実は設計書 §2 にも記録した。
+
+### 追加したもの
+
+- `programs/tests/verification/perf_bench.cpp`（schema `s5_perf_v1` の JSON を stdout / `--out` へ）
+  - `--mode residual` は同一状態のまま `EquationSystem::evaluate` を `--steps` 回、`lusgs` / `newton` は `Solver::run` の実時間 ÷ step 数。`newton` は `--warm` の LU-SGS の後に Newton を回し、`--gmres-max` で反復上限を絞る。
+  - 定義（以後の全タスクで変えない）: `residual_l2 = sqrt(Σ_c ΔV_c‖R_c/ΔV_c‖₂²)`（`ResidualWorkspace::l2_norm`）、`residual_checksum = Σ_c Σ_k |R_{c,k}|`、`state_checksum = Σ_c Σ_k |U_{c,k}|`。
+- `programs/tools/scripts/perf_run.py` — `taskset` でコア固定、前後 1 秒の割り当てコア使用率と loadavg を採取し、閾値（既定 5 パーセント）超なら `perf_run.contaminated: true`（exit 3）。`--bench-lock` で `results/S5/perf/.bench_lock` を取得。
+- `programs/tools/scripts/perf_ab.py` — 2 つのビルド／スレッド設定を **ABBA 交互**に走らせ、配対比の中央値で高速化率を出す。絶対時間は他セッションとの共有で揺れるため、速度の証拠はこちらの paired 値を用いる。
+- `programs/CMakeLists.txt` — `perf_bench` タゲットと `perf_bench_smoke`（`--nx 16 --ny 12 --steps 3`、LABEL `perf`）を追加。
+
+### 基準値（`taskset -c 18-23,42-47` ＝ NUMA node3・物理 6 コア）
+
+| 条件 | ms / 単位 | min–max | `residual_checksum` | `state_checksum` |
+|---|---|---|---|---|
+| `residual` 256×96（24576 cells / 98656 faces）100 steps × 5 | **29.051** | 28.922–29.454 | 1.639923799847e+01 | 2.54916895206e+09 |
+| `lusgs` 128×64（8192 cells）300 steps × 3 | **12.460** | 12.432–12.471 | 4.939080422383e+01 | 8.49676725167e+08 |
+
+- JSON は `results/S5/perf/`（Git 登録しない）。
+- **両 run とも `contaminated: true`**。node3 上で他プロセスが cpu20 / cpu22 と SMT 側を消費しており、採取使用率は before 7.5 / after 5.7 パーセント（閾値 5 パーセント）だった。数値の再現性は良い（`lusgs` の spread 0.3 パーセント）が、速度の絶対値は参考扱いとし、採用判断は `perf_ab.py` の paired 値と `checksum` 一致で行う。
+
+### ノイズフロア（同一バイナリ A = B、`residual` 128×64、100 steps × 3、4 rounds）
+
+- `speedup_median` **0.9977**、`speedup_min` 0.9629、`speedup_max` 1.0313（run 内 spread 約 5.7 パーセント）。`checksum_equal: true`。
+- 運用規則: **絶対値 3 パーセント未満の「改善」は申告しない**。改善として報告する場合は必ず非汚染の paired 比較（`speedup_min > 1`）を添える。
+
+### 検証
+
+- `ctest --test-dir build` = **8/8 pass**（Gate 4 本 + verification 3 本 + `perf_bench_smoke`）。`build/perf_bench --mode residual --nx 16 --ny 12 --steps 3` は exit 0。
+- 再現コマンド: `python3 programs/tools/scripts/perf_run.py --cores 18-23,42-47 --out results/S5/perf/<name>.json -- --mode residual --nx 256 --ny 96 --steps 100 --repeats 5`
+- 既知の pytest 失敗 3 件（`test_checksums_format.py`、`datasets/CHECKSUMS.sha256` 未存在）は main でも再現する元からの失敗で、本タスクとは無関係（ユーザー承認済み）。

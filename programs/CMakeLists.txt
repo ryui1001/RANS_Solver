@@ -94,9 +94,18 @@ add_executable(blasius_verification
   tests/verification/blasius_report.cpp)
 target_link_libraries(blasius_verification PRIVATE rans_solver_lib)
 
+add_executable(perf_bench
+  tests/verification/perf_bench.cpp
+  tests/verification/blasius_report.cpp)
+target_link_libraries(perf_bench PRIVATE rans_solver_lib)
+
 add_test(NAME euler_verification_quick COMMAND euler_verification --quick)
 set_tests_properties(euler_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME navier_mms_verification_quick COMMAND navier_mms_verification --quick)
 set_tests_properties(navier_mms_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME blasius_verification_quick COMMAND blasius_verification --quick)
 set_tests_properties(blasius_verification_quick PROPERTIES LABELS "verification")
+
+add_test(NAME perf_bench_smoke
+  COMMAND perf_bench --mode residual --nx 16 --ny 12 --steps 3 --repeats 1)
+set_tests_properties(perf_bench_smoke PROPERTIES LABELS "perf")
