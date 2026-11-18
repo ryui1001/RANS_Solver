@@ -1,13 +1,15 @@
 // ============================================================================
 // ① 役割 (Role):
-//    FirstOrder, Upwind4, MUSCL2 面状態再構成（最小二乗勾配・接触センサ含む）の実装。
+//    FirstOrder, Upwind4, 一般化 κ-MUSCL 面状態再構成（最小二乗勾配・接触センサ含む）の実装。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - FirstOrderReconstructor::reconstruct_faces()
 //    - Upwind4Reconstructor::reconstruct_faces()
-//    - MusclReconstructor::reconstruct_faces()
+//    - MusclReconstructor::reconstruct_faces():
+//      q_{f,L} = q_L + φ_L [ (1 - κ)(∇q)_L·r_L + (κ/2)(q_R - q_L) ]
+//      q_{f,R} = q_R + φ_R [ (1 - κ)(∇q)_R·r_R + (κ/2)(q_L - q_R) ]
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.2, §7.1
-//    - 立石敦 博士論文 (2015) 第4章 §4.1.2
+//    - 立石敦 博士論文 (2015) 第4章 §4.1.2 (van Leer / Blazek 一般化 κ-スキーム)
 // ============================================================================
 #include "rans/recon/reconstructor.hpp"
 
@@ -229,10 +231,14 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
   }
 }
 
-MusclReconstructor::MusclReconstructor(std::unique_ptr<SlopeLimiter> limiter, bool upwind_bound)
-    : limiter_(std::move(limiter)), upwind_bound_(upwind_bound) {
+MusclReconstructor::MusclReconstructor(std::unique_ptr<SlopeLimiter> limiter,
+                                       double kappa, bool upwind_bound)
+    : limiter_(std::move(limiter)), kappa_(kappa), upwind_bound_(upwind_bound) {
   if (!limiter_) {
     throw SolverError(ErrCode::InvalidParameter, "MusclReconstructor requires a non-null SlopeLimiter");
+  }
+  if (!std::isfinite(kappa_)) {
+    throw SolverError(ErrCode::InvalidParameter, "MusclReconstructor requires finite kappa");
   }
 }
 
@@ -316,21 +322,27 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
   qL_out.resize(mesh.faces.size());
   qR_out.resize(mesh.faces.size());
 
-  auto extrap = [&](long long c, const double n[3], double signed_dist) -> Primitive {
-    const std::size_t ic = static_cast<std::size_t>(c);
+  const double one_minus_kappa = 1.0 - kappa_;
+  const double half_kappa = 0.5 * kappa_;
+
+  auto extrap = [&](long long cell, const Primitive& q_nb,
+                    const double r[3]) -> Primitive {
+    const std::size_t ic = static_cast<std::size_t>(cell);
     const Primitive& q = prim_[ic];
-    auto comp = [&](int m, double val) {
+    auto comp = [&](int m, double qc, double qn) {
       const std::size_t gi = 15 * ic + 3 * static_cast<std::size_t>(m);
-      const double gn = cell_grad_[gi + 0] * n[0] + cell_grad_[gi + 1] * n[1] + cell_grad_[gi + 2] * n[2];
+      const double grad_dot_r = cell_grad_[gi + 0] * r[0] +
+                                cell_grad_[gi + 1] * r[1] +
+                                cell_grad_[gi + 2] * r[2];
       const double ph = phi_[5 * ic + static_cast<std::size_t>(m)];
-      return val + ph * gn * signed_dist;
+      return qc + ph * (one_minus_kappa * grad_dot_r + half_kappa * (qn - qc));
     };
     Primitive w{};
-    w.rho = comp(0, q.rho);
-    w.u = comp(1, q.u);
-    w.v = comp(2, q.v);
-    w.w = comp(3, q.w);
-    w.p = comp(4, q.p);
+    w.rho = comp(0, q.rho, q_nb.rho);
+    w.u = comp(1, q.u, q_nb.u);
+    w.v = comp(2, q.v, q_nb.v);
+    w.w = comp(3, q.w, q_nb.w);
+    w.p = comp(4, q.p, q_nb.p);
     finish_and_check(w, gas, "muscl");
     return w;
   };
@@ -338,17 +350,29 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
-    qL_out[idx] = gas.to_conservative(extrap(f.owner, f.normal, f.d_owner));
-    qR_out[idx] = gas.to_conservative(extrap(f.neighbour, f.normal, -f.d_neighbour));
+    const std::size_t il = static_cast<std::size_t>(f.owner);
+    const std::size_t ir = static_cast<std::size_t>(f.neighbour);
+    const double* xL = &mesh.cell_centroid[3 * il];
+    const double* xR = &mesh.cell_centroid[3 * ir];
+    const double rL[3] = {f.centroid[0] - xL[0], f.centroid[1] - xL[1], f.centroid[2] - xL[2]};
+    const double rR[3] = {f.centroid[0] - xR[0], f.centroid[1] - xR[1], f.centroid[2] - xR[2]};
+    qL_out[idx] = gas.to_conservative(extrap(f.owner, prim_[ir], rL));
+    qR_out[idx] = gas.to_conservative(extrap(f.neighbour, prim_[il], rR));
   }
 
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
     const std::size_t ib = static_cast<std::size_t>(pp.face_b);
+    const std::size_t il = static_cast<std::size_t>(pp.cell_a);
+    const std::size_t ir = static_cast<std::size_t>(pp.cell_b);
     const FaceGeom& fa = mesh.faces[ia];
     const FaceGeom& fb = mesh.faces[ib];
-    qL_out[ia] = gas.to_conservative(extrap(pp.cell_a, fa.normal, fa.d_owner));
-    qR_out[ia] = gas.to_conservative(extrap(pp.cell_b, fb.normal, fb.d_owner));
+    const double* xL = &mesh.cell_centroid[3 * il];
+    const double* xR = &mesh.cell_centroid[3 * ir];
+    const double rL[3] = {fa.centroid[0] - xL[0], fa.centroid[1] - xL[1], fa.centroid[2] - xL[2]};
+    const double rR[3] = {fb.centroid[0] - xR[0], fb.centroid[1] - xR[1], fb.centroid[2] - xR[2]};
+    qL_out[ia] = gas.to_conservative(extrap(pp.cell_a, prim_[ir], rL));
+    qR_out[ia] = gas.to_conservative(extrap(pp.cell_b, prim_[il], rR));
   }
 }
 

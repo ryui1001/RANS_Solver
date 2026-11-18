@@ -152,6 +152,7 @@ int main() {
                                       100000.0 + 2000.0 * x, 0.0, 0.0});
   }
   MusclReconstructor muscl_vk(std::make_unique<VenkatakrishnanLimiter>(1.0));
+  GATE_CHECK(muscl_vk.kappa() == 0.0);
   std::vector<Conservative> qL, qR;
   muscl_vk.reconstruct_faces(lmesh, gas, lstates, qL, qR);
   for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
@@ -164,6 +165,22 @@ int main() {
     GATE_CHECK(std::fabs(wR.rho - (1.0 + 0.5 * xf)) < 1e-13);
     GATE_CHECK(std::fabs(wL.u - (20.0 + 10.0 * xf)) < 1e-12);
     GATE_CHECK(std::fabs(wR.p - (100000.0 + 2000.0 * xf)) < 1e-9);
+  }
+  for (const double kappa_val : {1.0 / 3.0, 1.0, -1.0}) {
+    MusclReconstructor muscl_k(std::make_unique<VenkatakrishnanLimiter>(1.0), kappa_val);
+    GATE_CHECK(std::fabs(muscl_k.kappa() - kappa_val) < 1e-15);
+    muscl_k.reconstruct_faces(lmesh, gas, lstates, qL, qR);
+    for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
+      const FaceGeom& f = lmesh.faces[static_cast<std::size_t>(fi)];
+      if (f.owner == 0 || f.neighbour == lmesh.n_cells - 1) continue;
+      const Primitive wL = gas.to_primitive(qL[static_cast<std::size_t>(fi)]);
+      const Primitive wR = gas.to_primitive(qR[static_cast<std::size_t>(fi)]);
+      const double xf = f.centroid[0];
+      GATE_CHECK(std::fabs(wL.rho - (1.0 + 0.5 * xf)) < 1e-13);
+      GATE_CHECK(std::fabs(wR.rho - (1.0 + 0.5 * xf)) < 1e-13);
+      GATE_CHECK(std::fabs(wL.u - (20.0 + 10.0 * xf)) < 1e-12);
+      GATE_CHECK(std::fabs(wR.p - (100000.0 + 2000.0 * xf)) < 1e-9);
+    }
   }
 
   // 2. Step jump boundedness: strict VK(0.0) gives 0 new extrema; VK-eps(1.0) keeps overshoot O(h^3)

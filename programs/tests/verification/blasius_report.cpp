@@ -343,7 +343,8 @@ std::string build_blasius_acceptance_json(
     const BlasiusCond& c, const IdealGas& gas, const std::string& scheme_name,
     const std::string& dataset_dir, double cfl_init, long long max_steps,
     bool quick, bool grid_seq, double freestream_rel,
-    std::vector<BlasiusGridResult>& grids) {
+    std::vector<BlasiusGridResult>& grids,
+    const std::string& recon_name, double recon_kappa) {
   const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, grids);
 
   double d1_u = 0.0, d2_u = 0.0, d1_cf = 0.0, d2_cf = 0.0, p_obs_u = 0.0, p_obs_cf = 0.0;
@@ -403,7 +404,11 @@ std::string build_blasius_acceptance_json(
     << "\"solver\":{\"M\":" << c.M << ",\"p_inf\":" << c.p << ",\"T_inf\":" << c.T
     << ",\"U_inf\":" << c.U << ",\"rho_inf\":" << c.rho << ",\"nu\":" << c.nu
     << ",\"L\":" << c.L << ",\"Re_L\":" << c.ReL << ",\"scheme\":\"" << scheme_name << "\""
-    << ",\"reconstruction\":\"Upwind4\",\"local_time\":true,\"cfl\":" << cfl_init
+    << ",\"reconstruction\":\"" << json_escape(recon_name) << "\"";
+  if (recon_name == "MUSCL" || recon_name == "muscl") {
+    s << ",\"kappa\":" << recon_kappa;
+  }
+  s << ",\"local_time\":true,\"cfl\":" << cfl_init
     << ",\"residual_tol\":1e-8,\"max_steps\":" << max_steps
     << ",\"grid_sequencing\":" << B(grid_seq && grids.size() > 1) << "},"
     << "\"reference\":{\"dir\":\"" << json_escape(meta.ref_dir) << "\""

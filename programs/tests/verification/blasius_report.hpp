@@ -140,6 +140,7 @@ std::string build_blasius_acceptance_json(
     const BlasiusCond& c, const IdealGas& gas, const std::string& scheme_name,
     const std::string& dataset_dir, double cfl_init, long long max_steps,
     bool quick, bool grid_seq, double freestream_rel,
-    std::vector<BlasiusGridResult>& grids);
+    std::vector<BlasiusGridResult>& grids,
+    const std::string& recon_name = "MUSCL", double recon_kappa = 1.0 / 3.0);
 
 }  // namespace rans::verif

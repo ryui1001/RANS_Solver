@@ -1,15 +1,18 @@
 #pragma once
 // ============================================================================
 // ① 役割 (Role):
-//    面状態再構成（1次風上、4次精度片側風上、MUSCL2 + 制限関数）の抽象 API および部品群。
+//    面状態再構成（1次風上、4次精度片側風上、一般化 κ-MUSCL + 制限関数）の抽象 API および部品群。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - class rans::Reconstructor: reconstruct_faces() (全内面・周期面一括再構成)
 //    - class rans::FirstOrderReconstructor
 //    - class rans::Upwind4Reconstructor (4次片側増分式 + 接触不連続センサ)
-//    - class rans::MusclReconstructor (最小二乗勾配 + SlopeLimiter + 面法線外挿)
+//    - class rans::MusclReconstructor (最小二乗勾配 + SlopeLimiter + 一般化 κ-スキーム):
+//      q_{f,L} = q_L + φ_L [ (1 - κ)(∇q)_L·r_L + (κ/2)(q_R - q_L) ]
+//      q_{f,R} = q_R + φ_R [ (1 - κ)(∇q)_R·r_R + (κ/2)(q_L - q_R) ]
+//      (κ=0: MUSCL2線形外挿, κ=1/3: 3次風上バイアス, κ=1: 中心差分, κ=-1: 2次完全風上)
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.1, §4.2, §7.1
-//    - 立石敦 博士論文 (2015) 第4章 §4.1.2
+//    - 立石敦 博士論文 (2015) 第4章 §4.1.2 (van Leer / Blazek 一般化 κ-スキーム)
 // ============================================================================
 #include <array>
 #include <memory>
@@ -64,7 +67,10 @@ class Upwind4Reconstructor final : public Reconstructor {
 class MusclReconstructor final : public Reconstructor {
  public:
   explicit MusclReconstructor(std::unique_ptr<SlopeLimiter> limiter,
+                              double kappa = 0.0,
                               bool upwind_bound = false);
+
+  double kappa() const { return kappa_; }
 
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,
                          const StateField& states,
@@ -81,6 +87,7 @@ class MusclReconstructor final : public Reconstructor {
   void ensure_cache(const Mesh& mesh);
 
   std::unique_ptr<SlopeLimiter> limiter_;
+  double kappa_;
   bool upwind_bound_;
   const Mesh* cached_mesh_ = nullptr;
   long long cached_cells_ = -1;
