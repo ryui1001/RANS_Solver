@@ -31,6 +31,11 @@ struct NewtonKrylovConfig {
   // GmresConfig::parallel_reductions を強制 on にする。丸め順が変わるため
   // Arnoldi の収束経路が変わりうる → 既定 false）。
   bool gmres_parallel = false;
+  // Task 9 (opt-in): true のとき LineSgsPreconditioner の build（列組立・Block-Thomas
+  // 分解）と streamwise でない apply の列求解を列単位並列化する。列間独立・列内演算順
+  // 不変なので ON/OFF でビット一致（Task 8 の GMRES dot と違い丸め順は変わらない）。
+  // streamwise（既定）の x 方向 Line-GS は列が結合するため逐次のまま。
+  bool line_parallel = false;
   bool use_eisenstat_walker = true;
   int cd_mode = -1;  // -1: auto hybrid FD/CD, 0: FD only, 1: CD only
   double eps_rel_fd = 1e-7;

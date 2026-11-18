@@ -299,9 +299,9 @@ Expected: 全 `task6_t*.json` の `residual_checksum` と `state_checksum` が**
 - Consumes: `LineSgsPreconditioner` の既存の構造検出（`cell±nx` が y 隣接）
 - Produces: `apply` の壁法線列求解を `parallel_for`（列単位）で回す。x 方向の前後進 Gauss–Seidel は逐次のまま。`mutable` な `line_work_` / `line_rhs_scratch_` / `line_sol_scratch_` は**スレッド別 scratch** に置き換える（データ競合の除去）。
 
-- [ ] **Step 1: 既存の逐次経路で `line_sgs` 前処理の $P^{-1}y$ を 1 件保存（参照値）**
-- [ ] **Step 2: 列並列化を実装し、参照値と `1e-14` 相対以内に一致することを確認**
-- [ ] **Step 3: 速度記録・`ctest` 全件 pass・コミット** `perf: parallelize line-SGS preconditioner along wall-normal lines`
+- [x] **Step 1: 既存の逐次経路で `line_sgs` 前処理の $P^{-1}y$ を 1 件保存（参照値）**
+- [x] **Step 2: 列並列化を実装し、参照値と `1e-14` 相対以内に一致することを確認**
+- [x] **Step 3: 速度記録・`ctest` 全件 pass・コミット** `perf: parallelize line-SGS preconditioner along wall-normal lines`
 
 ---
 

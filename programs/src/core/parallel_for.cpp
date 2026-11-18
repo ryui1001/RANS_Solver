@@ -118,4 +118,23 @@ void parallel_for(long long begin, long long end, const std::function<void(long 
   for (long long i = 0; i < n; ++i) body(begin + i);
 }
 
+// Task 9: 1 件が重い（Line-SGS の 1 列 = ny×(5x5 Block-Thomas) でおよそ 10^5 flops）
+// ループ用。件数ヒューリスティクス（kMinTasksPerThread）は軽量タスク前提のため
+// ここでは使わず max_threads() をそのまま使う。body(i) が添字 i 専用のデータだけ
+// 触す前提は parallel_for と同じ → 結果はスレッド数非依存。
+void parallel_for_heavy(long long begin, long long end,
+                        const std::function<void(long long)>& body) {
+  const long long n = end - begin;
+  if (n <= 0) return;
+#ifdef RANS_HAVE_OPENMP
+  const int nt = max_threads();
+  if (nt > 1) {
+#pragma omp parallel for schedule(static) num_threads(nt)
+    for (long long i = 0; i < n; ++i) body(begin + i);
+    return;
+  }
+#endif
+  for (long long i = 0; i < n; ++i) body(begin + i);
+}
+
 }  // namespace rans

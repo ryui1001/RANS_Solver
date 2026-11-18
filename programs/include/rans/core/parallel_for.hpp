@@ -11,6 +11,10 @@
 //      kMinTasksPerThread 件」の下限で抑えた実効スレッド数（チーム作成オーバーヘッド対策）
 //    - void parallel_for(begin, end, body): body(i) を [begin, end) で呼ぶ
 //      （ OpenMP 無効構成では逐次ループにフォールバック）
+//    - void parallel_for_heavy(begin, end, body): 同上だが kMinTasksPerThread
+//      の減スレッドを適用しない（タスク数が少ないが 1 件が重い Loop 用。
+//      Task 9 の Line-SGS 列求解のように 48〜128 列 × 1 列 25 万 flops 規模では
+//      件数ヒューリスティクスが誤作動するため）
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/s5_perf_design.md §5 A5 / §6
 //    - docs/superpowers/plans/2026-11-19-s5-performance.md Task 6
@@ -31,6 +35,8 @@ int max_threads();
 void set_thread_env(int n_threads);
 int effective_threads(long long n_tasks);
 void parallel_for(long long begin, long long end, const std::function<void(long long)>& body);
+void parallel_for_heavy(long long begin, long long end,
+                        const std::function<void(long long)>& body);
 
 // ホットループ用テンプレート版（face 単位など呼出回数が多い箇所は std::function の
 // 間接呼び出しが数 % のオーバーヘッドになるため、型を固定したまま展開できるようにする）。

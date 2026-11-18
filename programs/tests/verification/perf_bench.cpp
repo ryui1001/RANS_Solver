@@ -69,6 +69,7 @@ struct Options {
   double cfl = 8.0;
   int gmres_max = 120;
   bool gmres_parallel = false;
+  bool line_parallel = false;
   std::string out;
 };
 
@@ -128,6 +129,8 @@ bool parse_args(int argc, char** argv, Options& o) {
       o.gmres_max = static_cast<int>(num);
     } else if (arg == "--gmres-parallel") {
       o.gmres_parallel = true;
+    } else if (arg == "--line-parallel") {
+      o.line_parallel = true;
     } else if (arg == "--out") {
       if (!take_string(i, o.out)) return false;
     } else {
@@ -294,6 +297,7 @@ Measurement measure_newton(const Case& k, const Options& o) {
     nk.gmres.restart = o.gmres_max;
     nk.gmres.max_iter = o.gmres_max;
     nk.gmres_parallel = o.gmres_parallel || env_or("RANS_GMRES_PARALLEL", "") == "1";
+    nk.line_parallel = o.line_parallel || env_or("RANS_LINE_PARALLEL", "") == "1";
     auto integrator = std::make_unique<NewtonKrylovIntegrator>(nk);
     NewtonKrylovIntegrator* probe = integrator.get();
     Solver solver(k.mesh, k.gas, make_equation_system(k.mesh, k.c, o, o.cfl),
@@ -355,6 +359,10 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   os << "  \"gmres_parallel\": " << (o.gmres_parallel || env_or("RANS_GMRES_PARALLEL", "") == "1"
                                             ? "true"
                                             : "false")
+     << ",\n";
+  os << "  \"line_parallel\": " << (o.line_parallel || env_or("RANS_LINE_PARALLEL", "") == "1"
+                                          ? "true"
+                                          : "false")
      << ",\n";
   os << "  \"steps\": " << o.steps << ",\n";
   os << "  \"warm\": " << o.warm << ",\n";

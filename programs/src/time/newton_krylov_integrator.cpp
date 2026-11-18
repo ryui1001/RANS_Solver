@@ -132,7 +132,15 @@ double eisenstat_walker_eta(double norm, double prev_norm, double gamma,
 NewtonKrylovIntegrator::NewtonKrylovIntegrator(
     NewtonKrylovConfig cfg, std::unique_ptr<NewtonPreconditioner> precond)
     : cfg_(cfg),
-      precond_(precond ? std::move(precond) : std::make_unique<LineSgsPreconditioner>()) {}
+      precond_(precond ? std::move(precond) : std::make_unique<LineSgsPreconditioner>()) {
+  // Task 9 (opt-in): 前処理器が LineSgsPreconditioner のときだけ列並列を有効化。
+  // BlockJacobi フォールバック（非構造）やそれ以外の前処理器には影響しない。
+  if (cfg_.line_parallel) {
+    if (auto* ls = dynamic_cast<LineSgsPreconditioner*>(precond_.get())) {
+      ls->set_parallel_columns(true);
+    }
+  }
+}
 
 void NewtonKrylovIntegrator::begin_run() {
   residual0_ = -1.0;

@@ -552,3 +552,71 @@ probe 内訳（512×192・t1・一時計測コード、撤去済み）: inviscid
 
 - `ctest --test-dir build` = 8/8 pass（gate/blasius は既定 OFF のため経路不変）。
 - 計測 JSON: `results/S5/perf/task8/`・`ab_task8_*.json`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 9 — Line-SGS 前処理の壁法線列並列化（opt-in・既定 OFF）
+
+### 変更内容
+
+- `LineSgsPreconditioner::set_parallel_columns(bool)`（既定 false・opt-in）を追加。
+  true のとき (1) `build()` の列組立＋Block-Thomas 分解ループ（列数 nx、1 列
+  ≈ 10^5 flops の重いタスク）と (2) `streamwise_sgs=false` の `apply_raw()` の壁法線
+  列求解を列単位 `parallel_for_heavy` で並列化する。
+- **streamwise（既定）の x 方向前後進 Gauss-Seidel は列が結合するため逐次保留**
+  （計画どおり。x 方向の並列化は B3/波面または Task 10 の接線線形側で扱う）。
+- 従来 mutable メンバだった `line_work_/line_rhs_scratch_/line_sol_scratch_/
+  b_l_u_scratch_` を `.cpp` の `thread_local LineScratch`（スレッド別）へ移行。
+  共有 mutable スクラッチは列並列時のデータ競合源であり、列内の演算順序は
+  従来と完全に同じまま競合だけを除去した。
+- `parallel_for_heavy()` を `parallel_for` に追加（`kMinTasksPerThread=4096` の
+  減スレッドヒューリスティクスは 1 件が重い列求解で誤作動するため適用しない）。
+- `NewtonKrylovConfig::line_parallel`（既定 false）と perf_bench の
+  `--line-parallel` / 環境変数 `RANS_LINE_PARALLEL=1` を追加（ABBA 計測用）。
+  前処理器が `LineSgsPreconditioner` のときだけ有効化（BlockJacobi フォールバック不変）。
+
+### 数値一致（before = Task 8 完了時 HEAD `3f93f18` を /tmp に展開してビルド）
+
+Task 8（GMRES dot）と違い、**列並列は丸め順序を変えない**（列が互いに独立で
+列内 Thomas の演算順も不変）ため、opt-in ON でもビット一致を要求できた:
+
+| 条件（48×32 flat plate・Lcg 固定 rhs） | 結果 |
+|---|---|
+| streamwise ON × 列並列 OFF（逐次参照値 $P^{-1}y$ と比較） | **ビット一致** |
+| streamwise ON × 列並列 ON | **ビット一致**（build 列分解のみ並列） |
+| streamwise OFF × 列並列 OFF / ON | 参照値と**ビット一致** |
+| 列並列 ON のスレッド数非依存（t1 vs t6・streamwise ON/OFF 両方） | **ビット一致** |
+| perf_bench 既定 OFF 4 条件 vs before | 3 値とも**ビット一致**（mutable→thread_local 移行のみ） |
+| ABBA paired の `checksum_equal`（両ケース） | **true** |
+
+### 速度実測
+
+probe 単体（128×96・RANS_THREADS=6・同一バイナリで par0/par1 切替）:
+
+| ループ | OFF | ON | 比 |
+|---|---|---|---|
+| build（列組立＋Block-Thomas 分解） | 22.63 ms | 14.33 ms | **1.58×** |
+| apply（streamwise OFF: 列求解のみ） | 0.375 ms | 0.073 ms | **5.13×** |
+| apply（streamwise ON: x-GS 逐次） | 1.183 ms | 1.171 ms | 中立（設計どおり逐次） |
+
+paired ABBA（node3・同一バイナリ env 切替・`newton` モード）:
+
+| ケース | median | min–max |
+|---|---|---|
+| newton 128×96（GMRES 支配） | 1.018× | 0.992–1.028 |
+| newton 48×36 | 1.003× | 0.996–1.081 |
+
+### 判定（計画 Task 9 Step 3）
+
+- 列並列そのものは build 1.58×・apply 5.13× の実効があるが、既定の newton 配線
+  （streamwise ON）では 1 step あたり build 1 回・apply は x-GS 逐次のままのため、
+  end-to-end では ±3% 以内（中立）に留まる。**基準の誇張申告はしない**。
+- 既定 OFF を維持（既定は従来と完全同一コード経路）。streamwise apply の逐次性が
+  newton 前処理コストの主残存であり、そこは Task 10（$Jv$ 接線線形）〜 B3（波面
+  Line-SGS）の領域と判断して本 Task では計画どおり逐次保留とする。
+- 数値リスクゼロ（全条件ビット一致）なので、列並列 ON を使った運用
+  （`--line-parallel` / `RANS_LINE_PARALLEL=1`）は直ちに可能。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。
+- 計測 JSON: `results/S5/perf/task9/`・`ab_task9_*.json`・
+  `results/S5/perf/task9/probe_timing_128x96.txt`（非登録）。
