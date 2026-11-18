@@ -216,12 +216,51 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
   return r;
 }
 
+void append_blasius_field_json(std::ostream& s, const Mesh& mesh, const IdealGas& gas,
+                               const BlasiusCond& c, const StateField& states,
+                               int nx, int ny) {
+  const std::size_t n = static_cast<std::size_t>(mesh.n_cells);
+  if (n != static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) ||
+      states.size() != n || mesh.cell_centroid.size() != 3 * n) {
+    throw SolverError(ErrCode::CountMismatch,
+                      "cell count mismatch in field JSON export",
+                      "append_blasius_field_json");
+  }
+  const double q_inf = 0.5 * c.rho * c.U * c.U;
+  std::vector<double> cell_x(n), cell_y(n), u_over_U(n), v_over_U(n), cp(n), p_over_pinf(n);
+  for (std::size_t ci = 0; ci < n; ++ci) {
+    const Primitive w = gas.to_primitive(states[ci], static_cast<long long>(ci));
+    cell_x[ci] = mesh.cell_centroid[3 * ci + 0];
+    cell_y[ci] = mesh.cell_centroid[3 * ci + 1];
+    u_over_U[ci] = w.u / c.U;
+    v_over_U[ci] = w.v / c.U;
+    cp[ci] = (w.p - c.p) / q_inf;
+    p_over_pinf[ci] = w.p / c.p;
+  }
+  auto write_arr = [&](const char* key, const std::vector<double>& vals) {
+    s << ",\"" << key << "\":[";
+    for (std::size_t i = 0; i < vals.size(); ++i) {
+      if (i > 0) s << ",";
+      s << vals[i];
+    }
+    s << "]";
+  };
+  s << ",\"field_nx\":" << nx << ",\"field_ny\":" << ny;
+  write_arr("cell_x", cell_x);
+  write_arr("cell_y", cell_y);
+  write_arr("field_u_over_U", u_over_U);
+  write_arr("field_v_over_U", v_over_U);
+  write_arr("field_cp", cp);
+  write_arr("field_p_over_pinf", p_over_pinf);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   bool quick = false;
   bool acceptance_mode = false;
   bool grid_seq = true;
+  bool emit_field = true;
   std::string visc_mode = "constant";
   std::string flux_mode = "roe";
   std::string solver_mode = "newton";
@@ -236,6 +275,8 @@ int main(int argc, char** argv) {
     const std::string arg = argv[i];
     if (arg == "--quick") { quick = true; nx = 24; ny = 16; steps = 30; solver_mode = "lusgs"; }
     else if (arg == "--acceptance") { acceptance_mode = true; }
+    else if (arg == "--field") { emit_field = true; }
+    else if (arg == "--no-field") { emit_field = false; }
     else if (arg == "--no-grid-seq") { grid_seq = false; }
     else if (arg == "--viscosity" && i + 1 < argc) visc_mode = argv[++i];
     else if (arg == "--flux" && i + 1 < argc) flux_mode = argv[++i];
@@ -296,14 +337,17 @@ int main(int argc, char** argv) {
   }
 
   std::vector<BlasiusGridResult> single;
+  GridSeed single_seed;
   single.push_back(run_one_grid(
-      nx, ny, c, gas, flux_mode, visc_mode, solver_mode, cfl, steps, warm, nullptr, nullptr));
+      nx, ny, c, gas, flux_mode, visc_mode, solver_mode, cfl, steps, warm, nullptr,
+      emit_field ? &single_seed : nullptr));
   const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, single);
   const BlasiusGridResult& r = single[0];
   std::ostringstream js;
   js << std::setprecision(17)
      << "{\"stage\":\"Blasius\",\"quick\":" << (quick ? "true" : "false")
      << ",\"nx\":" << r.nx << ",\"ny\":" << r.ny
+     << ",\"L\":" << c.L << ",\"M\":" << c.M << ",\"Re_L\":" << c.ReL
      << ",\"solver\":\"" << r.solver << "\",\"flux\":\"" << flux_mode
      << "\",\"viscosity\":\"" << visc_mode << "\",\"steps\":" << r.steps
      << ",\"walltime\":" << r.walltime
@@ -316,6 +360,10 @@ int main(int argc, char** argv) {
      << ",\"e_max_u\":" << r.e_max_u << ",\"e_l2_u\":" << r.e_l2_u
      << ",\"e_max_cf\":" << r.e_max_cf << ",\"e_l2_cf\":" << r.e_l2_cf;
   append_blasius_profile_json(js, r);
+  if (emit_field) {
+    append_blasius_field_json(js, single_seed.mesh, gas, c, single_seed.states,
+                              single_seed.nx, single_seed.ny);
+  }
   js << "}";
   if (!out_path.empty()) {
     std::ofstream os(out_path);
