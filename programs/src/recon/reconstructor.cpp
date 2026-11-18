@@ -13,7 +13,11 @@
 // ============================================================================
 #include "rans/recon/reconstructor.hpp"
 
+#include <atomic>
 #include <cmath>
+#include <exception>
+
+#include "rans/core/parallel_for.hpp"
 
 namespace rans {
 namespace {
@@ -92,14 +96,15 @@ void FirstOrderReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas
 
   // 1 次風上は面状態 = 隣接セル値そのもの。prim は to_primitive_batch の出力なので
   // 流束側が従来自前で計算していた to_primitive(states[owner]) とビット一致する。
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+  // 出力は面別に一意 → 並列化してもスレッド数非依存・ビット一致。
+  parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
     qL_out[idx] = states[static_cast<std::size_t>(f.owner)];
     qR_out[idx] = states[static_cast<std::size_t>(f.neighbour)];
     wL_out[idx] = prim[static_cast<std::size_t>(f.owner)];
     wR_out[idx] = prim[static_cast<std::size_t>(f.neighbour)];
-  }
+  });
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
     qL_out[ia] = states[static_cast<std::size_t>(pp.cell_a)];
@@ -192,12 +197,20 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
     qR = gas.to_conservative(wR);
   };
 
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+  // 面別の出力のみ書く → 並列可。finish_and_check の例外は退避してループ後に再送出。
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
-    eval_pair(f.owner, f.neighbour, stencils_[idx], qL_out[idx], qR_out[idx],
-              wL_out[idx], wR_out[idx]);
-  }
+    try {
+      eval_pair(f.owner, f.neighbour, stencils_[idx], qL_out[idx], qR_out[idx],
+                wL_out[idx], wR_out[idx]);
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
+    }
+  });
+  if (eptr) std::rethrow_exception(eptr);
   for (std::size_t pi = 0; pi < mesh.periodic_pairs.size(); ++pi) {
     const PeriodicPair& pp = mesh.periodic_pairs[pi];
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
@@ -247,9 +260,10 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
   cell_grad_.assign(15 * nc, 0.0);
   phi_.assign(5 * nc, 1.0);
 
-  for (std::size_t c = 0; c < nc; ++c) {
+  // セル別の出力（cell_grad_[15c..15c+14]）が一意 → 並列化してもビット一致。
+  parallel_for(0, nc, [&](std::size_t c) {
     const LsStencil& gs = grad_stencils_[c];
-    if (gs.rank <= 0) continue;
+    if (gs.rank <= 0) return;
     const Primitive& qc = prim[c];
     double b[3][5] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
     for (std::size_t k = 0; k < gs.neighbours.size(); ++k) {
@@ -268,7 +282,7 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
             gs.inv[static_cast<std::size_t>(3 * i + 2)] * b[2][m];
       }
     }
-  }
+  });
 
   limiter_->compute_limiters(mesh, prim, cell_grad_, phi_);
   (void)upwind_bound_;
@@ -303,22 +317,31 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
     return w;
   };
 
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+  // 面別の出力のみ書く → 並列可。extrap 内の finish_and_check（非物理状態で
+  // NonPositiveState）は exception_ptr に退避してループ後に再送出する。
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
-    const std::size_t il = static_cast<std::size_t>(f.owner);
-    const std::size_t ir = static_cast<std::size_t>(f.neighbour);
-    const double* xL = &mesh.cell_centroid[3 * il];
-    const double* xR = &mesh.cell_centroid[3 * ir];
-    const double rL[3] = {f.centroid[0] - xL[0], f.centroid[1] - xL[1], f.centroid[2] - xL[2]};
-    const double rR[3] = {f.centroid[0] - xR[0], f.centroid[1] - xR[1], f.centroid[2] - xR[2]};
-    const Primitive wL = extrap(f.owner, prim[ir], rL);
-    const Primitive wR = extrap(f.neighbour, prim[il], rR);
-    wL_out[idx] = wL;
-    wR_out[idx] = wR;
-    qL_out[idx] = gas.to_conservative(wL);
-    qR_out[idx] = gas.to_conservative(wR);
-  }
+    try {
+      const std::size_t il = static_cast<std::size_t>(f.owner);
+      const std::size_t ir = static_cast<std::size_t>(f.neighbour);
+      const double* xL = &mesh.cell_centroid[3 * il];
+      const double* xR = &mesh.cell_centroid[3 * ir];
+      const double rL[3] = {f.centroid[0] - xL[0], f.centroid[1] - xL[1], f.centroid[2] - xL[2]};
+      const double rR[3] = {f.centroid[0] - xR[0], f.centroid[1] - xR[1], f.centroid[2] - xR[2]};
+      const Primitive wL = extrap(f.owner, prim[ir], rL);
+      const Primitive wR = extrap(f.neighbour, prim[il], rR);
+      wL_out[idx] = wL;
+      wR_out[idx] = wR;
+      qL_out[idx] = gas.to_conservative(wL);
+      qR_out[idx] = gas.to_conservative(wR);
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
+    }
+  });
+  if (eptr) std::rethrow_exception(eptr);
 
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);

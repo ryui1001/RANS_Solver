@@ -461,3 +461,49 @@ probe 内訳（512×192・t1・一時計測コード、撤去済み）: inviscid
   (a) 全面周期 128×64＋一様状態で残差総和が 1e-10×scale 以内（周期寄与の重複/欠損検出）、
   (b) 6 スレッド領域で `wR.rho=-1` → `ErrCode::NonPositiveState` が呼び出し元へ伝播。
 - 計測 JSON: `results/S5/perf/task6/`・`ab_task6_*.json`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 7 — 粘性・勾配・再構成・時間項のループ並列化（ビット一致）
+
+### 変更内容
+
+- `ResidualWorkspace` に `face_flux_visc` と `accumulate_viscous_to_cells()` を追加
+  （Task 6 の CSR 集約キャッシュを共用し、符号規約のみ逆: owner `-=` / neighbour `+=`。
+  `clear()` では 0 化しない — 集約が読む面は粘性カーネルが必ず書く契約）。
+- `ViscousTerm::accumulate()` の内面ループを 2-pass 化し面単位 `parallel_for` 化。
+  周期ペア（件数小・集約順の定義）と境界 BC 適用は逐次保留。
+- `LeastSquaresGradient::compute_gradients` のセルループ、`MusclReconstructor` の
+  セル勾配ループと面外挿ループ（recon ≈54ms/eval の本命）、`Upwind4Reconstructor`・
+  `FirstOrderReconstructor` の面ループを `parallel_for` 化（例外は exception_ptr 退避→再送出）。
+- `SteadyLocalTimeTerm` のセル別 Δt ループを並列化。面→セル最大集約と `dt_min` の
+  昇順 fmin 走査は逐次のまま（集約順の定義側。Task 7 計画 Review Focus #3/#5 準拠）。
+- `VenkatakrishnanLimiter` の minmax／phi 更新は計画どおり逐次保留（同一セルへ複数面が
+  書き込む shared reduction のため、並列化にはセル別面一覧への変更が必要＝次工程以降）。
+
+### 数値一致（before = Task 6 完了時 HEAD `5be400b` を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| `residual` 64×48・128×64（固定状態） | 3 値とも**ビット一致** |
+| `lusgs` 64×48・100 steps | 3 値とも**ビット一致** |
+| `newton` 48×36・GMRES 81 matvecs 同一 | 3 値とも**ビット一致** |
+| `lusgs` 256×96・スレッド数 1/2/3/6（並列経路発火規模） | 全チェックサム**完全一致** |
+
+- 並列化した全ループは「出力がセル別・面別に一意」な箇所のみ。加算列は従来の
+  面優先順（内面 face id 昇順→周期ペア出現順）を CSR で再現しているため無変更。
+
+### 速度実測（ABBA paired・node3=18-23,42-47 ピン・before=Task 6 完了時バイナリ）
+
+| 比較 | メッシュ | median | min–max |
+|---|---|---|---|
+| 既定（物理 6）vs Task 6 | residual 256×96 | **1.357×** | 1.313–1.385 |
+| 既定（物理 6）vs Task 6 | lusgs 256×96 | **1.259×** | 1.195–1.278 |
+| 既定（物理 6）vs Task 6 | residual 512×192 | **1.305×** | 1.286–1.351 |
+
+- Task 1 ベースラインからの累積: residual 256×96 が 29.05→19.12 ms/eval = **1.519×**。
+- Task 6 で効果の小さかった流束 2-pass 化は、recon（65%）が並列化されたことで
+  全体効果として発現（流束 1.45××recon 並列化の合成）。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。
+- 計測 JSON: `results/S5/perf/task7/`・`ab_task7_*.json`（非登録）。

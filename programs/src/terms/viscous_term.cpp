@@ -11,7 +11,11 @@
 #include "rans/terms/viscous_term.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <exception>
+
+#include "rans/core/parallel_for.hpp"
 
 namespace rans {
 namespace {
@@ -80,37 +84,48 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
 
   const double cv = gas.cv();
 
-  // 1. Interior faces
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+  // 1. Interior faces — 面ごとの独立評価のみ並列化（face_flux_visc に書く）。
+  //    セル残差への加算は accumulate_viscous_to_cells（Task 6 と同一の集約順）で行う。
+  //    check_finite_flux が投げ得るので exception_ptr に退避してループ後に再送出する。
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
     const std::size_t a = static_cast<std::size_t>(f.owner);
     const std::size_t b = static_cast<std::size_t>(f.neighbour);
-    double gu[3], gv[3], gw[3], gT[3];
-    for (int k = 0; k < 3; ++k) {
-      gu[k] = 0.5 * (grad_u_[3 * a + static_cast<std::size_t>(k)] + grad_u_[3 * b + static_cast<std::size_t>(k)]);
-      gv[k] = 0.5 * (grad_v_[3 * a + static_cast<std::size_t>(k)] + grad_v_[3 * b + static_cast<std::size_t>(k)]);
-      gw[k] = 0.5 * (grad_w_[3 * a + static_cast<std::size_t>(k)] + grad_w_[3 * b + static_cast<std::size_t>(k)]);
-      gT[k] = 0.5 * (grad_T_[3 * a + static_cast<std::size_t>(k)] + grad_T_[3 * b + static_cast<std::size_t>(k)]);
+    try {
+      double gu[3], gv[3], gw[3], gT[3];
+      for (int k = 0; k < 3; ++k) {
+        gu[k] = 0.5 * (grad_u_[3 * a + static_cast<std::size_t>(k)] + grad_u_[3 * b + static_cast<std::size_t>(k)]);
+        gv[k] = 0.5 * (grad_v_[3 * a + static_cast<std::size_t>(k)] + grad_v_[3 * b + static_cast<std::size_t>(k)]);
+        gw[k] = 0.5 * (grad_w_[3 * a + static_cast<std::size_t>(k)] + grad_w_[3 * b + static_cast<std::size_t>(k)]);
+        gT[k] = 0.5 * (grad_T_[3 * a + static_cast<std::size_t>(k)] + grad_T_[3 * b + static_cast<std::size_t>(k)]);
+      }
+      const double uf = 0.5 * (prim[a].u + prim[b].u);
+      const double vf = 0.5 * (prim[a].v + prim[b].v);
+      const double wf = 0.5 * (prim[a].w + prim[b].w);
+      const double mu_f = 0.5 * (mu_eff_[a] + mu_eff_[b]);
+      const double kappa_f = 0.5 * (kappa_eff_[a] + kappa_eff_[b]);
+      const Flux5 fv = eval_viscous_face(f.normal, f.area, gu, gv, gw, gT, uf, vf, wf, mu_f, kappa_f);
+      ws.face_flux_visc[idx] = fv;
+
+      const double rho_f = 0.5 * (prim[a].rho + prim[b].rho);
+      const double d_on = f.d_owner + f.d_neighbour;
+      const double nu_eff = std::fmax((4.0 / 3.0) * mu_f / rho_f, kappa_f / (rho_f * cv));
+      ws.face_spec_rad[idx] += 2.0 * nu_eff * f.area / d_on;
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
     }
-    const double uf = 0.5 * (prim[a].u + prim[b].u);
-    const double vf = 0.5 * (prim[a].v + prim[b].v);
-    const double wf = 0.5 * (prim[a].w + prim[b].w);
-    const double mu_f = 0.5 * (mu_eff_[a] + mu_eff_[b]);
-    const double kappa_f = 0.5 * (kappa_eff_[a] + kappa_eff_[b]);
-    const Flux5 fv = eval_viscous_face(f.normal, f.area, gu, gv, gw, gT, uf, vf, wf, mu_f, kappa_f);
-    ws.residual[a] -= fv;
-    ws.residual[b] += fv;
+  });
+  if (eptr) std::rethrow_exception(eptr);
 
-    const double rho_f = 0.5 * (prim[a].rho + prim[b].rho);
-    const double d_on = f.d_owner + f.d_neighbour;
-    const double nu_eff = std::fmax((4.0 / 3.0) * mu_f / rho_f, kappa_f / (rho_f * cv));
-    ws.face_spec_rad[idx] += 2.0 * nu_eff * f.area / d_on;
-  }
-
-  // 2. Periodic pairs
+  // 2. Periodic pairs（面数が小さく集約順の定義そのものなので逐次のまま）
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    if (pp.cell_a == pp.cell_b) continue;
+    if (pp.cell_a == pp.cell_b) {
+      ws.face_flux_visc[static_cast<std::size_t>(pp.face_a)] = Flux5{};
+      continue;
+    }
     const std::size_t a = static_cast<std::size_t>(pp.cell_a);
     const std::size_t b = static_cast<std::size_t>(pp.cell_b);
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
@@ -130,8 +145,7 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     const double mu_f = 0.5 * (mu_eff_[a] + mu_eff_[b]);
     const double kappa_f = 0.5 * (kappa_eff_[a] + kappa_eff_[b]);
     const Flux5 fv = eval_viscous_face(fa.normal, fa.area, gu, gv, gw, gT, uf, vf, wf, mu_f, kappa_f);
-    ws.residual[a] -= fv;
-    ws.residual[b] += fv;
+    ws.face_flux_visc[ia] = fv;
 
     const double rho_f = 0.5 * (prim[a].rho + prim[b].rho);
     const double d_on = fa.d_owner + fb.d_owner;
@@ -140,6 +154,9 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     ws.face_spec_rad[ia] += lv;
     ws.face_spec_rad[ib] += lv;
   }
+
+  // セル集約（内面 face id 昇順 → 周期ペア出現順 = 変更前の面優先順と同一）。
+  ws.accumulate_viscous_to_cells(mesh);
 
   // 3. Boundary patches + boundary viscous spectral radius
   wall_measures_.clear();

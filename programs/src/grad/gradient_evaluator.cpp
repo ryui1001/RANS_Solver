@@ -14,6 +14,8 @@
 // ============================================================================
 #include "rans/grad/gradient_evaluator.hpp"
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
 
 LeastSquaresGradient::LeastSquaresGradient(const Mesh& mesh) : n_cells_(mesh.n_cells) {
@@ -35,9 +37,10 @@ void LeastSquaresGradient::compute_gradients(const Mesh& mesh, std::span<const P
   grad_w.assign(3 * nc, 0.0);
   grad_T.assign(3 * nc, 0.0);
 
-  for (std::size_t c = 0; c < nc; ++c) {
+  // セルごとの出力（grad_*[3c..3c+2]）が一意なのでスレッド数非依存・ビット一致。
+  parallel_for(0, nc, [&](std::size_t c) {
     const LsStencil& st = stencils_[c];
-    if (st.rank <= 0) continue;
+    if (st.rank <= 0) return;
     const Primitive& qc = prim[c];
     double b[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
     for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
@@ -55,7 +58,7 @@ void LeastSquaresGradient::compute_gradients(const Mesh& mesh, std::span<const P
                     st.inv[static_cast<std::size_t>(3 * i + 2)] * b[2][m];
       }
     }
-  }
+  });
 }
 
 }  // namespace rans

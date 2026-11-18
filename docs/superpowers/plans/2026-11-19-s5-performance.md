@@ -264,11 +264,11 @@ Expected: 全 `task6_t*.json` の `residual_checksum` と `state_checksum` が**
   （Task 6 と同じ集約規約）で行う。スペクトル半径の加算は面ごとの単一代入なので並列で安全。
 - `LeastSquaresGradient::compute_gradients` のセルループ、`SteadyLocalTimeTerm` の面→セル max 集約（**これは並列化しない**：セル別最大は owner 側で固定順にする必要があるため、面ループを x 方向・y 方向に分けず逐次のままにし、セル単位の $\Delta t$ 計算だけを `parallel_for` する）、`VenkatakrishnanLimiter` の `q_min/q_max` 近傍更新も**逐次のまま**（Review Focus #3）。
 
-- [ ] **Step 1: 変更前チェックサム保存**（`task7_before.json`）
-- [ ] **Step 2: 上記方針で並列化**（「出力がセル別・面別で一意なループだけ並列化する」規約を守る。迷ったら逐次を残す）
-- [ ] **Step 3: スレッド数非依存の確認**（Task 6 Step 3 と同じループを `--mode lusgs --nx 64 --ny 48 --steps 100` で実行し、`state_checksum` 一致）
-- [ ] **Step 4: 速度記録と ctest 全件 pass**
-- [ ] **Step 5: コミット** `perf: parallelize viscous, gradient and time-term batch loops with fixed-order reduction`
+- [x] **Step 1: 変更前チェックサム保存**（`task7_before.json`）
+- [x] **Step 2: 上記方針で並列化**（「出力がセル別・面別で一意なループだけ並列化する」規約を守る。迷ったら逐次を残す）
+- [x] **Step 3: スレッド数非依存の確認**（Task 6 Step 3 と同じループを `--mode lusgs --nx 64 --ny 48 --steps 100` で実行し、`state_checksum` 一致）
+- [x] **Step 4: 速度記録と ctest 全件 pass**
+- [x] **Step 5: コミット** `perf: parallelize viscous, gradient and time-term batch loops with fixed-order reduction`
 
 ---
 

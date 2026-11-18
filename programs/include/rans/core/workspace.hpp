@@ -21,6 +21,7 @@ struct Mesh;
 struct ResidualWorkspace {
   std::vector<Flux5> residual;
   std::vector<Flux5> face_flux;
+  std::vector<Flux5> face_flux_visc;
   std::vector<double> face_spec_rad;
   std::vector<double> cell_diag_add;
   std::vector<double> cell_dt;
@@ -40,6 +41,10 @@ struct ResidualWorkspace {
   // 集約順はセル c 昇順、c の面は従来と同一順（内面 face id 昇順 → 周期ペア）なので
   // スレッド数に依存せずビット一致する。周期面の寄与は face_a 側で 1 度だけ。
   void accumulate_interior_to_cells(const Mesh& mesh);
+
+  // Task 7: 粘性流束の集約。符号規約だけ逆（owner -= fv / neighbour += fv）で、
+  // 加算列は accumulate_interior_to_cells と同一（内面 face id 昇順 → 周期ペア出現順）。
+  void accumulate_viscous_to_cells(const Mesh& mesh);
 
   double l2_norm(const Mesh& mesh) const;
   double linf_norm(const Mesh& mesh) const;

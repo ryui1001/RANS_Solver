@@ -26,6 +26,7 @@ void ResidualWorkspace::resize(long long n_cells, long long n_faces) {
   }
   residual.resize(static_cast<std::size_t>(n_cells));
   face_flux.resize(static_cast<std::size_t>(n_faces));
+  face_flux_visc.resize(static_cast<std::size_t>(n_faces));
   face_spec_rad.resize(static_cast<std::size_t>(n_faces));
   cell_diag_add.resize(static_cast<std::size_t>(n_cells));
   cell_dt.resize(static_cast<std::size_t>(n_cells));
@@ -35,9 +36,9 @@ void ResidualWorkspace::resize(long long n_cells, long long n_faces) {
 
 void ResidualWorkspace::clear() {
   std::fill(residual.begin(), residual.end(), Flux5{});
-  // face_flux は 0 化しない: 集約（accumulate_interior_to_cells）が読む内面・周期面
-  // エントリは流束カーネルが毎回必ず書く契約（Task 6 2-pass 化）。0 化は毎評価
-  // n_faces×40B の無駄な memset になるため意図的に省略している。
+  // face_flux / face_flux_visc は 0 化しない: 集約（accumulate_*_to_cells）が読む
+  // 内面・周期面エントリは流束カーネルが毎回必ず書く契約（Task 6/7 2-pass 化）。
+  // 0 化は毎評価 n_faces×40B×2 の無駄な memset になるため意図的に省略している。
   std::fill(face_spec_rad.begin(), face_spec_rad.end(), 0.0);
   std::fill(cell_diag_add.begin(), cell_diag_add.end(), 0.0);
   std::fill(cell_dt.begin(), cell_dt.end(), 0.0);
@@ -107,6 +108,28 @@ void ResidualWorkspace::accumulate_interior_to_cells(const Mesh& mesh) {
       const Flux5& f = face_flux[static_cast<std::size_t>(agg_.faces[p])];
       if (agg_.sign[p] > 0) r += f;
       else r -= f;
+    }
+  });
+}
+
+void ResidualWorkspace::accumulate_viscous_to_cells(const Mesh& mesh) {
+  if (static_cast<long long>(residual.size()) != mesh.n_cells ||
+      static_cast<long long>(face_flux_visc.size()) !=
+          static_cast<long long>(mesh.faces.size())) {
+    throw SolverError(ErrCode::CountMismatch, "viscous flux accumulation size mismatch");
+  }
+  ensure_agg_cache(mesh);
+  // 粘性の符号規約は非粘性と逆（owner -= fv / neighbour += fv）だけなので、
+  // 集約順（内面 face id 昇順 → 周期ペア出現順）は同一 → セル別に加算列が不変で
+  // どのスレッド数でもビット一致。
+  parallel_for(0, mesh.n_cells, [&](long long c) {
+    const std::size_t b = agg_.offsets[static_cast<std::size_t>(c)];
+    const std::size_t e = agg_.offsets[static_cast<std::size_t>(c) + 1];
+    Flux5& r = residual[static_cast<std::size_t>(c)];
+    for (std::size_t p = b; p < e; ++p) {
+      const Flux5& f = face_flux_visc[static_cast<std::size_t>(agg_.faces[p])];
+      if (agg_.sign[p] > 0) r -= f;
+      else r += f;
     }
   });
 }
