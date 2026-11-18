@@ -417,3 +417,22 @@ set_tests_properties(s5_r07_acceptance_regression PROPERTIES LABELS s5)
 # The full S5 acceptance driver (programs/tests/s5/acceptance.py) re-reads the
 # saved JSON and the criteria hash; it is run after `ctest -L s5` and is not
 # registered recursively.
+
+# ---------------------------------------------------------------------------
+# Modular RANS Solver Library (include/rans/, src/) and Integration Gates
+# ---------------------------------------------------------------------------
+add_library(rans_solver_lib STATIC
+  src/core/state.cpp
+  src/core/ideal_gas.cpp
+  src/core/workspace.cpp
+  src/mesh/mesh.cpp
+  src/mesh/cgns_reader.cpp
+  src/mesh/box_generator.cpp
+  src/mesh/flat_plate_generator.cpp)
+target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
+
+add_executable(s1_mesh_gate tests/gates/s1_mesh_gate.cpp)
+target_link_libraries(s1_mesh_gate PRIVATE rans_solver_lib)
+add_test(NAME s1_mesh_gate COMMAND s1_mesh_gate)
+set_tests_properties(s1_mesh_gate PROPERTIES LABELS "gate")
