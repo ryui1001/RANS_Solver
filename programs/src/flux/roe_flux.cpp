@@ -1,12 +1,13 @@
 // ============================================================================
 // ① 役割 (Role):
-//    Roe FDS 数値流束（Roe 平均状態・5波特性分解・Harten エントロピー修正）の面一括実装。
+//    Roe FDS および Rieper (2011) L²Roe 低マッハ数補正数値流束の面一括実装。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - RoeFlux::compute_faces(), RoeFlux::evaluate_single()
-//    - |A_Roe| ΔQ = Σ_{k=1}^5 α_k φ(λ_k) r_k
+//    - LowMachRoeFlux::compute_faces(), LowMachRoeFlux::evaluate_single()
+//    - |A_Roe| ΔQ = Σ_{k=1}^5 α_k φ(λ_k) r_k, L²Roe: Δu_n* = min(1, max(M_L, M_R)) Δu_n
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.2, §7.1, §7.2
-//    - 立石敦 博士論文 (2015) 第4章 §4.1.2
+//    - 立石敦 博士論文 (2015) 第4章 §4.1.2 / Rieper (2011) JCP 230 Eq. 20-21
 // ============================================================================
 #include "rans/flux/roe_flux.hpp"
 
@@ -25,6 +26,14 @@ inline double harten_phi(double lambda, bool apply, double coeff, double a_t) {
   return std::fabs(lambda);
 }
 
+inline void validate_roe_params(const RoeParams& params) {
+  if (!std::isfinite(params.entropy_fix_coeff) || params.entropy_fix_coeff < 0.0) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "Roe entropy_fix_coeff must be finite and >= 0");
+  }
+}
+
+template <bool LowMach>
 inline Flux5 roe_kernel(const IdealGas& gas, const Conservative& L,
                         const Conservative& R, const double n[3], double area,
                         const RoeParams& params, double* spec_rad_out) {
@@ -87,12 +96,20 @@ inline Flux5 roe_kernel(const IdealGas& gas, const Conservative& L,
   const double dut1 = du[0] * t1[0] + du[1] * t1[1] + du[2] * t1[2];
   const double dut2 = du[0] * t2[0] + du[1] * t2[1] + du[2] * t2[2];
 
+  double dun_wave = dun;
+  if constexpr (LowMach) {
+    const double qL_mag = std::sqrt(wL.u * wL.u + wL.v * wL.v + wL.w * wL.w);
+    const double qR_mag = std::sqrt(wR.u * wR.u + wR.v * wR.v + wR.w * wR.w);
+    const double z = std::fmin(1.0, std::fmax(qL_mag / wL.a, qR_mag / wR.a));
+    dun_wave = z * dun;
+  }
+
   const double alpha[5] = {
-      (dp - rho_t * a_t * dun) / (2.0 * a2),
+      (dp - rho_t * a_t * dun_wave) / (2.0 * a2),
       drho - dp / a2,
       rho_t * dut1,
       rho_t * dut2,
-      (dp + rho_t * a_t * dun) / (2.0 * a2),
+      (dp + rho_t * a_t * dun_wave) / (2.0 * a2),
   };
 
   const bool all_eigen = !params.fix_acoustic_only;
@@ -131,19 +148,12 @@ inline Flux5 roe_kernel(const IdealGas& gas, const Conservative& L,
   return f;
 }
 
-}  // namespace
-
-RoeFlux::RoeFlux(RoeParams params) : params_(params) {
-  if (!std::isfinite(params_.entropy_fix_coeff) || params_.entropy_fix_coeff < 0.0) {
-    throw SolverError(ErrCode::InvalidParameter,
-                      "Roe entropy_fix_coeff must be finite and >= 0");
-  }
-}
-
-void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
-                            std::span<const Conservative> qL,
-                            std::span<const Conservative> qR,
-                            ResidualWorkspace& ws) const {
+template <bool LowMach>
+void compute_faces_impl(const Mesh& mesh, const IdealGas& gas,
+                        std::span<const Conservative> qL,
+                        std::span<const Conservative> qR,
+                        const RoeParams& params,
+                        ResidualWorkspace& ws) {
   if (qL.size() != mesh.faces.size() || qR.size() != mesh.faces.size() ||
       static_cast<long long>(ws.residual.size()) != mesh.n_cells ||
       ws.face_spec_rad.size() != mesh.faces.size()) {
@@ -155,8 +165,8 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& face = mesh.faces[idx];
     double spec = 0.0;
-    const Flux5 f = roe_kernel(gas, qL[idx], qR[idx], face.normal, face.area,
-                               params_, &spec);
+    const Flux5 f = roe_kernel<LowMach>(gas, qL[idx], qR[idx], face.normal, face.area,
+                                        params, &spec);
     ws.face_spec_rad[idx] = spec;
     ws.residual[static_cast<std::size_t>(face.owner)] += f;
     ws.residual[static_cast<std::size_t>(face.neighbour)] -= f;
@@ -167,8 +177,8 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     const std::size_t ib = static_cast<std::size_t>(pp.face_b);
     const FaceGeom& fa = mesh.faces[ia];
     double spec = 0.0;
-    const Flux5 f = roe_kernel(gas, qL[ia], qR[ia], fa.normal, fa.area,
-                               params_, &spec);
+    const Flux5 f = roe_kernel<LowMach>(gas, qL[ia], qR[ia], fa.normal, fa.area,
+                                        params, &spec);
     ws.face_spec_rad[ia] = spec;
     ws.face_spec_rad[ib] = spec;
     ws.residual[static_cast<std::size_t>(pp.cell_a)] += f;
@@ -176,10 +186,40 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
   }
 }
 
+}  // namespace
+
+RoeFlux::RoeFlux(RoeParams params) : params_(params) {
+  validate_roe_params(params_);
+}
+
+void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
+                            std::span<const Conservative> qL,
+                            std::span<const Conservative> qR,
+                            ResidualWorkspace& ws) const {
+  compute_faces_impl<false>(mesh, gas, qL, qR, params_, ws);
+}
+
 Flux5 RoeFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,
                                const Conservative& qR, const double n[3],
                                double area, double* spec_rad_out) const {
-  return roe_kernel(gas, qL, qR, n, area, params_, spec_rad_out);
+  return roe_kernel<false>(gas, qL, qR, n, area, params_, spec_rad_out);
+}
+
+LowMachRoeFlux::LowMachRoeFlux(RoeParams params) : params_(params) {
+  validate_roe_params(params_);
+}
+
+void LowMachRoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
+                                   std::span<const Conservative> qL,
+                                   std::span<const Conservative> qR,
+                                   ResidualWorkspace& ws) const {
+  compute_faces_impl<true>(mesh, gas, qL, qR, params_, ws);
+}
+
+Flux5 LowMachRoeFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,
+                                      const Conservative& qR, const double n[3],
+                                      double area, double* spec_rad_out) const {
+  return roe_kernel<true>(gas, qL, qR, n, area, params_, spec_rad_out);
 }
 
 }  // namespace rans

@@ -52,8 +52,22 @@ using namespace rans::verif;
 
 std::unique_ptr<InviscidFlux> make_flux(const std::string& mode) {
   if (mode == "roe") return std::make_unique<RoeFlux>();
+  if (mode == "l2roe") return std::make_unique<LowMachRoeFlux>();
   if (mode == "rusanov") return std::make_unique<RusanovFlux>();
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
+}
+
+FarfieldMode parse_farfield_mode(const std::string& mode) {
+  if (mode == "riemann") return FarfieldMode::Riemann;
+  if (mode == "outflow_pressure") return FarfieldMode::OutflowPressure;
+  throw SolverError(ErrCode::InvalidParameter, "invalid farfield mode: " + mode);
+}
+
+InflowMode parse_inflow_mode(const std::string& mode) {
+  if (mode == "riemann") return InflowMode::Riemann;
+  if (mode == "total") return InflowMode::TotalConditions;
+  if (mode == "fixed_vel") return InflowMode::FixedVelocityTemp;
+  throw SolverError(ErrCode::InvalidParameter, "invalid inflow mode: " + mode);
 }
 
 std::unique_ptr<MolecularViscosity> make_visc(const std::string& mode, double mu0) {
@@ -84,16 +98,18 @@ double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas,
                               const std::string& flux_mode,
                               const std::string& recon_mode,
                               const std::string& limiter_mode,
-                              double recon_kappa) {
+                              double recon_kappa,
+                              FarfieldMode ff_mode,
+                              InflowMode in_mode) {
   BoxSpec b{.nx = 8, .ny = 4, .nz = 1, .lx = 4.0, .ly = 2.0, .lz = 1.0};
   b.patch_names = {"inflow", "outflow", "symmetry", "farfield", "zmin", "zmax"};
   b.periodic_axes = {false, false, true};
   const Mesh m = BoxMeshGenerator(b).build();
   const FreestreamState fs{c.p, c.T, c.U, 0.0, 0.0};
   BoundarySet bcs;
-  bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
+  bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs, in_mode));
   bcs.add("outflow", std::make_unique<SubsonicOutflowBc>(c.p));
-  bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
+  bcs.add("farfield", std::make_unique<FarfieldBc>(fs, ff_mode));
   bcs.add("symmetry", std::make_unique<SlipWallBc>());
   EquationSystem eq(
       std::make_unique<InviscidTerm>(make_recon(recon_mode, limiter_mode, recon_kappa),
@@ -129,7 +145,7 @@ struct GridSeed {
 BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const IdealGas& gas,
                                const std::string& flux_mode, const std::string& visc_mode,
                                const std::string& recon_mode, const std::string& limiter_mode,
-                               double recon_kappa,
+                               double recon_kappa, FarfieldMode ff_mode, InflowMode in_mode,
                                const std::string& solver_mode, double cfl, long long max_steps,
                                long long warm_steps, const GridSeed* coarse_seed, GridSeed* out_seed) {
   BlasiusGridResult r;
@@ -162,9 +178,9 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
   auto make_eq = [&]() -> std::pair<EquationSystem, const ViscousTerm*> {
     const FreestreamState fs{c.p, c.T, c.U, 0.0, 0.0};
     BoundarySet bcs;
-    bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
+    bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs, in_mode));
     bcs.add("outflow", std::make_unique<SubsonicOutflowBc>(c.p));
-    bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
+    bcs.add("farfield", std::make_unique<FarfieldBc>(fs, ff_mode));
     bcs.add("symmetry", std::make_unique<SlipWallBc>());
     bcs.add("plate", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
     auto visc = std::make_unique<ViscousTerm>(
@@ -292,6 +308,8 @@ int main(int argc, char** argv) {
   std::string flux_mode = "roe";
   std::string recon_mode = "muscl";
   std::string limiter_mode = "vk";
+  std::string farfield_mode_str = "riemann";
+  std::string inflow_mode_str = "riemann";
   double recon_kappa = 1.0 / 3.0;
   std::string solver_mode = "newton";
   std::string dataset_dir;
@@ -312,6 +330,8 @@ int main(int argc, char** argv) {
     else if (arg == "--flux" && i + 1 < argc) flux_mode = argv[++i];
     else if (arg == "--recon" && i + 1 < argc) recon_mode = argv[++i];
     else if (arg == "--limiter" && i + 1 < argc) limiter_mode = argv[++i];
+    else if (arg == "--farfield" && i + 1 < argc) farfield_mode_str = argv[++i];
+    else if (arg == "--inflow" && i + 1 < argc) inflow_mode_str = argv[++i];
     else if (arg == "--kappa" && i + 1 < argc) recon_kappa = std::stod(argv[++i]);
     else if (arg == "--solver" && i + 1 < argc) solver_mode = argv[++i];
     else if (arg == "--dataset" && i + 1 < argc) dataset_dir = argv[++i];
@@ -326,6 +346,9 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+
+  const FarfieldMode ff_mode = parse_farfield_mode(farfield_mode_str);
+  const InflowMode in_mode = parse_inflow_mode(inflow_mode_str);
 
   BlasiusCond c;
   const IdealGas gas(c.gamma, c.R, c.Pr);
@@ -344,7 +367,8 @@ int main(int argc, char** argv) {
       const long long w = (gi == 0 || !has_seed) ? warm : 0;
       BlasiusGridResult gr = run_one_grid(
           series[gi][0], series[gi][1], c, gas, flux_mode, visc_mode, recon_mode, limiter_mode,
-          recon_kappa, solver_mode, cfl, steps, w, (grid_seq && has_seed) ? &seed : nullptr,
+          recon_kappa, ff_mode, in_mode, solver_mode, cfl, steps, w,
+          (grid_seq && has_seed) ? &seed : nullptr,
           grid_seq ? &next_seed : nullptr);
       std::cerr << "Blasius " << gr.nx << "x" << gr.ny << " solver=" << gr.solver
                 << " steps=" << gr.steps << " ratio=" << gr.residual_ratio
@@ -359,8 +383,11 @@ int main(int argc, char** argv) {
       grids.push_back(std::move(gr));
     }
     const double fs_rel =
-        measure_freestream_rel(c, gas, flux_mode, recon_mode, limiter_mode, recon_kappa);
-    const std::string scheme_cap = (flux_mode == "roe") ? "Roe" : "Rusanov";
+        measure_freestream_rel(c, gas, flux_mode, recon_mode, limiter_mode, recon_kappa,
+                               ff_mode, in_mode);
+    std::string scheme_cap = "Rusanov";
+    if (flux_mode == "roe") scheme_cap = "Roe";
+    else if (flux_mode == "l2roe") scheme_cap = "L2Roe";
     const std::string recon_cap = (recon_mode == "muscl") ? "MUSCL" : "Upwind4";
     const std::string json = build_blasius_acceptance_json(
         c, gas, scheme_cap, dataset_dir, cfl, steps, quick, grid_seq, fs_rel, grids,
@@ -376,8 +403,8 @@ int main(int argc, char** argv) {
   std::vector<BlasiusGridResult> single;
   GridSeed single_seed;
   single.push_back(run_one_grid(
-      nx, ny, c, gas, flux_mode, visc_mode, recon_mode, limiter_mode, recon_kappa, solver_mode,
-      cfl, steps, warm, nullptr, emit_field ? &single_seed : nullptr));
+      nx, ny, c, gas, flux_mode, visc_mode, recon_mode, limiter_mode, recon_kappa, ff_mode,
+      in_mode, solver_mode, cfl, steps, warm, nullptr, emit_field ? &single_seed : nullptr));
   const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, single);
   const BlasiusGridResult& r = single[0];
   std::ostringstream js;
@@ -386,6 +413,7 @@ int main(int argc, char** argv) {
      << ",\"nx\":" << r.nx << ",\"ny\":" << r.ny
      << ",\"L\":" << c.L << ",\"M\":" << c.M << ",\"Re_L\":" << c.ReL
      << ",\"solver\":\"" << r.solver << "\",\"flux\":\"" << flux_mode
+     << "\",\"farfield\":\"" << farfield_mode_str << "\",\"inflow\":\"" << inflow_mode_str
      << "\",\"recon\":\"" << recon_mode << "\"";
   if (recon_mode == "muscl") {
     js << ",\"limiter\":\"" << limiter_mode << "\",\"kappa\":" << recon_kappa;

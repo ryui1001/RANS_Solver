@@ -206,6 +206,33 @@ int main() {
     GATE_CHECK(prep.local_time);
     GATE_CHECK(!prep.aborted);
     GATE_CHECK(std::isfinite(prep.final_residual_l2));
+
+    // 4c. Freestream preservation for Blazek FarfieldMode::OutflowPressure and InflowMode variants
+    BoxSpec fspec{.nx = 6, .ny = 4, .nz = 1, .lx = 1.0, .ly = 0.5, .lz = 0.1};
+    fspec.patch_names = {"inflow", "outflow", "symmetry", "farfield", "zmin", "zmax"};
+    fspec.periodic_axes = {false, false, true};
+    Mesh fbox = BoxMeshGenerator(fspec).build();
+    const StateField fst = make_uniform_field(
+        fbox.n_cells, gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
+    for (const InflowMode im : {InflowMode::Riemann, InflowMode::TotalConditions, InflowMode::FixedVelocityTemp}) {
+      BoundarySet fbcs;
+      fbcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs, im));
+      fbcs.add("outflow", std::make_unique<SubsonicOutflowBc>(p_inf));
+      fbcs.add("farfield", std::make_unique<FarfieldBc>(fs, FarfieldMode::OutflowPressure));
+      fbcs.add("symmetry", std::make_unique<SlipWallBc>());
+      EquationSystem feq(
+          std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
+                                         std::make_unique<LowMachRoeFlux>()),
+          std::make_unique<ViscousTerm>(
+              std::make_unique<LeastSquaresGradient>(fbox),
+              std::make_unique<ConstantViscosity>(nu_inf * rho_inf),
+              std::make_unique<LaminarModel>()),
+          nullptr, std::move(fbcs), std::make_unique<SteadyLocalTimeTerm>(8.0));
+      ResidualWorkspace fws;
+      feq.evaluate(fbox, gas, fst, fws);
+      const double scale = std::fmax(1.0, p_inf * U_inf * 10.0);
+      GATE_CHECK(fws.linf_norm(fbox) / scale < 1e-12);
+    }
   }
 
   // 5. UniformTimeTerm + SspRk2Integrator satisfies closed-box viscous energy & momentum conservation
