@@ -20,6 +20,7 @@ struct Mesh;
 
 struct ResidualWorkspace {
   std::vector<Flux5> residual;
+  std::vector<Flux5> face_flux;
   std::vector<double> face_spec_rad;
   std::vector<double> cell_diag_add;
   std::vector<double> cell_dt;
@@ -33,8 +34,29 @@ struct ResidualWorkspace {
 
   void resize(long long n_cells, long long n_faces);
   void clear();
+
+  // Task 6: 非粘性流束の 2-pass 集約（docs/s5_perf_design.md §6 / 計画書 Task 6）。
+  // 流束カーネルは面単位で face_flux に書き、セル残差への加算はここで行う。
+  // 集約順はセル c 昇順、c の面は従来と同一順（内面 face id 昇順 → 周期ペア）なので
+  // スレッド数に依存せずビット一致する。周期面の寄与は face_a 側で 1 度だけ。
+  void accumulate_interior_to_cells(const Mesh& mesh);
+
   double l2_norm(const Mesh& mesh) const;
   double linf_norm(const Mesh& mesh) const;
+
+ private:
+  // accumulate_interior_to_cells 用のセル別面一覧（CSR）。メッシュが変わったら再構築。
+  // 各セルの列は従来コードの加算順と同一（内面 face id 昇順 → 周期ペア出現順）。
+  struct AggCache {
+    const Mesh* mesh = nullptr;
+    long long int_faces = -1;
+    long long periodic = -1;
+    std::vector<std::size_t> offsets;
+    std::vector<long long> faces;
+    std::vector<signed char> sign;
+  };
+  AggCache agg_;
+  void ensure_agg_cache(const Mesh& mesh);
 };
 
 }  // namespace rans

@@ -10,7 +10,11 @@
 // ============================================================================
 #include "rans/flux/rusanov_flux.hpp"
 
+#include <atomic>
 #include <cmath>
+#include <exception>
+
+#include "rans/core/parallel_for.hpp"
 
 namespace rans {
 namespace {
@@ -64,6 +68,7 @@ void check_batch_sizes(const Mesh& mesh, std::span<const Conservative> qL,
                        const ResidualWorkspace& ws) {
   if (qL.size() != mesh.faces.size() || qR.size() != mesh.faces.size() ||
       wL.size() != mesh.faces.size() || wR.size() != mesh.faces.size() ||
+      ws.face_flux.size() != mesh.faces.size() ||
       static_cast<long long>(ws.residual.size()) != mesh.n_cells ||
       ws.face_spec_rad.size() != mesh.faces.size()) {
     throw SolverError(ErrCode::CountMismatch,
@@ -88,16 +93,24 @@ void RusanovFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                                 ResidualWorkspace& ws) const {
   check_batch_sizes(mesh, qL, qR, wL, wR, ws);
 
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+  // 2-pass: 面ごとの独立評価は face_flux にのみ書く（並列可）。セル集約は
+  // accumulate_interior_to_cells（各セルの加算順 = 従来の面優先順 → ビット一致）。
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& face = mesh.faces[idx];
     double spec = 0.0;
-    const Flux5 f = rusanov_kernel(gas, qL[idx], qR[idx], wL[idx], wR[idx],
-                                   face.normal, face.area, speed_safety_, &spec);
+    try {
+      const Flux5 f = rusanov_kernel(gas, qL[idx], qR[idx], wL[idx], wR[idx],
+                                     face.normal, face.area, speed_safety_, &spec);
+      ws.face_flux[idx] = f;
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
+    }
     ws.face_spec_rad[idx] = spec;
-    ws.residual[static_cast<std::size_t>(face.owner)] += f;
-    ws.residual[static_cast<std::size_t>(face.neighbour)] -= f;
-  }
+  });
+  if (eptr) std::rethrow_exception(eptr);
 
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
@@ -108,9 +121,9 @@ void RusanovFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                                    fa.normal, fa.area, speed_safety_, &spec);
     ws.face_spec_rad[ia] = spec;
     ws.face_spec_rad[ib] = spec;
-    ws.residual[static_cast<std::size_t>(pp.cell_a)] += f;
-    ws.residual[static_cast<std::size_t>(pp.cell_b)] -= f;
+    ws.face_flux[ia] = f;
   }
+  ws.accumulate_interior_to_cells(mesh);
 }
 
 Flux5 RusanovFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,
@@ -129,16 +142,22 @@ void CentralFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                                 ResidualWorkspace& ws) const {
   check_batch_sizes(mesh, qL, qR, wL, wR, ws);
 
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& face = mesh.faces[idx];
     double spec = 0.0;
-    const Flux5 f = central_kernel(gas, qL[idx], qR[idx], wL[idx], wR[idx],
-                                   face.normal, face.area, &spec);
+    try {
+      const Flux5 f = central_kernel(gas, qL[idx], qR[idx], wL[idx], wR[idx],
+                                     face.normal, face.area, &spec);
+      ws.face_flux[idx] = f;
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
+    }
     ws.face_spec_rad[idx] = spec;
-    ws.residual[static_cast<std::size_t>(face.owner)] += f;
-    ws.residual[static_cast<std::size_t>(face.neighbour)] -= f;
-  }
+  });
+  if (eptr) std::rethrow_exception(eptr);
 
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
@@ -149,9 +168,9 @@ void CentralFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                                    fa.normal, fa.area, &spec);
     ws.face_spec_rad[ia] = spec;
     ws.face_spec_rad[ib] = spec;
-    ws.residual[static_cast<std::size_t>(pp.cell_a)] += f;
-    ws.residual[static_cast<std::size_t>(pp.cell_b)] -= f;
+    ws.face_flux[ia] = f;
   }
+  ws.accumulate_interior_to_cells(mesh);
 }
 
 Flux5 CentralFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,

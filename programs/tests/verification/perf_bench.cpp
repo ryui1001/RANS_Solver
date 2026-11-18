@@ -32,6 +32,7 @@
 #include "rans/bc/farfield_bc.hpp"
 #include "rans/bc/wall_bc.hpp"
 #include "rans/core/ideal_gas.hpp"
+#include "rans/core/parallel_for.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
 #include "rans/flux/roe_flux.hpp"
@@ -378,6 +379,8 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
 int main(int argc, char** argv) {
   Options o;
   if (!parse_args(argc, argv, o)) return 2;
+  // 計測中にスレッド数がぶれないよう起動時に 1 度だけ確定させる（Task 6）。
+  set_thread_env(max_threads());
 
   try {
     const Case k = build_case(o);

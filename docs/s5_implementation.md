@@ -396,3 +396,68 @@ Newton 経路は GMRES の平坦バッファ化を通すための実測（48×36
 
 - `ctest --test-dir build` = 8/8 pass。全変更ファイル 500 行未満（最大 reconstructor.cpp 343 行）。
 - JSON は `results/S5/perf/task5/`（before/after 8 本・`ab_task5_residual_256x96.json`、非登録）。
+
+## 2026-11-19: 計算高速化 Task 6 — 非粘性流束の 2-pass 化と OpenMP 並列化（ビット一致）
+
+### 変更内容
+
+- `core/parallel_for`（新設）: `max_threads()`（解決順 `RANS_THREADS` → `OMP_NUM_THREADS` →
+  アフィニティ内**物理コア数** → OpenMP 既定）、`effective_threads(n)`（1 スレッド最低
+  `kMinTasksPerThread=4096` 件まで減らす）、`parallel_for`（std::function 版＋ホットループ用
+  テンプレート版）。OpenMP 不在構成では逐次ループにフォールバック。
+- `RoeFlux`/`RusanovFlux`/`CentralFlux` の `compute_faces` を 2-pass 化:
+  pass 1 は面ごとの独立評価を `ws.face_flux[idx]` へ書くだけ（`parallel_for`）、
+  pass 2 は `ResidualWorkspace::accumulate_interior_to_cells()`（CSR: セル別面一覧、
+  内面 face id 昇順→周期ペア出現順）で従来と**同一の加算列**をセル別に実行。
+  周期ペアは face_a の流束のみ保存し、cell_a 加算/cell_b 減算を集約側で行う（寄与 1 度きり）。
+- 並列ループ内の `NonPositiveState` 等は `std::atomic_flag`＋`std::exception_ptr` に退避し
+  ループ後に再送出（OpenMP 領域から例外は直接送出できないため）。
+- `clear()` の `face_flux` 0 化は撤去（毎評価 n_faces×40B の無駄 memset。集約が読む面は
+  流束カーネルが必ず書く契約）。
+- `CMakeLists.txt`: `find_package(OpenMP)` → PUBLIC リンク＋`RANS_HAVE_OPENMP` 定義。
+
+### 設計判断（計画書からの変更 2 点・理由）
+
+1. **既定スレッド数**: 計画書は「既定 1」だが、集約がスレッド数非依存・ビット一致であることが
+   実証できたため OpenMP 既定へ変更。ただし論理 CPU 数（SMT 12 スレッド）を既定にすると
+   256×96 で **0.864×** の減速（SMT シスコア同居）を測定したため、既定は
+   **アフィニティマスク内の物理コア数**（sysfs `thread_siblings_list` 走査・起動時 1 回）とした。
+   単一スレッドで測りたい場合は `RANS_THREADS=1`。
+2. **小メッシュの過剰スレッド化**: 128×64 で 12 スレッド（t12 15.7ms vs t1 8.9ms）の悪化を
+   測定。`effective_threads`（4096 件/スレッド未満なら減スレッド）で対策し、以降は
+   既定動作で小メッシュ退行なしを確認。
+
+### 数値一致（before = Task 5 完了時 HEAD `0d79e45` を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| `residual` 64×48・128×64（固定状態） | 3 値とも**ビット一致** |
+| `lusgs` 64×48・100 steps | 3 値とも**ビット一致** |
+| `newton` 48×36・GMRES 81 matvecs 同一 | 3 値とも**ビット一致** |
+| `residual` 128×64・スレッド数 1/2/3/6/12 | 全チェックサム**完全一致**（スレッド数非依存） |
+| `clear()` 0 化撤去後・既定スレッド変更後 | 上記 4 条件を再確認、全ビット一致 |
+
+### 速度実測（ABBA paired・node3=18-23,42-47 ピン・external load 4–8 のため paired 運用）
+
+probe 内訳（512×192・t1・一時計測コード、撤去済み）: inviscid ≈83ms/eval
+（recon ≈54・flux ≈29）、viscous ≈13、bc ≈0.3 → Task 6 の対象は flux のみ。
+
+| 比較 | メッシュ | median | min–max |
+|---|---|---|---|
+| 既定（物理 6）vs Task 5 | 512×192 | **1.032×** | 1.028–1.044 |
+| 既定（物理 6）vs Task 5 | 256×96 | 0.983× | 0.982–1.009 |
+| t6 vs t1（同一バイナリ・GOMP 物理 6 ピン） | 512×192 | 1.044–1.094× | — |
+
+- flux 部だけの内訳では 29→20ms/eval（t6）で約 1.45×。全体が recon 優位（65%）のため
+  見かけのspeedupは上記どまり。**Task 7 以降で recon/viscous を並列化すれば効果が直る**。
+- 256×96 の −1.7% は ±3% 未満かつ face_flux staging の余剰メモリトラフィック（40B×面数
+  の書込+読出）が並列利得を上回る規模効果として説明でき、容認（タスク目的は Task 7〜10 の
+  並列化基盤）。SMT 同居 12 スレッド構成（0.864×）のみ明確な退行として回避する。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。
+- `s5_navier_gate` セクション 7 を追加（Task 6 Step 5 のピン）:
+  (a) 全面周期 128×64＋一様状態で残差総和が 1e-10×scale 以内（周期寄与の重複/欠損検出）、
+  (b) 6 スレッド領域で `wR.rho=-1` → `ErrCode::NonPositiveState` が呼び出し元へ伝播。
+- 計測 JSON: `results/S5/perf/task6/`・`ab_task6_*.json`（非登録）。

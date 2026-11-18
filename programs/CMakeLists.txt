@@ -30,6 +30,7 @@ add_library(rans_solver_lib STATIC
   src/core/state.cpp
   src/core/ideal_gas.cpp
   src/core/workspace.cpp
+  src/core/parallel_for.cpp
   src/mesh/mesh.cpp
   src/mesh/cgns_reader.cpp
   src/mesh/box_generator.cpp
@@ -63,6 +64,13 @@ add_library(rans_solver_lib STATIC
   src/solver/grid_sequencing.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
+
+# OpenMP があれば parallel_for が使用する（無くても逐路で動作）。
+find_package(OpenMP)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(rans_solver_lib PUBLIC OpenMP::OpenMP_CXX)
+  target_compile_definitions(rans_solver_lib PUBLIC RANS_HAVE_OPENMP)
+endif()
 
 # ---------------------------------------------------------------------------
 # Factory Main Drivers (main/)

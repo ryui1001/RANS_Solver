@@ -10,7 +10,11 @@
 // ============================================================================
 #include "rans/flux/roe_flux.hpp"
 
+#include <atomic>
 #include <cmath>
+#include <exception>
+
+#include "rans/core/parallel_for.hpp"
 
 namespace rans {
 namespace {
@@ -149,23 +153,35 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                             ResidualWorkspace& ws) const {
   if (qL.size() != mesh.faces.size() || qR.size() != mesh.faces.size() ||
       wL.size() != mesh.faces.size() || wR.size() != mesh.faces.size() ||
+      ws.face_flux.size() != mesh.faces.size() ||
       static_cast<long long>(ws.residual.size()) != mesh.n_cells ||
       ws.face_spec_rad.size() != mesh.faces.size()) {
     throw SolverError(ErrCode::CountMismatch,
                       "RoeFlux workspace/state span size mismatch");
   }
 
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+  // pass 1: 面ごとの独立評価。face_flux にのみ書き、セル残差へは触らない
+  // （docs/s5_perf_design.md §5 A5・Task 6 2-pass 化）。カーネルは非物理状態で
+  // NonPositiveState を投げ得るため、並列領域では exception_ptr に退避して
+  // ループ後にスレッド外へ再送出する。
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& face = mesh.faces[idx];
     double spec = 0.0;
-    const Flux5 f = roe_kernel(gas, qL[idx], qR[idx], wL[idx], wR[idx],
-                               face.normal, face.area, params_, &spec);
+    try {
+      const Flux5 f = roe_kernel(gas, qL[idx], qR[idx], wL[idx], wR[idx],
+                                 face.normal, face.area, params_, &spec);
+      ws.face_flux[idx] = f;
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
+    }
     ws.face_spec_rad[idx] = spec;
-    ws.residual[static_cast<std::size_t>(face.owner)] += f;
-    ws.residual[static_cast<std::size_t>(face.neighbour)] -= f;
-  }
+  });
+  if (eptr) std::rethrow_exception(eptr);
 
+  // 周期ペアは face_a 側の流束のみ保存（セル寄与は集約側で 1 度ずつ対応付け）。
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
     const std::size_t ib = static_cast<std::size_t>(pp.face_b);
@@ -175,9 +191,11 @@ void RoeFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                                fa.normal, fa.area, params_, &spec);
     ws.face_spec_rad[ia] = spec;
     ws.face_spec_rad[ib] = spec;
-    ws.residual[static_cast<std::size_t>(pp.cell_a)] += f;
-    ws.residual[static_cast<std::size_t>(pp.cell_b)] -= f;
+    ws.face_flux[ia] = f;
   }
+
+  // pass 2: セル集約（各セルの加算順は従来の面優先順と同一 → スレッド数非依存・ビット一致）。
+  ws.accumulate_interior_to_cells(mesh);
 }
 
 Flux5 RoeFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,

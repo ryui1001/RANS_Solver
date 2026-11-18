@@ -234,19 +234,19 @@ Expected: 相対差 `<= 1e-12`（丸め順序の違いのみ）。Gate 4 本は 
   ```
 - 流束カーネルは `ws.face_flux[idx]` に**書き**、`ws.residual` へは書かない。`accumulate_interior_to_cells()` は内面について `residual[owner] += face_flux[f]`、`residual[neighbour] -= face_flux[f]` を**セル外周の face id 昇順**で行う。周期対は同関数内で 1 度だけ加算する（Review Focus #2 のピンは `s5_navier_gate` の周期面テストに追加）。
 
-- [ ] **Step 1: `parallel_for` と `max_threads`/`set_thread_env` を実装**（OpenMP が無い構成でも `#pragma omp` なしの逐路で動くようにする）
-- [ ] **Step 2: Roe/Rusanov を 2-pass 化**（ループ内は `for (long long f = 0; f < mesh.n_interior_faces; ++f)` で `parallel_for` を使うだけ。ループ内に `if (scheme...)` 分岐を作らない）
-- [ ] **Step 3: スレッド数非依存の確認**
+- [x] **Step 1: `parallel_for` と `max_threads`/`set_thread_env` を実装**（OpenMP が無い構成でも `#pragma omp` なしの逐路で動くようにする）
+- [x] **Step 2: Roe/Rusanov を 2-pass 化**（ループ内は `for (long long f = 0; f < mesh.n_interior_faces; ++f)` で `parallel_for` を使うだけ。ループ内に `if (scheme...)` 分岐を作らない）
+- [x] **Step 3: スレッド数非依存の確認**
 
 Run:
 ```bash
 for t in 1 2 3 6 12; do RANS_THREADS=$t ./build/perf_bench --mode residual --nx 128 --ny 64 --steps 20 --out results/S5/perf/task6_t$t.json; done
 ```
 Expected: 全 `task6_t*.json` の `residual_checksum` と `state_checksum` が**完全一致**
-- [ ] **Step 4: 速度の確認**（`task6_t1.json` vs `task6_t6.json` の `median_ms` を baseline と並べて `docs/s5_implementation.md` に表で記録。改善しなかったら OpenMP の schedule/chunk を変えて再計測し、それでも改善しなければ理由を記録して差し戻す）
-- [ ] **Step 5: Review Focus #1・#2 のピンを `s5_navier_gate` に追加**（`RANS_THREADS=6` でも非物理状態で `ErrCode::NonPositiveState` が出る／周期面の寄与が 1 度だけ）
-- [ ] **Step 6: `ctest --test-dir build` 全件 pass**
-- [ ] **Step 7: コミット** `perf: two-pass face flux assembly with thread-count independent reduction`
+- [x] **Step 4: 速度の確認**（`task6_t1.json` vs `task6_t6.json` の `median_ms` を baseline と並べて `docs/s5_implementation.md` に表で記録。改善しなかったら OpenMP の schedule/chunk を変えて再計測し、それでも改善しなければ理由を記録して差し戻す）
+- [x] **Step 5: Review Focus #1・#2 のピンを `s5_navier_gate` に追加**（`RANS_THREADS=6` でも非物理状態で `ErrCode::NonPositiveState` が出る／周期面の寄与が 1 度だけ）
+- [x] **Step 6: `ctest --test-dir build` 全件 pass**
+- [x] **Step 7: コミット** `perf: two-pass face flux assembly with thread-count independent reduction`
 
 ---
 

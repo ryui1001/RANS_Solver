@@ -21,6 +21,7 @@
 
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/core/workspace.hpp"
 #include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/recon/slope_limiter.hpp"
