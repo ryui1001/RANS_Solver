@@ -18,12 +18,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <vector>
 
 #include "s5_kernel.hpp"
 #include "s5_navier.hpp"
 #include "s5_newton_operator.hpp"
+#include "s5_newton_workspace.hpp"
 
 namespace s5 {
 namespace {
@@ -57,28 +59,14 @@ inline void pack_flux(const std::vector<s2::Flux>& r, Vec& v) {
 
 inline void add_direction(const std::vector<s2::Conservative>& base, double a,
                           const Vec& d, std::vector<s2::Conservative>& out) {
-  out = base;
-  const std::size_t n = out.size();
-  for (std::size_t c = 0; c < n; ++c) {
-    out[c].rho = base[c].rho + a * d[NV * c + 0];
-    out[c].rho_u = base[c].rho_u + a * d[NV * c + 1];
-    out[c].rho_v = base[c].rho_v + a * d[NV * c + 2];
-    out[c].rho_w = base[c].rho_w + a * d[NV * c + 3];
-    out[c].rho_E = base[c].rho_E + a * d[NV * c + 4];
-  }
+  newton_detail::add_state_direction(base, a, d, out);
 }
 
 inline double dot(const Vec& a, const Vec& b) {
-  double s = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
-  return s;
+  return newton_detail::workspace_dot(a, b);
 }
 
-inline double vnorm(const Vec& a) { return std::sqrt(dot(a, a)); }
-
-inline void axpy(double a, const Vec& x, Vec& y) {
-  for (std::size_t i = 0; i < x.size(); ++i) y[i] += a * x[i];
-}
+inline double vnorm(const Vec& a) { return newton_detail::workspace_norm(a); }
 
 // True if every cell converts to an admissible primitive state.
 inline bool all_admissible(const std::vector<s2::Conservative>& u,
@@ -141,18 +129,6 @@ inline void m5_identity(M5& m) {
 }
 inline void m5_axpy(double a, const M5& x, M5& y) {
   for (std::size_t i = 0; i < 25; ++i) y[i] += a * x[i];
-}
-inline void m5_mul(const M5& a, const M5& b, M5& c) {
-  M5 t{};
-  for (int r = 0; r < 5; ++r)
-    for (int k = 0; k < 5; ++k) {
-      const double aik = a[static_cast<std::size_t>(r * 5 + k)];
-      if (aik == 0.0) continue;
-      for (int col = 0; col < 5; ++col)
-        t[static_cast<std::size_t>(r * 5 + col)] +=
-            aik * b[static_cast<std::size_t>(k * 5 + col)];
-    }
-  c = t;
 }
 inline void m5_vec(const M5& a, const double* v, double* o) {
   for (int r = 0; r < 5; ++r) {
@@ -257,9 +233,10 @@ struct Lusgs {
   std::vector<char> line_ok;
   mutable std::vector<std::array<double, 5>> line_work;
   mutable std::vector<double> line_rhs_scratch, line_sol_scratch;
-  mutable std::vector<Delta> dstar_work, dcell_work;
   std::vector<M5> line_B_scratch, line_L_scratch, line_U_scratch;
   std::vector<std::vector<CellFace>> cf;
+  std::vector<Delta> dstar, dcell;
+  std::vector<std::exception_ptr> cell_errors;
   double omega = 1.0;
   double ptc_diag = 0.0;
   int mode = 0;  // 0 = two sweeps, 1 = forward-only, 2 = backward-only
@@ -269,64 +246,43 @@ struct Lusgs {
   double lm_mcut = 0.05;
 
   void build(const Mesh& mesh, const Gas& gas,
-             const std::vector<s2::Conservative>& u,
-             double ptc_diag_in = 0.0, bool build_line = true) {
+             const std::vector<s2::Conservative>& u, int selected_precond,
+             double ptc_diag_in = 0.0) {
     const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
     const std::size_t nf = mesh.faces.size();
     ptc_diag = ptc_diag_in;
     gas_ref = &gas;
-    if (mesh_ref != &mesh) {
-      mesh_ref = &mesh;
-      cf.assign(nc, {});
-      for (std::size_t fi = 0; fi < nf; ++fi) {
-        const s2::FaceGeometry& f = mesh.faces[fi];
-        if (f.neighbour >= 0) {
-          const std::size_t a = static_cast<std::size_t>(f.owner);
-          const std::size_t b = static_cast<std::size_t>(f.neighbour);
-          cf[a].push_back(CellFace{static_cast<int>(fi),
-                                   static_cast<int>(f.neighbour), false});
-          cf[b].push_back(
-              CellFace{static_cast<int>(fi), static_cast<int>(f.owner), true});
-        } else {
-          const std::size_t a = static_cast<std::size_t>(f.owner);
-          cf[a].push_back(CellFace{static_cast<int>(fi), -1, false});
-        }
-      }
-      // Infer the structured cell grid (c = i + nx*j) from the y-centroids:
-      // count how many cells share the minimum y-centroid (that is nx), then
-      // ny = nc/nx.  The flat-plate mesh is a single structured quad layer.
-      nx = 1;
-      ny = 1;
-      if (nc > 0) {
-        double ymin = mesh.centroid[1];
-        double ymax = ymin;
-        for (std::size_t c = 0; c < nc; ++c) {
-          ymin = std::fmin(ymin, mesh.centroid[3 * c + 1]);
-          ymax = std::fmax(ymax, mesh.centroid[3 * c + 1]);
-        }
-        const double tol = 1e-9 * std::fmax(1.0, ymax - ymin);
-        int count = 0;
-        for (std::size_t c = 0; c < nc; ++c)
-          if (std::fabs(mesh.centroid[3 * c + 1] - ymin) <= tol) ++count;
-        if (count > 0 && nc % static_cast<std::size_t>(count) == 0) {
-          nx = count;
-          ny = static_cast<int>(nc / static_cast<std::size_t>(count));
-        }
-        if (std::getenv("S5_NEWTON_DEBUG"))
-          std::fprintf(stderr, "  Lusgs grid inferred %dx%d (nc=%lld)\n", nx,
-                       ny, mesh.n_cells);
-      }
-    }
+    if (mesh_ref != &mesh || cf.size() != nc) build_mesh_cache(mesh);
 
+    const int threads = detail::configured_threads();
+    const bool parallel_cells = threads > 1 && nc >= 2048;
     prim.resize(nc);
-    for (std::size_t c = 0; c < nc; ++c)
-      prim[c] = detail::to_primitive(u[c], gas);
-    dstar_work.resize(nc);
-    dcell_work.resize(nc);
+    if (parallel_cells) {
+      cell_errors.resize(nc);
+      std::fill(cell_errors.begin(), cell_errors.end(), std::exception_ptr{});
+      detail::parallel_chunks(
+          nc, 512, threads,
+          [this, &u, &gas](std::size_t begin, std::size_t end) {
+            for (std::size_t c = begin; c < end; ++c) {
+              try {
+                prim[c] = detail::to_primitive(u[c], gas);
+              } catch (...) {
+                cell_errors[c] = std::current_exception();
+              }
+            }
+          });
+      for (const std::exception_ptr& error : cell_errors)
+        if (error) std::rethrow_exception(error);
+    } else {
+      for (std::size_t c = 0; c < nc; ++c)
+        prim[c] = detail::to_primitive(u[c], gas);
+    }
+    dstar.resize(nc);
+    dcell.resize(nc);
 
-    lc.assign(nf, 0.0);
-    lv.assign(nf, 0.0);
-    for (std::size_t fi = 0; fi < nf; ++fi) {
+    lc.resize(nf);
+    lv.resize(nf);
+    auto face_radius = [&](std::size_t fi) {
       const s2::FaceGeometry& f = mesh.faces[fi];
       const double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
       const std::size_t a = static_cast<std::size_t>(f.owner);
@@ -339,7 +295,7 @@ struct Lusgs {
         const Prim& wb = prim[b];
         wave = std::fmax(wave, std::fabs(wb.u * n[0] + wb.v * n[1] +
                                          wb.w * n[2]) +
-                                  wb.a);
+                                   wb.a);
         rho_min = std::fmin(rho_min, wb.rho);
       }
       const double nu = gas.mu / rho_min;
@@ -351,16 +307,26 @@ struct Lusgs {
           std::fmax(4.0 / 3.0 * nu, gas.gamma * alpha) * f.area / mesh.volume[a];
       lc[fi] = wave * f.area;
       lv[fi] = visc * f.area;
+    };
+    if (parallel_cells) {
+      detail::parallel_chunks(nf, 512, threads,
+                              [&face_radius](std::size_t begin,
+                                             std::size_t end) {
+                                for (std::size_t fi = begin; fi < end; ++fi)
+                                  face_radius(fi);
+                              });
+    } else {
+      for (std::size_t fi = 0; fi < nf; ++fi) face_radius(fi);
     }
-    diag.assign(nc, 0.0);
-    diag_inv.assign(nc, 1.0);
+    diag.resize(nc);
+    diag_inv.resize(nc);
     double dm = 1.0;  // D = 0.5*dm*sumc + sumv; dm=1 reproduces the exact
                       // first-order Jacobian for A^pm = 0.5(A +/- lambda_c I).
     if (const char* s = std::getenv("S5_NEWTON_DIAG_MULT")) {
       const double v = std::atof(s);
       if (v > 0.0) dm = v;
     }
-    for (std::size_t c = 0; c < nc; ++c) {
+    auto build_diagonal = [&](std::size_t c) {
       double sumc = 0.0, sumv = 0.0;
       for (const CellFace& e : cf[c]) {
         sumc += lc[static_cast<std::size_t>(e.face)];
@@ -369,14 +335,86 @@ struct Lusgs {
       diag[c] = 0.5 * dm * sumc + sumv;
       if (!(diag[c] > 0.0)) diag[c] = 1.0;
       diag_inv[c] = 1.0 / (diag[c] * (1.0 + ptc_diag));
+    };
+    if (parallel_cells) {
+      detail::parallel_chunks(nc, 512, threads,
+                              [&build_diagonal](std::size_t begin,
+                                                std::size_t end) {
+                                for (std::size_t c = begin; c < end; ++c)
+                                  build_diagonal(c);
+                              });
+    } else {
+      for (std::size_t c = 0; c < nc; ++c) build_diagonal(c);
     }
 
-    // Block (5x5) Jacobi diagonal: assemble area-scaled A^+ = 0.5*(A*area +
-    // lc*I) + lv*I per face plus the PTC diagonal shift (scaled by Weiss-Smith
-    // low-Mach preconditioning matrix Gamma when enabled).
+    if (selected_precond == 5 || selected_precond == 6)
+      build_block_diagonal(mesh, gas, dm, threads, parallel_cells);
+    if (selected_precond == 5) build_line_factors(mesh, gas);
+
+    if (std::getenv("S5_NEWTON_DEBUG")) {
+      double dmin = diag[0], dmax = diag[0];
+      for (double d : diag) {
+        dmin = std::fmin(dmin, d);
+        dmax = std::fmax(dmax, d);
+      }
+      std::fprintf(stderr, "  Lusgs diag range [%.3g, %.3g] ratio=%.3g\n",
+                   dmin, dmax, dmin > 0.0 ? dmax / dmin : -1.0);
+    }
+  }
+
+  void build_mesh_cache(const Mesh& mesh) {
+    mesh_ref = &mesh;
+    const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+    cf.assign(nc, {});
+    for (std::size_t fi = 0; fi < mesh.faces.size(); ++fi) {
+      const s2::FaceGeometry& f = mesh.faces[fi];
+      if (f.neighbour >= 0) {
+        const std::size_t a = static_cast<std::size_t>(f.owner);
+        const std::size_t b = static_cast<std::size_t>(f.neighbour);
+        cf[a].push_back(
+            CellFace{static_cast<int>(fi), static_cast<int>(f.neighbour), false});
+        cf[b].push_back(
+            CellFace{static_cast<int>(fi), static_cast<int>(f.owner), true});
+      } else {
+        const std::size_t a = static_cast<std::size_t>(f.owner);
+        cf[a].push_back(CellFace{static_cast<int>(fi), -1, false});
+      }
+    }
+    // Infer the structured cell grid (c = i + nx*j) from the y-centroids:
+    // count how many cells share the minimum y-centroid (that is nx), then
+    // ny = nc/nx.  The flat-plate mesh is a single structured quad layer.
+    nx = 1;
+    ny = 1;
+    if (nc > 0) {
+      double ymin = mesh.centroid[1];
+      double ymax = ymin;
+      for (std::size_t c = 0; c < nc; ++c) {
+        ymin = std::fmin(ymin, mesh.centroid[3 * c + 1]);
+        ymax = std::fmax(ymax, mesh.centroid[3 * c + 1]);
+      }
+      const double tol = 1e-9 * std::fmax(1.0, ymax - ymin);
+      int count = 0;
+      for (std::size_t c = 0; c < nc; ++c)
+        if (std::fabs(mesh.centroid[3 * c + 1] - ymin) <= tol) ++count;
+      if (count > 0 && nc % static_cast<std::size_t>(count) == 0) {
+        nx = count;
+        ny = static_cast<int>(nc / static_cast<std::size_t>(count));
+      }
+      if (std::getenv("S5_NEWTON_DEBUG"))
+        std::fprintf(stderr, "  Lusgs grid inferred %dx%d (nc=%lld)\n", nx, ny,
+                     mesh.n_cells);
+    }
+  }
+
+  // Block (5x5) Jacobi diagonal: assemble area-scaled A^+ = 0.5*(A*area +
+  // lc*I) + lv*I per face plus the PTC diagonal shift (scaled by Weiss-Smith
+  // low-Mach preconditioning matrix Gamma when enabled).
+  void build_block_diagonal(const Mesh& mesh, const Gas& gas, double dm,
+                            int threads, bool parallel_cells) {
+    const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
     bdiag.resize(nc);
     bdiag_inv.resize(nc);
-    for (std::size_t c = 0; c < nc; ++c) {
+    auto build_cell = [&](std::size_t c) {
       M5 dblk;
       m5_zero(dblk);
       double sumv = 0.0;
@@ -420,95 +458,97 @@ struct Lusgs {
         for (int r = 0; r < 5; ++r)
           bdiag_inv[c][static_cast<std::size_t>(r * 5 + r)] = diag_inv[c];
       }
-    }
-
-    // Precompute and LU-factorize the wall-normal block-tridiagonal system
-    // (and streamwise off-diagonal blocks for Line-SGS) once per Newton step
-    // so GMRES iterations reuse cached matrices without allocations.
-    if (build_line && nc > 0 && ny > 0 &&
-        static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) == nc) {
-      const std::size_t unx = static_cast<std::size_t>(nx);
-      const std::size_t uny = static_cast<std::size_t>(ny);
-      line_K.resize(nc);
-      line_U.resize(nc);
-      line_Bp_inv.resize(nc);
-      if (line_sgs) {
-        line_Lx.resize(nc);
-        line_Ux.resize(nc);
-        line_rhs_scratch.resize(uny * static_cast<std::size_t>(NV));
-        line_sol_scratch.resize(uny * static_cast<std::size_t>(NV));
-      } else {
-        line_Lx.clear();
-        line_Ux.clear();
-      }
-      line_ok.assign(unx, 0);
-      line_work.resize(uny);
-      line_B_scratch.resize(uny);
-      line_L_scratch.resize(uny);
-      line_U_scratch.resize(uny);
-      for (int i = 0; i < nx; ++i) {
-        const std::size_t col_off = static_cast<std::size_t>(i) * uny;
-        for (int j = 0; j < ny; ++j) {
-          const std::size_t uj = static_cast<std::size_t>(j);
-          const std::size_t c =
-              static_cast<std::size_t>(i) + unx * uj;
-          line_B_scratch[uj] = bdiag[c];
-          m5_zero(line_L_scratch[uj]);
-          m5_zero(line_U_scratch[uj]);
-          if (line_sgs) {
-            m5_zero(line_Lx[col_off + uj]);
-            m5_zero(line_Ux[col_off + uj]);
-          }
-          for (const CellFace& e : cf[c]) {
-            if (e.other < 0) continue;
-            const std::size_t fi = static_cast<std::size_t>(e.face);
-            const s2::FaceGeometry& f = mesh.faces[fi];
-            const double nx_ = f.s[0] / f.area, ny_ = f.s[1] / f.area;
-            const bool is_wall_normal = std::fabs(ny_) > std::fabs(nx_);
-            const bool is_streamwise = line_sgs && std::fabs(nx_) > std::fabs(ny_);
-            if (!is_wall_normal && !is_streamwise) continue;
-            const double sign =
-                (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
-            const double no[3] = {sign * nx_, sign * ny_,
-                                  sign * f.s[2] / f.area};
-            const std::size_t nb = static_cast<std::size_t>(e.other);
-            M5 T;
-            compute_off_diag_block(prim[nb], no, f.area, lc[fi], lv[fi], omega,
-                                   gas, T);
-            if (is_wall_normal) {
-              if (e.other == static_cast<long long>(c) - nx)
-                m5_axpy(1.0, T, line_L_scratch[uj]);
-              else
-                m5_axpy(1.0, T, line_U_scratch[uj]);
-            } else {
-              if (e.other == static_cast<long long>(c) - 1)
-                m5_axpy(1.0, T, line_Lx[col_off + uj]);
-              else if (e.other == static_cast<long long>(c) + 1)
-                m5_axpy(1.0, T, line_Ux[col_off + uj]);
-            }
-          }
-          line_U[col_off + uj] = line_U_scratch[uj];
-        }
-        line_ok[static_cast<std::size_t>(i)] =
-            newton_detail::factor_block_tridiagonal(
-                ny, line_B_scratch.data(), line_L_scratch.data(),
-                line_U_scratch.data(), &line_K[col_off],
-                &line_Bp_inv[col_off])
-                ? 1
-                : 0;
-      }
+    };
+    if (parallel_cells) {
+      detail::parallel_chunks(nc, 128, threads,
+                              [&build_cell](std::size_t begin,
+                                            std::size_t end) {
+                                for (std::size_t c = begin; c < end; ++c)
+                                  build_cell(c);
+                              });
     } else {
-      line_ok.clear();
+      for (std::size_t c = 0; c < nc; ++c) build_cell(c);
     }
+  }
 
-    if (std::getenv("S5_NEWTON_DEBUG")) {
-      double dmin = diag[0], dmax = diag[0];
-      for (double d : diag) {
-        dmin = std::fmin(dmin, d);
-        dmax = std::fmax(dmax, d);
+  // Precompute and LU-factorize the wall-normal block-tridiagonal system
+  // (and streamwise off-diagonal blocks for Line-SGS) once per Newton step
+  // so GMRES iterations reuse cached matrices without allocations.
+  void build_line_factors(const Mesh& mesh, const Gas& gas) {
+    const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+    if (nc == 0 || ny <= 0 ||
+        static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) != nc) {
+      line_ok.clear();
+      return;
+    }
+    const std::size_t unx = static_cast<std::size_t>(nx);
+    const std::size_t uny = static_cast<std::size_t>(ny);
+    line_K.resize(nc);
+    line_U.resize(nc);
+    line_Bp_inv.resize(nc);
+    if (line_sgs) {
+      line_Lx.resize(nc);
+      line_Ux.resize(nc);
+      line_rhs_scratch.resize(uny * static_cast<std::size_t>(NV));
+      line_sol_scratch.resize(uny * static_cast<std::size_t>(NV));
+    } else {
+      line_Lx.clear();
+      line_Ux.clear();
+    }
+    line_ok.assign(unx, 0);
+    line_work.resize(uny);
+    line_B_scratch.resize(uny);
+    line_L_scratch.resize(uny);
+    line_U_scratch.resize(uny);
+    for (int i = 0; i < nx; ++i) {
+      const std::size_t col_off = static_cast<std::size_t>(i) * uny;
+      for (int j = 0; j < ny; ++j) {
+        const std::size_t uj = static_cast<std::size_t>(j);
+        const std::size_t c = static_cast<std::size_t>(i) + unx * uj;
+        line_B_scratch[uj] = bdiag[c];
+        m5_zero(line_L_scratch[uj]);
+        m5_zero(line_U_scratch[uj]);
+        if (line_sgs) {
+          m5_zero(line_Lx[col_off + uj]);
+          m5_zero(line_Ux[col_off + uj]);
+        }
+        for (const CellFace& e : cf[c]) {
+          if (e.other < 0) continue;
+          const std::size_t fi = static_cast<std::size_t>(e.face);
+          const s2::FaceGeometry& f = mesh.faces[fi];
+          const double nx_ = f.s[0] / f.area, ny_ = f.s[1] / f.area;
+          const bool is_wall_normal = std::fabs(ny_) > std::fabs(nx_);
+          const bool is_streamwise =
+              line_sgs && std::fabs(nx_) > std::fabs(ny_);
+          if (!is_wall_normal && !is_streamwise) continue;
+          const double sign =
+              (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
+          const double no[3] = {sign * nx_, sign * ny_,
+                                sign * f.s[2] / f.area};
+          const std::size_t nb = static_cast<std::size_t>(e.other);
+          M5 T;
+          compute_off_diag_block(prim[nb], no, f.area, lc[fi], lv[fi], omega,
+                                 gas, T);
+          if (is_wall_normal) {
+            if (e.other == static_cast<long long>(c) - nx)
+              m5_axpy(1.0, T, line_L_scratch[uj]);
+            else
+              m5_axpy(1.0, T, line_U_scratch[uj]);
+          } else {
+            if (e.other == static_cast<long long>(c) - 1)
+              m5_axpy(1.0, T, line_Lx[col_off + uj]);
+            else if (e.other == static_cast<long long>(c) + 1)
+              m5_axpy(1.0, T, line_Ux[col_off + uj]);
+          }
+        }
+        line_U[col_off + uj] = line_U_scratch[uj];
       }
-      std::fprintf(stderr, "  Lusgs diag range [%.3g, %.3g] ratio=%.3g\n",
-                   dmin, dmax, dmin > 0.0 ? dmax / dmin : -1.0);
+      line_ok[static_cast<std::size_t>(i)] =
+          newton_detail::factor_block_tridiagonal(
+              ny, line_B_scratch.data(), line_L_scratch.data(),
+              line_U_scratch.data(), &line_K[col_off], &line_Bp_inv[col_off])
+              ? 1
+              : 0;
     }
   }
 
@@ -516,11 +556,21 @@ struct Lusgs {
   void apply_scalar(const Vec& rhs, Vec& out) const {
     const std::size_t nc = diag_inv.size();
     out.resize(rhs.size());
-    for (std::size_t c = 0; c < nc; ++c) {
+    auto apply_cell = [&](std::size_t c) {
       const double inv = diag_inv[c];
       for (int k = 0; k < NV; ++k)
         out[NV * c + k] = rhs[NV * c + k] * inv;
-    }
+    };
+    const int threads = detail::configured_threads();
+    if (threads > 1 && nc >= 2048)
+      detail::parallel_chunks(nc, 512, threads,
+                              [&apply_cell](std::size_t begin,
+                                            std::size_t end) {
+                                for (std::size_t c = begin; c < end; ++c)
+                                  apply_cell(c);
+                              });
+    else
+      for (std::size_t c = 0; c < nc; ++c) apply_cell(c);
   }
 
   // Block (5x5) Jacobi variant: multiply by the stored inverse of the full
@@ -529,11 +579,21 @@ struct Lusgs {
   void apply_block(const Vec& rhs, Vec& out) const {
     const std::size_t nc = bdiag_inv.size();
     out.resize(rhs.size());
-    for (std::size_t c = 0; c < nc; ++c) {
+    auto apply_cell = [&](std::size_t c) {
       double o[5];
       m5_vec(bdiag_inv[c], &rhs[NV * c], o);
       for (int k = 0; k < NV; ++k) out[NV * c + k] = o[k];
-    }
+    };
+    const int threads = detail::configured_threads();
+    if (threads > 1 && nc >= 2048)
+      detail::parallel_chunks(nc, 512, threads,
+                              [&apply_cell](std::size_t begin,
+                                            std::size_t end) {
+                                for (std::size_t c = begin; c < end; ++c)
+                                  apply_cell(c);
+                              });
+    else
+      for (std::size_t c = 0; c < nc; ++c) apply_cell(c);
   }
 
   // Wall-normal line-implicit preconditioner (optionally wrapped in a
@@ -577,11 +637,11 @@ struct Lusgs {
     }
   }
 
-  void apply(const Vec& rhs, Vec& out) const {
+  void apply(const Vec& rhs, Vec& out) {
     const std::size_t nc = diag.size();
-    dstar_work.resize(nc);
-    dcell_work.resize(nc);
-    for (std::size_t c = 0; c < nc; ++c) {
+    dstar.resize(nc);
+    dcell.resize(nc);
+    auto forward_cell = [&](std::size_t c) {
       Delta r;
       r.rho = rhs[NV * c + 0];
       r.mx = rhs[NV * c + 1];
@@ -599,7 +659,7 @@ struct Lusgs {
             (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
         const double no[3] = {sign * n[0], sign * n[1], sign * n[2]};
         const std::size_t j = static_cast<std::size_t>(e.other);
-        const Delta& dj = dstar_work[j];
+        const Delta& dj = dstar[j];
         Delta F = flux_jacobian(prim[j], no, *gas_ref, dj);
         const double ar = f.area;
         F.rho *= ar;
@@ -622,26 +682,14 @@ struct Lusgs {
         r.E -= 0.5 * (F.E - omega * a * dj.E);
       }
       const double inv = diag_inv[c];
-      dstar_work[c].rho = r.rho * inv;
-      dstar_work[c].mx = r.mx * inv;
-      dstar_work[c].my = r.my * inv;
-      dstar_work[c].mz = r.mz * inv;
-      dstar_work[c].E = r.E * inv;
-    }
-    if (mode == 1) {  // forward-only: (D+L)^-1 rhs
-      out.resize(rhs.size());
-      for (std::size_t c = 0; c < nc; ++c) {
-        out[NV * c + 0] = dstar_work[c].rho;
-        out[NV * c + 1] = dstar_work[c].mx;
-        out[NV * c + 2] = dstar_work[c].my;
-        out[NV * c + 3] = dstar_work[c].mz;
-        out[NV * c + 4] = dstar_work[c].E;
-      }
-      return;
-    }
-    for (std::size_t rev = nc; rev-- > 0;) {
-      const std::size_t c = rev;
-      Delta acc = dstar_work[c];
+      dstar[c].rho = r.rho * inv;
+      dstar[c].mx = r.mx * inv;
+      dstar[c].my = r.my * inv;
+      dstar[c].mz = r.mz * inv;
+      dstar[c].E = r.E * inv;
+    };
+    auto backward_cell = [&](std::size_t c) {
+      Delta acc = dstar[c];
       for (const CellFace& e : cf[c]) {
         if (e.lower || e.other < 0) continue;
         const s2::FaceGeometry& f =
@@ -652,7 +700,7 @@ struct Lusgs {
             (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
         const double no[3] = {sign * n[0], sign * n[1], sign * n[2]};
         const std::size_t j = static_cast<std::size_t>(e.other);
-        const Delta& dj = dcell_work[j];
+        const Delta& dj = dcell[j];
         Delta F = flux_jacobian(prim[j], no, *gas_ref, dj);
         const double ar = f.area;
         F.rho *= ar;
@@ -668,15 +716,30 @@ struct Lusgs {
         acc.mz -= (0.5 * (F.mz - omega * a * dj.mz)) * inv;
         acc.E -= (0.5 * (F.E - omega * a * dj.E)) * inv;
       }
-      dcell_work[c] = acc;
-    }
+      dcell[c] = acc;
+    };
+
+    // Newton LU-SGS retains its serial dependency-preserving sweep. The
+    // parallel wavefront trial regressed the paired grid-2 mode-2 timing.
+    for (std::size_t c = 0; c < nc; ++c) forward_cell(c);
     out.resize(rhs.size());
+    if (mode == 1) {  // forward-only: (D+L)^-1 rhs
+      for (std::size_t c = 0; c < nc; ++c) {
+        out[NV * c + 0] = dstar[c].rho;
+        out[NV * c + 1] = dstar[c].mx;
+        out[NV * c + 2] = dstar[c].my;
+        out[NV * c + 3] = dstar[c].mz;
+        out[NV * c + 4] = dstar[c].E;
+      }
+      return;
+    }
+    for (std::size_t rev = nc; rev-- > 0;) backward_cell(rev);
     for (std::size_t c = 0; c < nc; ++c) {
-      out[NV * c + 0] = dcell_work[c].rho;
-      out[NV * c + 1] = dcell_work[c].mx;
-      out[NV * c + 2] = dcell_work[c].my;
-      out[NV * c + 3] = dcell_work[c].mz;
-      out[NV * c + 4] = dcell_work[c].E;
+      out[NV * c + 0] = dcell[c].rho;
+      out[NV * c + 1] = dcell[c].mx;
+      out[NV * c + 2] = dcell[c].my;
+      out[NV * c + 3] = dcell[c].mz;
+      out[NV * c + 4] = dcell[c].E;
     }
   }
 
@@ -684,142 +747,54 @@ struct Lusgs {
   const Gas* gas_ref = nullptr;
 };
 
-inline void givens(double a, double b, double* cs, double* sn) {
-  const double r = std::sqrt(a * a + b * b);
-  if (r == 0.0) {
-    *cs = 1.0;
-    *sn = 0.0;
-  } else {
-    *cs = a / r;
-    *sn = b / r;
-  }
-}
+struct NewtonWorkspace {
+  Vec row_weight, rbase, b, pv, dxx, rp, rm, dx, jdx, raw_rhs;
+  std::vector<s2::Conservative> trial, trial_m;
+  newton_detail::GmresWorkspace gmres;
 
-// Restarted GMRES solving (J P^-1) y = b for y, then x = P^-1 y.
-// matvec(v, out) applies J P^-1 v; papply(v, out) applies P^-1 v.
-// Returns the number of matvec calls.
-template <typename MatVec, typename PApply>
-int gmres(const Vec& b, Vec& x, MatVec matvec, PApply papply, int max_iter,
-          int restart, double tol) {
-  const std::size_t n = b.size();
-  const double beta0 = vnorm(b);
-  x.assign(n, 0.0);
-  if (beta0 == 0.0) return 0;
-  Vec ysol(n, 0.0);
-  Vec r = b;
-  double beta = beta0;
-  int used = 0;
-  while (used < max_iter && beta > tol * beta0) {
-    const int m = std::min(restart, max_iter - used);
-    std::vector<Vec> V(static_cast<std::size_t>(m) + 1, Vec(n, 0.0));
-    for (std::size_t i = 0; i < n; ++i) V[0][i] = r[i] / beta;
-    std::vector<std::vector<double>> H(
-        static_cast<std::size_t>(m) + 1, std::vector<double>(m + 1, 0.0));
-    std::vector<double> cs(m + 1, 0.0), sn(m + 1, 0.0), g(m + 2, 0.0);
-    g[0] = beta;
-    int k = 0;
-    double res = beta;
-    while (k < m && res > tol * beta0) {
-      Vec w;
-      matvec(V[static_cast<std::size_t>(k)], w);
-      ++used;
-      if (std::getenv("S5_GMRES_DEBUG") != nullptr && k < 3)
-        std::fprintf(stderr, "  gmres k=%d |v|=%.3g |Jv|=%.3g |r|=%.3g\n", k,
-                     vnorm(V[static_cast<std::size_t>(k)]), vnorm(w), beta);
-      // Modified Gram-Schmidt with a tunable number of reorthogonalisation
-      // passes (S5_NEWTON_REORTH, default 2).  On the stiff, highly non-normal
-      // low-Mach operator one pass loses orthogonality within a few dozen
-      // iterations and the Arnoldi residual estimate becomes bogus (estimated
-      // ~1e-2 while the true residual stays ~1); extra passes cost only O(n*k).
-      static const int reorth_passes = [] {
-        const char* s = std::getenv("S5_NEWTON_REORTH");
-        return s ? std::max(1, std::atoi(s)) : 2;
-      }();
-      for (int pass = 0; pass < reorth_passes; ++pass) {
-        for (int i = 0; i <= k; ++i) {
-          const double hi = dot(w, V[static_cast<std::size_t>(i)]);
-          axpy(-hi, V[static_cast<std::size_t>(i)], w);
-          if (pass == 0)
-            H[static_cast<std::size_t>(i)][k] = hi;
-          else
-            H[static_cast<std::size_t>(i)][k] += hi;
-        }
-      }
-      const double hn = vnorm(w);
-      if (std::getenv("S5_GMRES_DEBUG") && k < 6)
-        std::fprintf(stderr, "  gmres k=%d |Jv|=%.3g hn=%.3g\n", k,
-                     vnorm(V[static_cast<std::size_t>(k)]), hn);
-      H[static_cast<std::size_t>(k) + 1][k] = hn;
-      if (hn > 0.0)
-        for (std::size_t i = 0; i < n; ++i)
-          V[static_cast<std::size_t>(k) + 1][i] = w[i] / hn;
-      for (int i = 0; i < k; ++i) {
-        const double t = cs[static_cast<std::size_t>(i)] *
-                             H[static_cast<std::size_t>(i)][k] +
-                         sn[static_cast<std::size_t>(i)] *
-                             H[static_cast<std::size_t>(i) + 1][k];
-        H[static_cast<std::size_t>(i) + 1][k] =
-            -sn[static_cast<std::size_t>(i)] *
-                 H[static_cast<std::size_t>(i)][k] +
-            cs[static_cast<std::size_t>(i)] *
-                H[static_cast<std::size_t>(i) + 1][k];
-        H[static_cast<std::size_t>(i)][k] = t;
-      }
-      double c = 0.0, s = 0.0;
-      givens(H[static_cast<std::size_t>(k)][k],
-             H[static_cast<std::size_t>(k) + 1][k], &c, &s);
-      cs[static_cast<std::size_t>(k)] = c;
-      sn[static_cast<std::size_t>(k)] = s;
-      H[static_cast<std::size_t>(k)][k] =
-          c * H[static_cast<std::size_t>(k)][k] +
-          s * H[static_cast<std::size_t>(k) + 1][k];
-      H[static_cast<std::size_t>(k) + 1][k] = 0.0;
-      g[static_cast<std::size_t>(k) + 1] =
-          -s * g[static_cast<std::size_t>(k)];
-      g[static_cast<std::size_t>(k)] = c * g[static_cast<std::size_t>(k)];
-      res = std::fabs(g[static_cast<std::size_t>(k) + 1]);
-      ++k;
-      if (std::getenv("S5_GMRES_DEBUG") &&
-          std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 2 && (k <= 12 || k % 25 == 0))
-        std::fprintf(stderr, "  gmres k=%d res/b0=%.3g\n", k, res / beta0);
-    }
-    Vec y(static_cast<std::size_t>(k), 0.0);
-    for (int i = k - 1; i >= 0; --i) {
-      double s = g[static_cast<std::size_t>(i)];
-      for (int j = i + 1; j < k; ++j)
-        s -= H[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] *
-             y[static_cast<std::size_t>(j)];
-      y[static_cast<std::size_t>(i)] =
-          s / H[static_cast<std::size_t>(i)][static_cast<std::size_t>(i)];
-    }
-    for (int i = 0; i < k; ++i)
-      axpy(y[static_cast<std::size_t>(i)], V[static_cast<std::size_t>(i)],
-           ysol);
-    // True residual of the preconditioned system b - J P^-1 y.
-    matvec(ysol, r);
-    for (std::size_t i = 0; i < n; ++i) r[i] = b[i] - r[i];
-    beta = vnorm(r);
-    ++used;
+  void prepare(std::size_t cell_count) {
+    const std::size_t n = static_cast<std::size_t>(NV) * cell_count;
+    row_weight.resize(cell_count);
+    rbase.resize(n);
+    b.resize(n);
+    pv.resize(n);
+    dxx.resize(n);
+    rp.resize(n);
+    rm.resize(n);
+    dx.resize(n);
+    jdx.resize(n);
+    raw_rhs.resize(n);
+    trial.resize(cell_count);
+    trial_m.resize(cell_count);
   }
-  papply(ysol, x);
-  return used;
-}
+};
 
 }  // namespace
 
 namespace newton_detail {
 void add_ptc_diagonal(Vec& product, const Vec& physical_step,
                       const Vec& row_weight, const Vec& cell_diagonal,
-                      double ptc_diag, std::size_t variables_per_cell) {
+                      double ptc_diag, std::size_t variables_per_cell,
+                      long long requested_threads) {
   if (!(ptc_diag > 0.0)) return;
-  for (std::size_t cell = 0; cell < row_weight.size(); ++cell) {
+  auto update_cell = [&](std::size_t cell) {
     const double shift =
         row_weight[cell] * cell_diagonal[cell] * ptc_diag;
     for (std::size_t k = 0; k < variables_per_cell; ++k) {
       const std::size_t i = variables_per_cell * cell + k;
       product[i] += shift * physical_step[i];
     }
-  }
+  };
+  if (row_weight.size() >= 2048)
+    detail::parallel_chunks(
+        row_weight.size(), 512, requested_threads,
+        [&update_cell](std::size_t begin, std::size_t end) {
+          for (std::size_t cell = begin; cell < end; ++cell)
+            update_cell(cell);
+        });
+  else
+    for (std::size_t cell = 0; cell < row_weight.size(); ++cell)
+      update_cell(cell);
 }
 
 double relative_system_residual(const Vec& rhs, Vec& scaled_jacobian_step,
@@ -847,9 +822,9 @@ bool factor_block_tridiagonal(int ny, const M5* B, const M5* L, const M5* U,
     M5 Bp = B[j];
     if (j > 0) {
       M5 K, KU;
-      m5_mul(L[j], prev_Bp_inv, K);
+      workspace_m5_mul(L[j], prev_Bp_inv, K);
       K_out[j] = K;
-      m5_mul(K, U[j - 1], KU);
+      workspace_m5_mul(K, U[j - 1], KU);
       m5_axpy(-1.0, KU, Bp);
     } else {
       m5_zero(K_out[0]);
@@ -1126,7 +1101,9 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
   const int precond = std::getenv("S5_NEWTON_PRECOND")
                           ? std::atoi(std::getenv("S5_NEWTON_PRECOND"))
                           : 5;
-  std::vector<double> row_w(nc);
+  NewtonWorkspace workspace;
+  workspace.prepare(nc);
+  Vec& row_w = workspace.row_weight;
   for (std::size_t c = 0; c < nc; ++c)
     row_w[c] = std::sqrt(mesh.inv_volume[c]);
   Lusgs pre;
@@ -1137,6 +1114,7 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     const double v = std::atof(s);
     if (v >= 0.0) pre.lm_mcut = v;
   }
+  s2::Diagnostics probe_diag;
 
   double norm = rep.residual0;
   double prev_norm = rep.residual0;
@@ -1168,11 +1146,13 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
       ptc_diag = (cfl_used > 0.0) ? (1.0 / cfl_used) : 0.0;
     }
 
-    pre.build(mesh, gas, states, ptc_diag, precond == 5);
+    pre.build(mesh, gas, states, precond, ptc_diag);
 
-    Vec rbase;
+    Vec& rbase = workspace.rbase;
     pack_flux(R, rbase);
-    Vec b(rbase.size());
+    // Row-scale the linear system with sqrt(1/V) (matching residual_norm) so
+    // tiny near-wall cells do not dominate the Krylov residual.
+    Vec& b = workspace.b;
     for (std::size_t c = 0; c < nc; ++c)
       for (int k = 0; k < NV; ++k)
         b[NV * c + k] = -rbase[NV * c + k] * row_w[c];
@@ -1183,7 +1163,8 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
           [&](const Vec& rhs, Vec& result) { pre.apply_scalar(rhs, result); },
           [&](const Vec& rhs, Vec& result) { pre.apply_block(rhs, result); },
           [&](const Vec& rhs, Vec& result) { pre.apply(rhs, result); },
-          [&](const Vec& rhs, Vec& result) { pre.apply_line(rhs, result); });
+          [&](const Vec& rhs, Vec& result) { pre.apply_line(rhs, result); },
+          workspace.raw_rhs);
     };
 
     const bool use_cd =
@@ -1193,25 +1174,23 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     const double step_eps_rel = use_cd ? eps_rel_cd : eps_rel_fd;
 
     // Shared directional-derivative helper computing S J dir (without PTC).
-    s2::Diagnostics probe_diag;
     auto eval_j_dir = [&](const Vec& dir, Vec& out, double* used_eps) -> bool {
       double amax = 0.0;
       for (std::size_t c = 0; c < nc; ++c)
         for (int k = 0; k < NV; ++k)
           amax = std::fmax(amax, std::fabs(dir[NV * c + k]) / scale[k]);
       if (amax == 0.0) {
-        out.assign(dir.size(), 0.0);
+        out.resize(dir.size());
+        std::fill(out.begin(), out.end(), 0.0);
         if (used_eps) *used_eps = 0.0;
         return true;
       }
       double eps = step_eps_rel / amax;
-      std::vector<s2::Conservative> trial_p, trial_m;
-      Vec rp, rm;
       for (int attempt = 0; attempt < 8; ++attempt) {
-        add_direction(states, eps, dir, trial_p);
-        std::vector<s2::Flux> Rp;
+        add_direction(states, eps, dir, workspace.trial);
+        const std::vector<s2::Flux>* Rp = nullptr;
         try {
-          Rp = op.residual(trial_p, probe_diag);
+          Rp = &op.residual(workspace.trial, probe_diag);
         } catch (const S5Error& e) {
           if (attempt == 7)
             std::fprintf(stderr, "    FD fail (S5): %s eps=%.3g\n", e.what(),
@@ -1225,11 +1204,14 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
           eps *= 0.25;
           continue;
         }
-        pack_flux(Rp, rp);
+        Vec& rp = workspace.rp;
+        pack_flux(*Rp, rp);
         if (use_cd) {
-          add_direction(states, -eps, dir, trial_m);
+          add_direction(states, -eps, dir, workspace.trial_m);
           try {
-            std::vector<s2::Flux> Rm = op.residual(trial_m, probe_diag);
+            const std::vector<s2::Flux>& Rm =
+                op.residual(workspace.trial_m, probe_diag);
+            Vec& rm = workspace.rm;
             pack_flux(Rm, rm);
             out.resize(rp.size());
             const double inv_2eps = 0.5 / eps;
@@ -1255,16 +1237,17 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         if (used_eps) *used_eps = eps;
         return true;
       }
-      out.assign(dir.size(), 0.0);
+      out.resize(dir.size());
+      std::fill(out.begin(), out.end(), 0.0);
       return false;
     };
 
     // Right-preconditioned product of the row-scaled PTC system. For
     // dx = D P^-1 v, matvec computes S (J + ptc_diag * diag) dx.
     auto matvec = [&](const Vec& v, Vec& out) {
-      Vec pv;
+      Vec& pv = workspace.pv;
       papply(v, pv);
-      Vec dxx(pv.size());
+      Vec& dxx = workspace.dxx;
       for (std::size_t c = 0; c < nc; ++c)
         for (int k = 0; k < NV; ++k)
           dxx[NV * c + k] = scale[k] * pv[NV * c + k];
@@ -1278,7 +1261,7 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         std::vector<s2::Conservative> t2;
         add_direction(states, eps2, dxx, t2);
         try {
-          std::vector<s2::Flux> R2 = op.residual(t2, probe_diag);
+          const std::vector<s2::Flux>& R2 = op.residual(t2, probe_diag);
           Vec r2;
           pack_flux(R2, r2);
           double num = 0.0, den = 0.0;
@@ -1298,7 +1281,7 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         std::fprintf(stderr, "    |v|=%.3g |Pv|=%.3g |Jpv|=%.3g eps=%.3g\n",
                      vnorm(v), vnorm(pv), vnorm(out), eps);
     };
-    Vec dx;
+    Vec& dx = workspace.dx;
     if (std::getenv("S5_GMRES_DEBUG") &&
         std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 6) {
       Vec v0(NV * nc, 0.0);
@@ -1388,8 +1371,9 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
           consecutive_rejects > 0)
         step_tol = std::fmin(step_tol, gmres_tol);
     }
-    const int iters = gmres(b, dx, matvec, papply, gmres_max, gmres_restart,
-                            step_tol);
+    const int iters = newton_detail::gmres(
+        b, dx, matvec, papply, gmres_max, gmres_restart, step_tol,
+        workspace.gmres);
     // gmres returns the scaled increment u with dx_physical = D u.
     for (std::size_t c = 0; c < nc; ++c)
       for (int k = 0; k < NV; ++k) dx[NV * c + k] *= scale[k];
@@ -1400,7 +1384,8 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     double slope = 0.0;
     double cos_slope = 0.0;
     {
-      Vec jdx(b.size(), 0.0);
+      Vec& jdx = workspace.jdx;
+      std::fill(jdx.begin(), jdx.end(), 0.0);
       eval_j_dir(dx, jdx, nullptr);
       slope = -dot(b, jdx);
       const double bn = vnorm(b);
@@ -1477,19 +1462,18 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     double alpha = 1.0;
     double best_alpha = 0.0;
     double best_norm = std::numeric_limits<double>::infinity();
-    std::vector<s2::Conservative> best = states;
-    std::vector<s2::Flux> best_R = R;
+    std::vector<s2::Conservative> best;
+    std::vector<s2::Flux> best_R;
     bool accepted = false;
     for (int it = 0; it < 12; ++it) {
-      std::vector<s2::Conservative> trial;
-      add_direction(states, alpha, dx, trial);
-      if (!all_admissible(trial, gas)) {
+      add_direction(states, alpha, dx, workspace.trial);
+      if (!all_admissible(workspace.trial, gas)) {
         alpha *= 0.5;
         continue;
       }
-      std::vector<s2::Flux> Rt;
+      const std::vector<s2::Flux>* Rt = nullptr;
       try {
-        Rt = op.residual(trial, diag);
+        Rt = &op.residual(workspace.trial, diag);
       } catch (const S5Error&) {
         alpha *= 0.5;
         continue;
@@ -1497,12 +1481,12 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         alpha *= 0.5;
         continue;
       }
-      const double nrm = residual_norm(mesh, Rt);
+      const double nrm = residual_norm(mesh, *Rt);
       if (nrm < best_norm) {
         best_norm = nrm;
         best_alpha = alpha;
-        best = std::move(trial);
-        best_R = std::move(Rt);
+        best = workspace.trial;
+        best_R = *Rt;
         accepted = true;
       }
       if (nrm <= (1.0 - 1e-4 * alpha) * norm) break;

@@ -1,5 +1,180 @@
 # S5 実装・検証記録
 
+## 2026-11-17: 高速化 第1段階（統合結果）
+
+- **範囲:** 優先度1の17 IDのみ実施。項目別の事前時間計測なし。この第1段階記録時点では第2段階は未着手。合否criteria・正式結果は変更せず、S5 acceptanceは未合格。
+- **基準と作業場所:** 参照baseline commit `f046021`。candidateは専用worktree `s5-perf-phase1` のnamed branch `perf/s5-phase1` に保持。branchはmainへmergeしておらず、pushなし。
+- **先行S5-only統合:** Release configureと全target build成功（100%）。S5 CTest **15/15 PASS**、11 CLI scenarioは数値を含むJSON全項目が完全一致（`walltime`値だけ除外）、ASan/UBSan unit **8/8 PASS**。この時点ではS1–S4の37登録testを再実行していなかった。NASA参照データはsandboxに共有されず、formal `identity/mms/cases` は別出力先で前後SHA-256一致を確認。
+- **最終full-suite follow-up:** filterなし `ctest --test-dir /build --output-on-failure` は **54/54 PASS、skipなし、632.53秒**（S1 14 / S2 7 / S3 10 / S4 6 / S5 15、harness 1、smoke 1）。最終ログは[こちら](../results/S5/phase1/integration-20261117/final-full-ctest.log)、exit code `0`。8つのS3/S4/S5 formal JSONは前後SHA-256およびbackupとのbyte比較が一致（[before](../results/S5/phase1/integration-20261117/final-full-ctest-formal-before.sha256)、[after](../results/S5/phase1/integration-20261117/final-full-ctest-formal-after.sha256)）。全体reviewは[こちら](../results/S5/phase1/integration-20261117/final-review.md)。これらもS5 formal acceptanceではない。
+- **性能計測:** `S3_THREADS=1`、CPU 0にpin、baseline/candidate交互実行。各CLI subprocess全体（setup・warm start・diagnostics込み）を計時。LU-SGSは5反復、Newtonは3反復。仕事量と終了状態が一致した24 paired runs。Newtonはrestart/max 20/20、warm 20 + 10 step、`S5_NEWTON_DEBUG=1`。以下は各5/3反復のmedianで、正式判定や一般的な性能保証ではない。
+
+| 条件 | baseline → candidate median (s) | speedup |
+|---|---:|---:|
+| LU-SGS grid 0 (64×48), 400 steps | 1.220524 → 0.919968 | 1.327× |
+| LU-SGS grid 1 (128×64), 400 steps | 3.275662 → 2.423236 | 1.352× |
+| LU-SGS grid 2 (256×96), 400 steps | 9.941853 → 7.435535 | 1.337× |
+| Newton precond 1, grid 0; warm 20 + 10 steps | 0.970099 → 0.669100 | 1.450× |
+| Newton precond 2, grid 0; warm 20 + 10 steps | 0.919857 → 0.619170 | 1.486× |
+| Newton precond 5, grid 0; warm 20 + 10 steps | 1.821782 → 0.769831 | 2.366× |
+
+- 6条件すべてbaseline/candidateでstep数、GMRES表示count、converged/aborted/plateau等が一致。全24 pairで未abort・未収束。Newton各stepの`gmres=21`は20 Arnoldi iterationに真の残差再計算matvecを1回加えた表示で、設定上限を21へ変更したものではない。
+- **計測guardの経緯:** 初回計測は`gmres=21`を設定max 20超過と誤認するguardで停止し、初回partial結果は採用していない。実装を調査して「設定20/20を維持、表示21を許容し、baseline/candidateの各step countは厳密比較」へ修正。guard self-testをRED→GREEN確認後、6条件を再計測して全24 pair一致を監査した。
+- **独立review:** Operator / Newtonともspec compliance PASS・quality PASS、production blockerなし。nonblocking P3は4件: Operator exactness helperの`+0/-0`同一扱い、wall統合fixtureのshear/work出力比較不足、Newton恒久fixtureのmulti-pivot line factor不足（一時probeは旧実装と`maxerr=0`）、JSON duplicate-key validatorがPython equalityで`true`と`1`を同一扱いしうるmalformed-input edge。いずれも観測されたproduction不具合ではなく、今回修正せずfollow-upとして記録する。
+- **計装上の限界:** Newtonのrow-weight、`dstar/dcell`、選択的mode data、Lusgs object、mesh adjacencyの構築回数/寿命を直接数えるsolver-level counterはない。helper testsとsource/review、完全なCLI出力一致で確認したが、カウンターで再利用回数を証明したとは扱わない。steady allocation testはstate/residualサイズのallocationを数え、elapsed timeは測っていない。
+- **証拠:** [統合・比較・計測ログとJSON](../results/S5/phase1/integration-20261117/)（Git ignored）。初回失敗を含む詳細、全run JSON/log、性能summaryを保存。正式`results/S5`とcriteriaは変更なし。
+
+### 主な再現コマンド
+
+全build/test/benchmarkは`/tmp/opencode/s5-phase1/run-sandbox.py`経由。Release configure/build:
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py cmake -S /work/programs -B /build -DCMAKE_BUILD_TYPE=Release -DCGNS_DIR=/deps/cgns -DCGNS_SRC_DIR=/deps/cgns-src
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py cmake --build /build --parallel 2
+```
+
+先行S5-only CTest command (そのrunでは`identity/mms/cases` outputをformal `results/S5`から一時redirectし、前後SHAを確認。再実行時も保護する):
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py ctest --test-dir /build --output-on-failure -L '^s5$'
+```
+
+最終full-suite command (そのrunでは8 formal JSONを一時redirectし、restore後にhash/bytes比較):
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py ctest --test-dir /build --output-on-failure
+```
+
+formal結果を守る同等の一時redirectなしに上記CTestを再実行しない。最終suiteのbackup・output・hash evidenceはintegration evidence folderに保存。
+
+Independent CLI comparison:
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py python3 -B /work/programs/tests/s5/test_phase1_equivalence.py --compare --candidate /build/s5_navier_cli --reference-dir /build/phase1-reference-correctness --out-dir /build/phase1-candidate-equivalence
+```
+
+Use a fresh `--out-dir` for a rerun; the comparator refuses to overwrite evidence.
+
+Paired timing self-test and driver:
+
+```sh
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py python3 -B /work/results/S5/phase1/integration-20261117/benchmark.py --self-test
+S5_PHASE1_BUILD=/tmp/opencode/s5-phase1/build python3 /tmp/opencode/s5-phase1/run-sandbox.py python3 -B /work/results/S5/phase1/integration-20261117/benchmark.py
+```
+
+The driver writes to a fixed evidence directory and refuses overwrite; use a fresh evidence directory for another timing run. Reproduction inputs/results and ASan/UBSan logs are listed in the linked integration evidence folder.
+
+### 第1段階17 ID: 実装・寿命・検証対応
+
+| ID | 実装箇所 | 再利用・cache寿命 | 試験・比較結果と限界 |
+|---:|---|---|---|
+| 1 | `s5_operator.cpp`, `s5_geometry_cache.hpp`, `s5_navier.hpp` | 固定meshのcellごとにOperator初期化時構築、Operator lifetime | `s5_cache_tests` PASS。非一様・周期・rank 0/1/2と旧LS参照を確認。P3: signed zeroは同一扱い。 |
+| 2 | 同上 | cell geometryを保持し、u/v/w/Tで疑似逆行列を共有 | `s5_cache_tests` PASS。4勾配とstencil形状を確認。signed-zero oracle caveatはID 1参照。 |
+| 14 | `s5_operator.cpp`, `s5_geometry_cache.hpp`, `s5_navier.hpp` | no-slip faceごとに第2/第3 inward cellをOperator初期化時に探索 | `s5_cache_tests` PASS。第2/第3セル有無・fallbackを確認。 |
+| 16 | 同上 | wall face geometry・G2/G3係数をOperator lifetime保持。値依存検査/fallbackは評価時 | `s5_cache_tests` PASS。finite/NaN/Inf・退化geometryを確認。P3: 統合wall fixtureはshear/work出力を比較しない。 |
+| 20 | `s5_newton.cpp` | `row_weight`をNewton呼出し内で一度計算、step間保持 | scaling/workspace tests PASS。Newton mode 0–6の2-step CLI比較は完全一致。mode 1/2/5も性能計測。row-weight construction counterなし。 |
+| 22 | `s5_steady.cpp` | `Rnext`をsteady_solve呼出し内で保持。borrowed residualは次回評価前にcopy | steady workspace allocation/abort test PASS、3-step LU-SGS CLI比較一致。3格子400-step性能計測済み。 |
+| 23 | `s5_steady.cpp` | state/trialをstep内swap、残差成功後のみcommit | 初回abort・1 step commit後abortでstate保持。3-step LU-SGS CLI比較一致。 |
+| 24 | `s5_newton.cpp`, `s5_newton_workspace.hpp` | packed residual、RHS、matvec/FD scratchをNewton呼出し内で再利用 | workspace test PASS、mode 0–6 CLI比較一致。FD/各bufferのsolver-level lifetime counterはなし。 |
+| 25 | `s5_newton.cpp` | Newton呼出し内のLusgsが`dstar`/`dcell`を保持、各適用で全cell上書き | 統合build・mode 0–6 CLI比較PASS。`dstar/dcell`専用reuse test/countなし。 |
+| 26 | `s5_newton_operator.hpp`, `s5_newton.cpp` | `raw_rhs`をNewton呼出し内で保持し、適用ごとに上書き | `s5_workspace_tests` allocation RED/GREEN、legacy scaling一致。Newton CLI比較PASS。 |
+| 27 | `s5_newton_workspace.hpp`, `s5_newton.cpp` | GMRES basis/Hessenberg等をNewton呼出し内で保持 | independent dense solve、異なるRHS、allocation reuse tests PASS。Newton CLI比較PASS。 |
+| 28 | `s5_steady.cpp`, `s5_newton.cpp`, `s5_newton_workspace.hpp` | steady/Newtonで全上書きbufferを再利用。必要なzero/fallbackは維持 | steady allocation/abortとworkspace overwrite tests PASS。CLI比較PASS。steady allocation countはelapsed timeではない。 |
+| 30 | `s5_newton.cpp`, `s5_newton_workspace.hpp` | `add_state_direction`出力をtrial bufferとして再利用、base copyなしで全成分上書き | 変更base stateとoutput reuse test PASS。Newton CLI比較PASS。 |
+| 41 | `s5_newton.cpp` | modeを先に選択。scalar diagは全mode、block inverseはmode 6、line factorはmode 5のみ | mode 0–6式とCLI比較PASS。構築回数counterなし。 |
+| 42 | `s5_newton.cpp` | LusgsをNewton loop外に保持し、状態依存量をstepごと更新 | CLI比較PASS。実solver寿命を直接測るfixture/counterなし。 |
+| 43 | `s5_newton.cpp` | fixed meshのcell-face adjacency/dimensionsをNewton呼出し内で構築 | CLI比較PASS。cache構築回数counterなし。 |
+| 47 | `s5_newton.cpp`, `s5_newton_workspace.hpp` | mode 5 line matrix/factorをstepごとに更新、同じstepのGMRESで再利用 | old Thomasとbitwise一致、異なるRHS/matrix/fallback test PASS。P3: permanent multi-pivot fixtureなし。一時probe `maxerr=0`。 |
+
+## 2026-11-17: 高速化第2段階（優先度2-C、21 ID）
+
+### 範囲・Thread policy
+
+- 対象は ID `4,5,6,8,34,35,37,38,44,45,46,50,51,52,65,67,68,69,70,71,73` のみ。優先度2-A/B、3、criteria、既定solver選択、S1–S4は変更していない。S5 formal acceptanceの再判定・Stage closeでもない。
+- baseline は `b51bec342563a33e40234a6ae11e263f21d93de3` の凍結CLI/source/reference。全build/test/benchmarkは `/tmp/opencode/s5-phase1/run-sandbox.py` 経由。初回の `configured_threads()` は `SIZE_MAX` を `long long` に狭めてwork-limitを誤算し、実workerが1だった。`make_parallel_plan(8, SIZE_MAX, 1, ...)` 回帰テストは修正前RED、修正後GREEN。このため修正前の第2段階性能値はすべて無効とし、以下は修正後の再計測のみ。
+- `S3_THREADS` の既定は1のまま。明示要求はS5側でprocess affinity、physical-core、読み取れたcgroup quota、4-worker preference、loop work sizeに制限する。requestがS5のresource/preference capを上回る場合（例: 8→4）は、S3側を変更せずS5の新規parallel workをserialへfallbackし、共有thread requestに対してS5だけ小さいOpenMP teamを反復生成する経路を避ける。OpenMPなしでは1 worker。Face fluxは別々に計算し、residual/boundary/wall集計は旧face順で適用する。
+
+### 確定候補のpaired性能（診断用）
+
+Release baseline/candidateを同じworkloadで各3回、CPU 36–39（NUMA node 2）にpinし、`S3_THREADS=4` で測定。下表はsetup・warm start・診断出力を含むtotal CLI median。全ペアでwork/終了状態が一致し、steadyは400 steps、Newtonはwarm 20 + 10 stepsのbounded plateau workload。未収束の性能計測であり、criteria PASSではない。
+
+| workload | total CLI baseline → candidate (s) | ratio |
+|---|---:|---:|
+| LU-SGS grid0 (64×48) | 0.71675 → 0.51594 | 1.389× |
+| LU-SGS grid1 (128×64) | 1.71732 → 1.21656 | 1.412× |
+| LU-SGS grid2 (256×96) | 5.14809 → 4.22764 | 1.218× |
+| Newton mode1, grid2 | 3.27593 → 3.02416 | 1.083× |
+| Newton mode2, grid2 | 3.68484 → 3.47384 | 1.061× |
+| Newton mode5, grid2 | 4.58430 → 3.57606 | 1.282× |
+| Newton mode6, grid2 | 3.67715 → 3.27375 | 1.123× |
+
+Solver walltimeも同じ方向（steady grid0/1/2: `0.649/1.635/4.981 → 0.463/1.124/4.071 s`）。speedupはこのCPU/設定/格子での観測であり、他構成へ一般化しない。raw logs / JSONは [`results/S5/phase2/integration-20261117/`](../results/S5/phase2/integration-20261117/) と `/tmp/opencode/s5-phase2/`、`/tmp/opencode/s5-phase1/build-phase2/` の `final-conditional-*` / `final-newton-*` evidenceに保存。
+
+### 21 IDの試行と処置
+
+| ID | 処置 | 実装・実測根拠 |
+|---:|---|---|
+| 4 | 採用 | Cellwise gradient chunks。operator tests、3格子steadyの全出力/work一致。群のsolver timingに含み、単独寄与は未分離。 |
+| 5 | 採用 | 粘性/熱伝導face workをparallel evaluateし、集計はserial face order。operator testsとexact CLI比較PASS。単独寄与未分離。 |
+| 6 | 採用 | 境界faceのflux評価を並列化し、wall measure/exceptionを決定的に処理。operator testsとexact CLI比較PASS。単独寄与未分離。 |
+| 8 | 採用 | 保存量→primitive変換をcellwise化し、エラー検査順を維持。operator testsとexact CLI比較PASS。単独寄与未分離。 |
+| 34 | 採用 | 定常solverのprimitive/radius/diagonal等の独立cell仕事を並列化。3格子で出力/work exact、上表の測定。 |
+| 35 | 採用 | 更新cap・trial生成・admissibility検査を並列化し、scalar判定を安定順に集約。abort/workspace testsと3格子exact比較PASS。 |
+| 37 | solverでは不採用 | 一般cell依存level scheduleは代表的unstructured meshで性能改善を実証できず、一般solver経路では不採用。共通schedule helperはunit test対象に加え、ID38のsteady structured tile-wavefront経路（`s5_steady.cpp`）で実callerが残るため維持。 |
+| 38 | 条件採用 | 検証済みstructured gridかつ `nc <= 8192` のみtile wavefront。sweep ablationでgrid1 total CLIは約7.7%短縮、grid0 totalはほぼ同等、grid2では約2.4%遅くなったためgrid2以上はserial sweep。3格子exact。 |
+| 44 | 採用 | Newton scalar/block cell kernels。grid2 modes1/2/5/6はtotal CLI 1.061–1.282×。group計測であり個別寄与未分離。 |
+| 45 | 不採用 | Newton LU-SGS sweepはserialに戻した。active mode2は3.926 s対baseline 3.734 sで遅く、serial ablationは3.676 s、最終serialは3.474 s。Newton grid2 mode0–6 exact。 |
+| 46 | 採用（性能帰属は限定） | Newton mode5の独立line-column build/apply dispatch。mode5 grouped total CLI `4.5843→3.5761 s`は個別寄与の証拠ではない。記録済みablationはserial median `4.3804 s`→parallel `3.5750 s`（3 paired repeats）で、scoped rereviewがwork/JSON exactnessを独立確認。ただしserial variantのsource snapshot/diff/hashは保存されておらず、「line-column dispatchだけを変更」の分離はauthor-reportedで独立監査不能。したがってablationはbenefitを示唆するがsource-only因果帰属は未確定。残存binary/run/hash evidenceは[`fixwave mode5 provenance`](../results/S5/phase2/integration-20261117/fixwave/mode5-line-ablation-t4-r3-provenance/)。mode6はblock-JacobiでありID46根拠ではない。 |
+| 50 | 採用 | AXPY/scale/state loopを並列化。1M要素×24回microtrialはserial 15.142 ms、別parallel region 2.712 ms、bitwise exact。solverではNewton群として計測。 |
+| 51 | 不採用 | fixed-block dotは0.028422→0.008699 sだが直列値との差 `1.1859810911118984e-09`。dot/normは旧演算順を保ってserialのまま。 |
+| 52 | 不採用 | persistent-region AXPY 3.181 msはregion-dispatch 2.712 msより遅い。orthogonalization serial/separate/persistentは1.389/1.432/1.423 msでexactだが融合benefitなし。 |
+| 65 | 条件採用 | 既定1、最大4 preference、work-size fallbackを維持。requestがS5 capより大きい場合はS5新規parallel workをserialへfallback（policy test RED→GREEN）。4-worker winsを維持。 |
+| 67 | 条件・NUMA policyなし | qualified測定は4 worker/node2。fix-wave request8/cap4のgrid2 medianはsame-node total `5.942 s` vs b51 `5.792 s`、cross-node `5.045 s` vs `4.888 s`。従来のsame-node 39.84 s severe regressionは解消し、両maskでoutput/work exact。残る小幅差はNUMA単独要因ともspeedupとも主張せず、production placementは強制しない。 |
+| 68 | 不採用 | 32 MiB first-touch scan: same-node serial/parallel touch後1.478/1.471 ms、cross-node 1.444/1.461 ms。再現性ある改善なし。 |
+| 69 | 不採用 | persistent regionが別region dispatchを超えず（ID52）。 |
+| 70 | 採用 | empty/tiny workはserial fallback。policy/chunk tests PASS。 |
+| 71 | 採用 | nested parallel requestはinner serial fallback。nested-team test PASS。 |
+| 73 | 条件採用 | affinity/physical-core/preferenceとcgroup quota parser/pathをテスト。sandboxはcgroup mount/quotaを不可視にするためlive quota適用は未検証・主張しない。 |
+
+### Synthetic large-mesh 診断（criteria / Blasius ではない）
+
+- ignored harness `results/S5/phase2/large-mesh/` で、凍結 b51 と候補の各 1/4 thread、32,768 / 131,072 / 524,288 cells、各3反復を interleave して測定。全36ケース（3サイズ×3反復の**9つの四変種組**）が5 stepを完了し、abort/timeout/checksum mismatchなし。4つの数値digest（初期state、first residual、5 step後state、最終residual）は各組でbitwise一致（計時値自体の一致を意味しない）。fully periodic x/y/z（nz=1）の合成場、Rusanov + Upwind4、5 bounded LU-SGS steps、3 fixed residual evaluations。BlasiusでもS5 criteria evidenceでもない。Machine summary は `guard_pass=true`, `mismatches=[]`。
+- 時間はharness内部のmonotonic clock区間であり、CLI process startup時間ではない。`setup_total` は `t_begin` からmesh/operator/state初期化の終了まで。`residual_loop_per_eval` は初回residual後に行う3回の `Operator::residual` 呼出しのみを測り、loop時間を3で割った値（copy/norm/digestなし）。`steady_per_step` は `steady_wall / 5` だが、`steady_wall` は `steady_solve` 全体を包み、step loop前の初期 `op.residual + residual_norm` も含む。したがって初期residualを5に償却した値であり、漸近的な1 stepの限界時間ではない。`total` は `t_begin` から、setup、first residual+copy/norm/digest、hot loop、tail residual+copy/norm/digest、初期residualを含む `steady_solve`、final residual+copy/norm/state/residual digestまでのharness内部elapsed。JSON serializationとprocess startupは含まない。個別fieldは独立計測された中央値であり、加算分解として扱わない。
+- 以下のratioは中央値からの `left / right`。1より大きければright側が速い。b51の1→4はphase1から存在するS3並列効果を含む。候補の1→4も既存S3効果とS5追加並列をまとめたscalingであり、S5の増分は右端の **b51 t4 / candidate t4** で比較する。
+
+| cells | b51 t1→t4 (residual / step / total) | candidate t1→t4 (residual / step / total) | b51 t4 / candidate t4 (residual / step / total) |
+|---:|---|---|---|
+| 32,768 | 1.472 / 1.139 / 1.089 | 1.421 / 1.334 / 1.088 | 0.981 / 1.164 / 0.991 |
+| 131,072 | 1.508 / 1.178 / 1.121 | 1.308 / 1.329 / 1.093 | 0.886 / 1.129 / 0.973 |
+| 524,288 | 1.689 / 1.167 / 1.135 | 1.611 / 1.346 / 1.126 | 0.942 / 1.100 / 0.976 |
+
+- 候補自身の1→4 scalingはresidual 1.31–1.61×、steady_solve wall/5 quotient 1.33–1.35×。ただしb51も既に1→4でresidual 1.47–1.69×、steady_solve wall/5 1.14–1.18×を得ている。b51の4-threadと候補4-threadの増分比較では、候補residualは約2–13%遅く（ratio 0.886–0.981）、steady_solve wall/5は約10–16%速い（1.100–1.164）、harness totalは約1–3%遅い（0.973–0.991）。steady_solve quotientは初期 residual/norm を5 stepへ償却し、漸近的な1 step時間ではない。既存S3のthreading効果を候補S5の増分として数えない。
+- Absolute medians（秒）は以下。setup差だけをend-to-end差の原因としない。最大格子の4-threadではsetup median差は0.0053 sだがtotal差は0.1263 s。first-residual blockはb51 0.305 s、candidate 0.531 s（candidate側 +0.226 s）、steady_wallはcandidate側が約0.18 s短い。candidateの初回residualではparallel buffer（`primitive_errors_`, `face_work_`, gradients）のper-call resizeが起きるが、first-touch/resize/OpenMP launch/residual callごとの寄与は分離計測しておらず、遅延原因は特定していない。各fieldの中央値は独立計測なので、これらを足し引きした因果分解も行わない。
+
+| cells | variant | residual / eval | steady / step | setup_total | total |
+|---:|---|---:|---:|---:|---:|
+| 32,768 | b51 t1 | 0.0118 | 0.0263 | 0.1191 | 0.3357 |
+| 32,768 | b51 t4 | 0.0080 | 0.0231 | 0.1216 | 0.3082 |
+| 32,768 | candidate t1 | 0.0116 | 0.0264 | 0.1214 | 0.3383 |
+| 32,768 | candidate t4 | 0.0082 | 0.0198 | 0.1235 | 0.3111 |
+| 131,072 | b51 t1 | 0.0480 | 0.1083 | 0.4847 | 1.3658 |
+| 131,072 | b51 t4 | 0.0318 | 0.0920 | 0.4834 | 1.2181 |
+| 131,072 | candidate t1 | 0.0470 | 0.1083 | 0.4854 | 1.3676 |
+| 131,072 | candidate t4 | 0.0360 | 0.0815 | 0.4925 | 1.2517 |
+| 524,288 | b51 t1 | 0.2134 | 0.4621 | 2.1113 | 5.8806 |
+| 524,288 | b51 t4 | 0.1263 | 0.3958 | 2.1084 | 5.1809 |
+| 524,288 | candidate t1 | 0.2161 | 0.4840 | 2.1187 | 5.9761 |
+| 524,288 | candidate t4 | 0.1341 | 0.3597 | 2.1137 | 5.3072 |
+
+- 測定時hostはidleではなく、load average約21–29、別ユーザーの8-thread Blasius process、NUMA node memory pressure、ほぼ満杯のswapがあった。CPU 36–39は別NUMA node上でvariantを交互実行したが、absolute time/spreadには交絡が残る。他processには触れていない。結果からoptimization roundを増やさず、既定1 threadを維持。4 threadの効果はこの測定条件・workloadに限って記録し、21 IDの万能高速化とは主張しない。request8/cap4のfix-waveで残った小幅な遅れも別途開示（上記request-8節）。
+- Raw harness artifacts / 36 JSON / machine summary: [`results/S5/phase2/large-mesh/`](../results/S5/phase2/large-mesh/), corrected readable run report: `/tmp/opencode/s5-phase2/large-mesh-results.md`。報告とmachine summaryはいずれも9組（3 sizes×3 repeats×4 variants）で一致。criteria・formal JSON・thread defaultは変更しない。
+
+### Request-8 affinity anomaly・fix-wave verification
+
+- 修正前は4 CPU affinity（36–39）、request8でcandidate grid2 solver median `39.67 s` vs b51 `5.76 s`（total `39.84` vs `5.93 s`）。8 CPU cross-node mask（36–43）でもcandidate total `5.525 s` vs `4.992 s`。S5 probeはcap後4 workerだった。既存S3 `cell_threads()` はprocess affinityを見ずhardware concurrencyを基準にし、両系統が`S3_THREADS`を共有しているためcross-layer team-size mismatchの懸念があった。原因を単独確定はせず、S3は変更していない。
+- fix-waveではS5 resource/preference capを明示requestが超えたら、S5側だけ新規parallel workをserial化。request8 grid2の3-repeat medianは4 CPU maskでcandidate solver/total `5.806/5.942 s` vs b51 `5.650/5.792 s`、8 CPU cross-node maskで`4.925/5.045 s` vs `4.725/4.888 s`。小幅に遅いがsevere regressionは再現せず、両maskの各3出力はb51とwalltimeを除きexact。S1–S4および`S3_THREADS`のsizingは不変。
+- fix-wave OpenMP/no-OpenMP focused S5 suiteは各4/4 PASS、CLI comparatorは各11/11 exact。OpenMP Newton grid2 modes0–6、request8の両maskもexact。全55件unfiltered CTestはskipなし55/55 PASS、647.07秒（`/tmp/opencode/s5-phase2/fixwave-full-ctest.log`）。S3/S4/S5 formal JSON 8件をvalidated backupから復元しbyte/SHA-256一致を再確認（fix-wave logs/manifestsは[`results/S5/phase2/integration-20261117/fixwave/`](../results/S5/phase2/integration-20261117/fixwave/)と`/tmp/opencode/s5-phase2/`）。
+- 正式acceptance JSON、criteria、既定one-thread policyは変更せず、NASA参照未共有でS5 acceptance未合格・Stage `in_progress`のまま。
+
 ## 2026-11-17: criteria 合格に向けた修正・検証の高速化整理
 
 ### 位置付け・背景
