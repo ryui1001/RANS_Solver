@@ -41,15 +41,19 @@ StepStatus SspRk2Integrator::step(const Mesh& mesh, const IdealGas& gas,
   }
 
   status.residual_l2 = ws.l2_norm(mesh);
+  const Flux5 bnd0 = ws.boundary_flux;
+  const double heat0 = ws.wall_heat_flux;
+  const double work0 = ws.wall_work_flux;
   double dt_min = ws.cell_dt[0];
   double dt_max = ws.cell_dt[0];
   for (std::size_t c = 0; c < nc; ++c) {
     dt_min = std::fmin(dt_min, ws.cell_dt[c]);
     dt_max = std::fmax(dt_max, ws.cell_dt[c]);
   }
-  if (max_dt_clip_ > 0.0 && !status.local_time) {
-    dt_min = std::fmin(dt_min, max_dt_clip_);
+  if (max_dt_clip_ > 0.0 && !status.local_time && max_dt_clip_ < dt_min) {
+    dt_min = max_dt_clip_;
     dt_max = dt_min;
+    status.last_step_adjusted = true;
   }
   status.dt_min = dt_min;
   status.dt_max = dt_max;
@@ -75,6 +79,21 @@ StepStatus SspRk2Integrator::step(const Mesh& mesh, const IdealGas& gas,
     status.aborted = true;
     status.abort_detail = std::string("stage 1: ") + e.what();
     return status;
+  }
+
+  const Flux5 bnd1 = ws.boundary_flux;
+  const double heat1 = ws.wall_heat_flux;
+  const double work1 = ws.wall_work_flux;
+  if (!status.local_time) {
+    status.boundary_integral = Flux5{
+        0.5 * dt_min * (bnd0.mass + bnd1.mass),
+        0.5 * dt_min * (bnd0.mx + bnd1.mx),
+        0.5 * dt_min * (bnd0.my + bnd1.my),
+        0.5 * dt_min * (bnd0.mz + bnd1.mz),
+        0.5 * dt_min * (bnd0.energy + bnd1.energy),
+    };
+    status.heat_integral = 0.5 * dt_min * (heat0 + heat1);
+    status.work_integral = 0.5 * dt_min * (work0 + work1);
   }
 
   for (std::size_t c = 0; c < nc; ++c) {

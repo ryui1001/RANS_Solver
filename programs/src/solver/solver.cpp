@@ -11,6 +11,7 @@
 #include "rans/solver/solver.hpp"
 
 #include <cmath>
+#include <iostream>
 
 #include "rans/time/ssprk2_integrator.hpp"
 
@@ -34,6 +35,7 @@ StepReport Solver::run(StateField& states, const StepControl& control) {
 
   StepReport rep;
   rep.local_time = eq_.is_local_time();
+  integrator_->begin_run();
 
   if (control.max_steps == 0) {
     eq_.evaluate(mesh_, gas_, states, ws_);
@@ -70,12 +72,22 @@ StepReport Solver::run(StateField& states, const StepControl& control) {
 
     ++rep.steps;
     t += st.dt_min;
+    rep.last_dt = st.dt_min;
+    rep.last_step_adjusted = st.last_step_adjusted;
+    rep.boundary_integral += st.boundary_integral;
+    rep.heat_integral += st.heat_integral;
+    rep.work_integral += st.work_integral;
     rep.final_time = t;
-    rep.final_residual_l2 = st.residual_l2;
+    const double step_res = (st.post_residual_l2 >= 0.0) ? st.post_residual_l2 : st.residual_l2;
+    rep.final_residual_l2 = step_res;
+    if (control.report_every > 0 && (rep.steps % control.report_every == 0)) {
+      const double ratio = (rep.initial_residual_l2 > 0.0) ? (step_res / rep.initial_residual_l2) : 0.0;
+      std::cerr << "  step=" << rep.steps << " res=" << step_res << " ratio=" << ratio << "\n";
+    }
 
     if (!control.stop_on_t_final && control.residual_tol > 0.0 &&
-        rep.initial_residual_l2 > 0.0 &&
-        st.residual_l2 <= control.residual_tol * rep.initial_residual_l2) {
+        (rep.initial_residual_l2 == 0.0 ||
+         step_res <= control.residual_tol * rep.initial_residual_l2)) {
       rep.converged = true;
       break;
     }

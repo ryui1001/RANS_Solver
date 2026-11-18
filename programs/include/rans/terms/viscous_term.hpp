@@ -35,6 +35,8 @@ class ViscousTerm {
                   ResidualWorkspace& ws);
 
   const std::vector<WallMeasure>& wall_measures() const { return wall_measures_; }
+  const std::vector<double>& mu_eff() const { return mu_eff_; }
+  const std::vector<double>& kappa_eff() const { return kappa_eff_; }
   void cell_gradient(long long cell, double gu[3], double gv[3],
                      double gw[3], double gT[3]) const;
 

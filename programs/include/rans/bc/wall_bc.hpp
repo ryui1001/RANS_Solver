@@ -12,10 +12,19 @@
 //    - docs/refactoring_implementation_plan.md Review Focus #4, Task 2
 // ============================================================================
 #include <array>
+#include <string>
+#include <vector>
 
 #include "rans/bc/boundary_condition.hpp"
 
 namespace rans {
+
+struct WallLineStencil {
+  long long c2 = -1;
+  long long c3 = -1;
+  double d2 = 0.0;
+  double d3 = 0.0;
+};
 
 struct WallThermal {
   bool isothermal = false;
@@ -66,8 +75,18 @@ class NoSlipWallBc final : public BoundaryCondition {
                      std::vector<WallMeasure>* wall_measures_out = nullptr) const override;
 
  private:
+  struct CachedPatchStencils {
+    const Mesh* mesh = nullptr;
+    long long n_cells = -1;
+    std::string patch_name;
+    std::size_t face_count = 0;
+    std::vector<WallLineStencil> stencils;
+  };
+  const std::vector<WallLineStencil>& get_stencils(const Mesh& mesh, const BoundaryPatch& patch) const;
+
   WallThermal thermal_;
   std::array<double, 3> velocity_;
+  mutable std::vector<CachedPatchStencils> stencil_cache_;
 };
 
 }  // namespace rans

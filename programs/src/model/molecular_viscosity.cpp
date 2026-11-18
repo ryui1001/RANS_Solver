@@ -23,9 +23,9 @@ ConstantViscosity::ConstantViscosity(double mu0, double kappa_override)
                       "ConstantViscosity mu0 must be finite and > 0");
   }
   if (!std::isfinite(kappa_override_) ||
-      (kappa_override_ >= 0.0 && !(kappa_override_ > 0.0))) {
+      (kappa_override_ != -1.0 && !(kappa_override_ > 0.0))) {
     throw SolverError(ErrCode::InvalidParameter,
-                      "ConstantViscosity kappa_override must be < 0 (auto) or > 0");
+                      "ConstantViscosity kappa_override must be > 0 (or -1.0 for Pr auto)");
   }
 }
 

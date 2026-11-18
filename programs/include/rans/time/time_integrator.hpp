@@ -31,6 +31,11 @@ struct StepStatus {
   double dt_min = 0.0;
   double dt_max = 0.0;
   double residual_l2 = 0.0;
+  double post_residual_l2 = -1.0;
+  Flux5 boundary_integral{};
+  double heat_integral = 0.0;
+  double work_integral = 0.0;
+  bool last_step_adjusted = false;
   bool local_time = false;
   bool aborted = false;
   long long abort_cell = -1;
@@ -41,9 +46,14 @@ struct StepReport {
   long long steps = 0;
   double dt_min = 0.0;
   double dt_max = 0.0;
+  double last_dt = 0.0;
   double final_time = 0.0;
   double initial_residual_l2 = 0.0;
   double final_residual_l2 = 0.0;
+  Flux5 boundary_integral{};
+  double heat_integral = 0.0;
+  double work_integral = 0.0;
+  bool last_step_adjusted = false;
   bool local_time = false;
   bool converged = false;
   bool aborted = false;
@@ -58,11 +68,14 @@ class ResidualEvaluator {
   virtual void evaluate(const Mesh& mesh, const IdealGas& gas,
                         const StateField& states, ResidualWorkspace& ws) = 0;
   virtual bool is_local_time() const = 0;
+  virtual const std::vector<double>* cell_mu_eff() const { return nullptr; }
+  virtual const std::vector<double>* cell_kappa_eff() const { return nullptr; }
 };
 
 class TimeIntegrator {
  public:
   virtual ~TimeIntegrator() = default;
+  virtual void begin_run() {}
   virtual StepStatus step(const Mesh& mesh, const IdealGas& gas,
                           ResidualEvaluator& eq, StateField& states,
                           ResidualWorkspace& ws) = 0;

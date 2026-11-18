@@ -24,6 +24,8 @@ struct ResidualWorkspace {
   std::vector<double> cell_diag_add;
   std::vector<double> cell_dt;
   Flux5 boundary_flux{};
+  double wall_heat_flux = 0.0;
+  double wall_work_flux = 0.0;
 
   void resize(long long n_cells, long long n_faces);
   void clear();

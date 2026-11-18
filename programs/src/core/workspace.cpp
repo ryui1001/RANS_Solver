@@ -34,6 +34,8 @@ void ResidualWorkspace::clear() {
   std::fill(cell_diag_add.begin(), cell_diag_add.end(), 0.0);
   std::fill(cell_dt.begin(), cell_dt.end(), 0.0);
   boundary_flux = Flux5{};
+  wall_heat_flux = 0.0;
+  wall_work_flux = 0.0;
 }
 
 double ResidualWorkspace::l2_norm(const Mesh& mesh) const {

@@ -40,6 +40,12 @@ class EquationSystem final : public ResidualEvaluator {
                 const StateField& states, ResidualWorkspace& ws) override;
 
   bool is_local_time() const override { return time_term_->is_local_time(); }
+  const std::vector<double>* cell_mu_eff() const override {
+    return viscous_ ? &viscous_->mu_eff() : nullptr;
+  }
+  const std::vector<double>* cell_kappa_eff() const override {
+    return viscous_ ? &viscous_->kappa_eff() : nullptr;
+  }
 
   const InviscidTerm& inviscid() const { return *inviscid_; }
   const ViscousTerm* viscous() const { return viscous_.get(); }

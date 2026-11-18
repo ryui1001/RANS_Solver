@@ -18,13 +18,6 @@
 namespace rans {
 namespace {
 
-struct WallLineStencil {
-  long long c2 = -1;
-  long long c3 = -1;
-  double d2 = 0.0;
-  double d3 = 0.0;
-};
-
 double wall_derivative_g2(double phi_w, double phi1, double d1, double phi2,
                           double d2, bool has_second) {
   if (!(d1 > 0.0) || !std::isfinite(phi1)) {
@@ -205,6 +198,24 @@ void NoSlipWallBc::apply_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
   }
 }
 
+const std::vector<WallLineStencil>& NoSlipWallBc::get_stencils(
+    const Mesh& mesh, const BoundaryPatch& patch) const {
+  for (const CachedPatchStencils& entry : stencil_cache_) {
+    if (entry.mesh == &mesh && entry.n_cells == mesh.n_cells &&
+        entry.patch_name == patch.name && entry.face_count == patch.face_ids.size()) {
+      return entry.stencils;
+    }
+  }
+  CachedPatchStencils created;
+  created.mesh = &mesh;
+  created.n_cells = mesh.n_cells;
+  created.patch_name = patch.name;
+  created.face_count = patch.face_ids.size();
+  created.stencils = build_wall_stencils(mesh, patch);
+  stencil_cache_.push_back(std::move(created));
+  return stencil_cache_.back().stencils;
+}
+
 void NoSlipWallBc::apply_viscous(const Mesh& mesh, const BoundaryPatch& patch,
                                  const IdealGas&, std::span<const Primitive> prim,
                                  std::span<const double> grad_u,
@@ -215,7 +226,7 @@ void NoSlipWallBc::apply_viscous(const Mesh& mesh, const BoundaryPatch& patch,
                                  std::span<const double> kappa_eff,
                                  ResidualWorkspace& ws,
                                  std::vector<WallMeasure>* wall_measures_out) const {
-  const std::vector<WallLineStencil> stencils = build_wall_stencils(mesh, patch);
+  const std::vector<WallLineStencil>& stencils = get_stencils(mesh, patch);
 
   for (std::size_t p_idx = 0; p_idx < patch.face_ids.size(); ++p_idx) {
     const long long fi = patch.face_ids[p_idx];
@@ -279,6 +290,8 @@ void NoSlipWallBc::apply_viscous(const Mesh& mesh, const BoundaryPatch& patch,
     const Flux5 fv{0.0, -m[0] * f.area, -m[1] * f.area, -m[2] * f.area, (qn - work) * f.area};
     ws.residual[c1] += fv;
     ws.boundary_flux += fv;
+    ws.wall_heat_flux += qn * f.area;
+    ws.wall_work_flux += (-work) * f.area;
 
     if (wall_measures_out) {
       const double mn = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
