@@ -215,8 +215,8 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
     if (rep.converged) {
       record_boundary_account(c, gas, final_ws, r);
       const double bc_max = std::fmax(r.bc_mass, std::fmax(r.bc_momentum, r.bc_energy));
-      if (bc_max > 1e-10) {
-        const double pol_tol = std::fmax(1e-4, std::fmin(0.05, (1e-10 / bc_max) * 0.1));
+      if (bc_max > 5e-11) {
+        const double pol_tol = std::fmax(1e-4, std::fmin(0.05, (5e-11 / bc_max) * 0.2));
         const StepReport prep = nsolver.run(states, {.max_steps = 15, .residual_tol = pol_tol});
         rep.steps += prep.steps;
         if (prep.final_residual_l2 > 0.0 && prep.final_residual_l2 < rep.final_residual_l2) {
@@ -305,10 +305,10 @@ int main(int argc, char** argv) {
   bool grid_seq = true;
   bool emit_field = true;
   std::string visc_mode = "constant";
-  std::string flux_mode = "roe";
+  std::string flux_mode = "l2roe";
   std::string recon_mode = "muscl";
-  std::string limiter_mode = "vk";
-  std::string farfield_mode_str = "riemann";
+  std::string limiter_mode = "va";
+  std::string farfield_mode_str = "outflow_pressure";
   std::string inflow_mode_str = "riemann";
   double recon_kappa = 1.0 / 3.0;
   std::string solver_mode = "newton";
@@ -322,7 +322,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--quick") { quick = true; nx = 24; ny = 16; steps = 30; solver_mode = "lusgs"; }
-    else if (arg == "--acceptance") { acceptance_mode = true; }
+    else if (arg == "--acceptance" || arg == "--series") { acceptance_mode = true; }
     else if (arg == "--field") { emit_field = true; }
     else if (arg == "--no-field") { emit_field = false; }
     else if (arg == "--no-grid-seq") { grid_seq = false; }
