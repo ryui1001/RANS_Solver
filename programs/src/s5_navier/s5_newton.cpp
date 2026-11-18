@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <vector>
@@ -62,12 +63,10 @@ inline void add_direction(const std::vector<s2::Conservative>& base, double a,
 }
 
 inline double dot(const Vec& a, const Vec& b) {
-  double s = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
-  return s;
+  return newton_detail::workspace_dot(a, b);
 }
 
-inline double vnorm(const Vec& a) { return std::sqrt(dot(a, a)); }
+inline double vnorm(const Vec& a) { return newton_detail::workspace_norm(a); }
 
 // True if every cell converts to an admissible primitive state.
 inline bool all_admissible(const std::vector<s2::Conservative>& u,
@@ -121,7 +120,7 @@ Delta flux_jacobian(const Prim& w, const double n[3], const Gas& gas,
 }
 
 // Dense 5x5 helpers for the wall-normal line preconditioner.
-using M5 = std::array<double, 25>;  // row-major, m[r*5+c]
+using M5 = newton_detail::M5;  // row-major, m[r*5+c]
 
 inline void m5_zero(M5& m) { m.fill(0.0); }
 inline void m5_identity(M5& m) {
@@ -207,6 +206,19 @@ inline void jac_matrix(const Prim& w, const double n[3], const Gas& gas, M5& m) 
   }
 }
 
+// Assemble the 5x5 convective + viscous off-diagonal block
+// A^- = 0.5*(A(w_nb, no)*area - omega*lc*I) - lv*I.
+inline void compute_off_diag_block(const Prim& w_nb, const double no[3],
+                                   double area, double lc_f, double lv_f,
+                                   double omega, const Gas& gas, M5& T) {
+  M5 M;
+  jac_matrix(w_nb, no, gas, M);
+  for (std::size_t q = 0; q < 25; ++q) T[q] = 0.5 * area * M[q];
+  const double off_shift = -(0.5 * omega * lc_f + lv_f);
+  for (int r = 0; r < 5; ++r)
+    T[static_cast<std::size_t>(r * 5 + r)] += off_shift;
+}
+
 // LU-SGS approximate inverse used as the Krylov right preconditioner:
 //   M^-1 = (D + L)^-1 D (D + U)^-1
 // with the exact split A^pm = 0.5(A +/- omega*lambda_c I) and the scalar
@@ -214,23 +226,34 @@ inline void jac_matrix(const Prim& w, const double n[3], const Gas& gas, M5& m) 
 // stiff wall-normal coupling that a point-Jacobi preconditioner cannot.
 struct Lusgs {
   std::vector<Prim> prim;
-  std::vector<double> lc, lv, diag;
-  std::vector<M5> bdiag_inv;  // inverse of the 5x5 block-Jacobi diagonal
+  std::vector<double> lc, lv, diag, diag_inv;
+  std::vector<M5> bdiag, bdiag_inv;  // 5x5 block-Jacobi diagonal and inverse
+  std::vector<M5> line_K, line_U, line_Bp_inv;  // column-major [i * ny + j]
+  std::vector<M5> line_Lx, line_Ux;             // streamwise off-diag blocks
+  std::vector<char> line_ok;
+  mutable std::vector<std::array<double, 5>> line_work;
+  mutable std::vector<double> line_rhs_scratch, line_sol_scratch;
+  std::vector<M5> line_B_scratch, line_L_scratch, line_U_scratch;
   std::vector<std::vector<CellFace>> cf;
   std::vector<Delta> dstar, dcell;
-  std::vector<newton_detail::LineColumn5> line_columns;
   std::vector<std::exception_ptr> cell_errors;
   double omega = 1.0;
+  double ptc_diag = 0.0;
   int mode = 0;  // 0 = two sweeps, 1 = forward-only, 2 = backward-only
   int nx = 1, ny = 1;  // structured cell grid dims: cell c = i + nx*j
+  bool line_sgs = true;
+  bool low_mach = true;
+  double lm_mcut = 0.05;
 
   void build(const Mesh& mesh, const Gas& gas,
-             const std::vector<s2::Conservative>& u, int selected_precond) {
-    if (mesh_ref != &mesh || cf.size() != static_cast<std::size_t>(mesh.n_cells))
-      build_mesh_cache(mesh);
-    gas_ref = &gas;
+             const std::vector<s2::Conservative>& u, int selected_precond,
+             double ptc_diag_in = 0.0) {
     const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
     const std::size_t nf = mesh.faces.size();
+    ptc_diag = ptc_diag_in;
+    gas_ref = &gas;
+    if (mesh_ref != &mesh || cf.size() != nc) build_mesh_cache(mesh);
+
     const int threads = detail::configured_threads();
     const bool parallel_cells = threads > 1 && nc >= 2048;
     prim.resize(nc);
@@ -254,6 +277,9 @@ struct Lusgs {
       for (std::size_t c = 0; c < nc; ++c)
         prim[c] = detail::to_primitive(u[c], gas);
     }
+    dstar.resize(nc);
+    dcell.resize(nc);
+
     lc.resize(nf);
     lv.resize(nf);
     auto face_radius = [&](std::size_t fi) {
@@ -264,15 +290,13 @@ struct Lusgs {
       double wave =
           std::fabs(wa.u * n[0] + wa.v * n[1] + wa.w * n[2]) + wa.a;
       double rho_min = wa.rho;
-      double hmin = mesh.h[a];
       if (f.neighbour >= 0) {
         const std::size_t b = static_cast<std::size_t>(f.neighbour);
         const Prim& wb = prim[b];
         wave = std::fmax(wave, std::fabs(wb.u * n[0] + wb.v * n[1] +
                                          wb.w * n[2]) +
-                                  wb.a);
+                                   wb.a);
         rho_min = std::fmin(rho_min, wb.rho);
-        hmin = std::fmin(hmin, mesh.h[b]);
       }
       const double nu = gas.mu / rho_min;
       const double alpha = gas.kappa / (rho_min * gas.cp());
@@ -295,6 +319,7 @@ struct Lusgs {
       for (std::size_t fi = 0; fi < nf; ++fi) face_radius(fi);
     }
     diag.resize(nc);
+    diag_inv.resize(nc);
     double dm = 1.0;  // D = 0.5*dm*sumc + sumv; dm=1 reproduces the exact
                       // first-order Jacobian for A^pm = 0.5(A +/- lambda_c I).
     if (const char* s = std::getenv("S5_NEWTON_DIAG_MULT")) {
@@ -309,6 +334,7 @@ struct Lusgs {
       }
       diag[c] = 0.5 * dm * sumc + sumv;
       if (!(diag[c] > 0.0)) diag[c] = 1.0;
+      diag_inv[c] = 1.0 / (diag[c] * (1.0 + ptc_diag));
     };
     if (parallel_cells) {
       detail::parallel_chunks(nc, 512, threads,
@@ -320,12 +346,17 @@ struct Lusgs {
     } else {
       for (std::size_t c = 0; c < nc; ++c) build_diagonal(c);
     }
-    if (selected_precond == 6) build_block_diagonal(mesh, gas, threads,
-                                                     parallel_cells);
-    if (selected_precond == 5) build_line_factors(mesh, gas, threads);
+
+    if (selected_precond == 5 || selected_precond == 6)
+      build_block_diagonal(mesh, gas, dm, threads, parallel_cells);
+    if (selected_precond == 5) build_line_factors(mesh, gas);
+
     if (std::getenv("S5_NEWTON_DEBUG")) {
       double dmin = diag[0], dmax = diag[0];
-      for (double d : diag) { dmin = std::fmin(dmin, d); dmax = std::fmax(dmax, d); }
+      for (double d : diag) {
+        dmin = std::fmin(dmin, d);
+        dmax = std::fmax(dmax, d);
+      }
       std::fprintf(stderr, "  Lusgs diag range [%.3g, %.3g] ratio=%.3g\n",
                    dmin, dmax, dmin > 0.0 ? dmax / dmin : -1.0);
     }
@@ -334,8 +365,7 @@ struct Lusgs {
   void build_mesh_cache(const Mesh& mesh) {
     mesh_ref = &mesh;
     const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
-    cf.clear();
-    cf.resize(nc);
+    cf.assign(nc, {});
     for (std::size_t fi = 0; fi < mesh.faces.size(); ++fi) {
       const s2::FaceGeometry& f = mesh.faces[fi];
       if (f.neighbour >= 0) {
@@ -357,14 +387,11 @@ struct Lusgs {
     ny = 1;
     if (nc > 0) {
       double ymin = mesh.centroid[1];
-      for (std::size_t c = 0; c < nc; ++c)
+      double ymax = ymin;
+      for (std::size_t c = 0; c < nc; ++c) {
         ymin = std::fmin(ymin, mesh.centroid[3 * c + 1]);
-      const double ymax = [&] {
-        double m = ymin;
-        for (std::size_t c = 0; c < nc; ++c)
-          m = std::fmax(m, mesh.centroid[3 * c + 1]);
-        return m;
-      }();
+        ymax = std::fmax(ymax, mesh.centroid[3 * c + 1]);
+      }
       const double tol = 1e-9 * std::fmax(1.0, ymax - ymin);
       int count = 0;
       for (std::size_t c = 0; c < nc; ++c)
@@ -379,9 +406,13 @@ struct Lusgs {
     }
   }
 
-  void build_block_diagonal(const Mesh& mesh, const Gas& gas, int threads,
-                            bool parallel_cells) {
+  // Block (5x5) Jacobi diagonal: assemble area-scaled A^+ = 0.5*(A*area +
+  // lc*I) + lv*I per face plus the PTC diagonal shift (scaled by Weiss-Smith
+  // low-Mach preconditioning matrix Gamma when enabled).
+  void build_block_diagonal(const Mesh& mesh, const Gas& gas, double dm,
+                            int threads, bool parallel_cells) {
     const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+    bdiag.resize(nc);
     bdiag_inv.resize(nc);
     auto build_cell = [&](std::size_t c) {
       M5 dblk;
@@ -390,29 +421,43 @@ struct Lusgs {
       for (const CellFace& e : cf[c]) {
         const std::size_t fi = static_cast<std::size_t>(e.face);
         const s2::FaceGeometry& f = mesh.faces[fi];
-        double n[3] = {f.s[0] / f.area, f.s[1] / f.area, f.s[2] / f.area};
-        double dot = 0.0;
-        for (int k = 0; k < 3; ++k)
-          dot += (mesh.centroid[3 * c + k] - mesh.face_centroid[3 * fi + k]) *
-                 n[k];
-        if (dot < 0.0) {
-          n[0] = -n[0];
-          n[1] = -n[1];
-          n[2] = -n[2];
-        }
+        const double sign =
+            (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
+        const double no[3] = {sign * f.s[0] / f.area, sign * f.s[1] / f.area,
+                              sign * f.s[2] / f.area};
         M5 A;
-        jac_matrix(prim[c], n, gas, A);
-        const double lam = lc[fi] / f.area;
+        jac_matrix(prim[c], no, gas, A);
+        const double ar = f.area;
+        const double lam = dm * lc[fi];
         for (int r = 0; r < 5; ++r) {
-          for (int q = 0; q < 5; ++q) dblk[r * 5 + q] += 0.5 * A[r * 5 + q];
-          dblk[r * 5 + r] += 0.5 * lam;
+          for (int q = 0; q < 5; ++q)
+            dblk[static_cast<std::size_t>(r * 5 + q)] +=
+                0.5 * ar * A[static_cast<std::size_t>(r * 5 + q)];
+          dblk[static_cast<std::size_t>(r * 5 + r)] += 0.5 * lam;
         }
         sumv += lv[fi];
       }
-      for (int r = 0; r < 5; ++r) dblk[r * 5 + r] += sumv;
-      M5 inv;
-      if (!m5_inverse(dblk, inv)) m5_identity(inv);
-      bdiag_inv[c] = inv;
+      for (int r = 0; r < 5; ++r)
+        dblk[static_cast<std::size_t>(r * 5 + r)] += sumv;
+      if (ptc_diag > 0.0) {
+        const double ptc_w = ptc_diag * diag[c];
+        if (low_mach) {
+          M5 gamma_mat;
+          newton_detail::weiss_smith_gamma(prim[c].rho, prim[c].u, prim[c].v,
+                                           prim[c].w, prim[c].p, gas.gamma,
+                                           lm_mcut, gamma_mat);
+          m5_axpy(ptc_w, gamma_mat, dblk);
+        } else {
+          for (int r = 0; r < 5; ++r)
+            dblk[static_cast<std::size_t>(r * 5 + r)] += ptc_w;
+        }
+      }
+      bdiag[c] = dblk;
+      if (!m5_inverse(dblk, bdiag_inv[c])) {
+        m5_zero(bdiag_inv[c]);
+        for (int r = 0; r < 5; ++r)
+          bdiag_inv[c][static_cast<std::size_t>(r * 5 + r)] = diag_inv[c];
+      }
     };
     if (parallel_cells) {
       detail::parallel_chunks(nc, 128, threads,
@@ -426,72 +471,93 @@ struct Lusgs {
     }
   }
 
-  void build_line_factors(const Mesh& mesh, const Gas& gas, int threads) {
-    line_columns.resize(static_cast<std::size_t>(nx));
-    auto build_column = [&](std::size_t column) {
-      const int i = static_cast<int>(column);
-      newton_detail::LineColumn5& line =
-          line_columns[static_cast<std::size_t>(i)];
-      line.reset(static_cast<std::size_t>(ny));
+  // Precompute and LU-factorize the wall-normal block-tridiagonal system
+  // (and streamwise off-diagonal blocks for Line-SGS) once per Newton step
+  // so GMRES iterations reuse cached matrices without allocations.
+  void build_line_factors(const Mesh& mesh, const Gas& gas) {
+    const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+    if (nc == 0 || ny <= 0 ||
+        static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) != nc) {
+      line_ok.clear();
+      return;
+    }
+    const std::size_t unx = static_cast<std::size_t>(nx);
+    const std::size_t uny = static_cast<std::size_t>(ny);
+    line_K.resize(nc);
+    line_U.resize(nc);
+    line_Bp_inv.resize(nc);
+    if (line_sgs) {
+      line_Lx.resize(nc);
+      line_Ux.resize(nc);
+      line_rhs_scratch.resize(uny * static_cast<std::size_t>(NV));
+      line_sol_scratch.resize(uny * static_cast<std::size_t>(NV));
+    } else {
+      line_Lx.clear();
+      line_Ux.clear();
+    }
+    line_ok.assign(unx, 0);
+    line_work.resize(uny);
+    line_B_scratch.resize(uny);
+    line_L_scratch.resize(uny);
+    line_U_scratch.resize(uny);
+    for (int i = 0; i < nx; ++i) {
+      const std::size_t col_off = static_cast<std::size_t>(i) * uny;
       for (int j = 0; j < ny; ++j) {
-        const std::size_t c = static_cast<std::size_t>(i) +
-                              static_cast<std::size_t>(nx) *
-                                  static_cast<std::size_t>(j);
-        M5 diagonal, lower, upper;
-        m5_zero(diagonal);
-        m5_zero(lower);
-        m5_zero(upper);
-        m5_identity(diagonal);
-        for (int k = 0; k < NV; ++k)
-          diagonal[static_cast<std::size_t>(k * 5 + k)] = diag[c];
+        const std::size_t uj = static_cast<std::size_t>(j);
+        const std::size_t c = static_cast<std::size_t>(i) + unx * uj;
+        line_B_scratch[uj] = bdiag[c];
+        m5_zero(line_L_scratch[uj]);
+        m5_zero(line_U_scratch[uj]);
+        if (line_sgs) {
+          m5_zero(line_Lx[col_off + uj]);
+          m5_zero(line_Ux[col_off + uj]);
+        }
         for (const CellFace& e : cf[c]) {
           if (e.other < 0) continue;
-          const s2::FaceGeometry& f =
-              mesh.faces[static_cast<std::size_t>(e.face)];
+          const std::size_t fi = static_cast<std::size_t>(e.face);
+          const s2::FaceGeometry& f = mesh.faces[fi];
           const double nx_ = f.s[0] / f.area, ny_ = f.s[1] / f.area;
-          if (std::fabs(ny_) <= std::fabs(nx_)) continue;
-          const double n[3] = {nx_, ny_, f.s[2] / f.area};
-          const double sign = (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
-          const double no[3] = {sign * n[0], sign * n[1], sign * n[2]};
-          M5 M;
-          jac_matrix(prim[c], no, gas, M);
-          const double a = lc[static_cast<std::size_t>(e.face)];
-          const double b = lv[static_cast<std::size_t>(e.face)];
-          M5 I;
-          m5_identity(I);
+          const bool is_wall_normal = std::fabs(ny_) > std::fabs(nx_);
+          const bool is_streamwise =
+              line_sgs && std::fabs(nx_) > std::fabs(ny_);
+          if (!is_wall_normal && !is_streamwise) continue;
+          const double sign =
+              (f.owner == static_cast<long long>(c)) ? 1.0 : -1.0;
+          const double no[3] = {sign * nx_, sign * ny_,
+                                sign * f.s[2] / f.area};
+          const std::size_t nb = static_cast<std::size_t>(e.other);
           M5 T;
-          for (std::size_t q = 0; q < 25; ++q) T[q] = 0.5 * M[q];
-          if (e.other == static_cast<long long>(c) - nx) {
-            m5_axpy(0.5 * omega * a + b, I, T);
-            m5_axpy(1.0, T, lower);
+          compute_off_diag_block(prim[nb], no, f.area, lc[fi], lv[fi], omega,
+                                 gas, T);
+          if (is_wall_normal) {
+            if (e.other == static_cast<long long>(c) - nx)
+              m5_axpy(1.0, T, line_L_scratch[uj]);
+            else
+              m5_axpy(1.0, T, line_U_scratch[uj]);
           } else {
-            m5_axpy(-(0.5 * omega * a + b), I, T);
-            m5_axpy(1.0, T, upper);
+            if (e.other == static_cast<long long>(c) - 1)
+              m5_axpy(1.0, T, line_Lx[col_off + uj]);
+            else if (e.other == static_cast<long long>(c) + 1)
+              m5_axpy(1.0, T, line_Ux[col_off + uj]);
           }
         }
-        line.set_row(static_cast<std::size_t>(j), diagonal, lower, upper);
+        line_U[col_off + uj] = line_U_scratch[uj];
       }
-      line.factor();
-    };
-    const std::size_t columns = static_cast<std::size_t>(nx);
-    if (threads > 1 && columns >= 8) {
-      detail::parallel_chunks(columns, 2, threads,
-                              [&build_column](std::size_t begin,
-                                              std::size_t end) {
-                                for (std::size_t i = begin; i < end; ++i)
-                                  build_column(i);
-                              });
-    } else {
-      for (std::size_t i = 0; i < columns; ++i) build_column(i);
+      line_ok[static_cast<std::size_t>(i)] =
+          newton_detail::factor_block_tridiagonal(
+              ny, line_B_scratch.data(), line_L_scratch.data(),
+              line_U_scratch.data(), &line_K[col_off], &line_Bp_inv[col_off])
+              ? 1
+              : 0;
     }
   }
 
   // Scalar (Jacobi) variant: only the cell diagonal is inverted.
   void apply_scalar(const Vec& rhs, Vec& out) const {
-    const std::size_t nc = diag.size();
+    const std::size_t nc = diag_inv.size();
     out.resize(rhs.size());
     auto apply_cell = [&](std::size_t c) {
-      const double inv = 1.0 / diag[c];
+      const double inv = diag_inv[c];
       for (int k = 0; k < NV; ++k)
         out[NV * c + k] = rhs[NV * c + k] * inv;
     };
@@ -530,16 +596,45 @@ struct Lusgs {
       for (std::size_t c = 0; c < nc; ++c) apply_cell(c);
   }
 
-  // Wall-normal line-implicit preconditioner: solve the block-tridiagonal
-  // system along each wall-normal column exactly.  On a stretched boundary
-  // layer the wall-normal coupling is ~aspect-ratio times stiffer than the
-  // streamwise one, so a point preconditioner leaves the Krylov operator
-  // dominated by a stiff 1-D chain; the line solve removes that anisotropy.
-  // Cells are ordered c = i + nx*j, so each column is contiguous.
+  // Wall-normal line-implicit preconditioner (optionally wrapped in a
+  // streamwise Symmetric Line Gauss-Seidel sweep when line_sgs is true).
+  // Cells are ordered c = i + nx*j, so column i has stride NV*nx.
   void apply_line(const Vec& rhs, Vec& out) const {
-    newton_detail::apply_line_columns(
-        line_columns, rhs, out, diag, static_cast<std::size_t>(nx),
-        detail::configured_threads(), 2);
+    out.resize(rhs.size());
+    const std::size_t nc = diag.size();
+    if (nx <= 0 || ny <= 0 ||
+        static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) != nc ||
+        line_Bp_inv.size() != nc) {
+      apply_block(rhs, out);
+      return;
+    }
+    if (line_sgs && line_Lx.size() == nc && line_Ux.size() == nc) {
+      newton_detail::apply_line_sgs(
+          nx, ny, line_K.data(), line_U.data(), line_Bp_inv.data(),
+          line_ok.data(), bdiag_inv.data(), line_Lx.data(), line_Ux.data(),
+          rhs.data(), out.data(), line_rhs_scratch.data(),
+          line_sol_scratch.data(), line_work.data());
+      return;
+    }
+    const std::size_t unx = static_cast<std::size_t>(nx);
+    const std::size_t uny = static_cast<std::size_t>(ny);
+    const std::size_t stride = static_cast<std::size_t>(NV) * unx;
+    for (int i = 0; i < nx; ++i) {
+      const std::size_t ui = static_cast<std::size_t>(i);
+      if (!line_ok[ui]) {
+        for (int j = 0; j < ny; ++j) {
+          const std::size_t c = ui + unx * static_cast<std::size_t>(j);
+          double o[5];
+          m5_vec(bdiag_inv[c], &rhs[NV * c], o);
+          for (int k = 0; k < NV; ++k) out[NV * c + k] = o[k];
+        }
+        continue;
+      }
+      const std::size_t col_off = ui * uny;
+      newton_detail::solve_block_tridiagonal(
+          ny, &line_K[col_off], &line_U[col_off], &line_Bp_inv[col_off],
+          &rhs[NV * ui], stride, &out[NV * ui], line_work.data());
+    }
   }
 
   void apply(const Vec& rhs, Vec& out) {
@@ -586,7 +681,7 @@ struct Lusgs {
         r.mz -= 0.5 * (F.mz - omega * a * dj.mz);
         r.E -= 0.5 * (F.E - omega * a * dj.E);
       }
-      const double inv = 1.0 / diag[c];
+      const double inv = diag_inv[c];
       dstar[c].rho = r.rho * inv;
       dstar[c].mx = r.mx * inv;
       dstar[c].my = r.my * inv;
@@ -614,7 +709,7 @@ struct Lusgs {
         F.mz *= ar;
         F.E *= ar;
         const double a = lc[static_cast<std::size_t>(e.face)];
-        const double inv = 1.0 / diag[c];
+        const double inv = diag_inv[c];
         acc.rho -= (0.5 * (F.rho - omega * a * dj.rho)) * inv;
         acc.mx -= (0.5 * (F.mx - omega * a * dj.mx)) * inv;
         acc.my -= (0.5 * (F.my - omega * a * dj.my)) * inv;
@@ -627,29 +722,25 @@ struct Lusgs {
     // Newton LU-SGS retains its serial dependency-preserving sweep. The
     // parallel wavefront trial regressed the paired grid-2 mode-2 timing.
     for (std::size_t c = 0; c < nc; ++c) forward_cell(c);
-    if (mode != 1)
-      for (std::size_t rev = nc; rev-- > 0;) backward_cell(rev);
+    out.resize(rhs.size());
     if (mode == 1) {  // forward-only: (D+L)^-1 rhs
-      out.resize(rhs.size());
-      auto copy_forward = [&](std::size_t c) {
+      for (std::size_t c = 0; c < nc; ++c) {
         out[NV * c + 0] = dstar[c].rho;
         out[NV * c + 1] = dstar[c].mx;
         out[NV * c + 2] = dstar[c].my;
         out[NV * c + 3] = dstar[c].mz;
         out[NV * c + 4] = dstar[c].E;
-      };
-      for (std::size_t c = 0; c < nc; ++c) copy_forward(c);
+      }
       return;
     }
-    out.resize(rhs.size());
-    auto copy_backward = [&](std::size_t c) {
+    for (std::size_t rev = nc; rev-- > 0;) backward_cell(rev);
+    for (std::size_t c = 0; c < nc; ++c) {
       out[NV * c + 0] = dcell[c].rho;
       out[NV * c + 1] = dcell[c].mx;
       out[NV * c + 2] = dcell[c].my;
       out[NV * c + 3] = dcell[c].mz;
       out[NV * c + 4] = dcell[c].E;
-    };
-    for (std::size_t c = 0; c < nc; ++c) copy_backward(c);
+    }
   }
 
   const Mesh* mesh_ref = nullptr;
@@ -657,8 +748,8 @@ struct Lusgs {
 };
 
 struct NewtonWorkspace {
-  Vec row_weight, rbase, b, pv, dxx, rp, dx, jdx, raw_rhs;
-  std::vector<s2::Conservative> trial;
+  Vec row_weight, rbase, b, pv, dxx, rp, rm, dx, jdx, raw_rhs;
+  std::vector<s2::Conservative> trial, trial_m;
   newton_detail::GmresWorkspace gmres;
 
   void prepare(std::size_t cell_count) {
@@ -669,10 +760,12 @@ struct NewtonWorkspace {
     pv.resize(n);
     dxx.resize(n);
     rp.resize(n);
+    rm.resize(n);
     dx.resize(n);
     jdx.resize(n);
     raw_rhs.resize(n);
     trial.resize(cell_count);
+    trial_m.resize(cell_count);
   }
 };
 
@@ -720,6 +813,204 @@ double relative_system_residual(const Vec& rhs, Vec& scaled_jacobian_step,
   }
   return denominator > 0.0 ? std::sqrt(numerator / denominator) : 0.0;
 }
+
+bool factor_block_tridiagonal(int ny, const M5* B, const M5* L, const M5* U,
+                              M5* K_out, M5* Bp_inv_out) {
+  if (ny <= 0) return false;
+  M5 prev_Bp_inv{};
+  for (int j = 0; j < ny; ++j) {
+    M5 Bp = B[j];
+    if (j > 0) {
+      M5 K, KU;
+      workspace_m5_mul(L[j], prev_Bp_inv, K);
+      K_out[j] = K;
+      workspace_m5_mul(K, U[j - 1], KU);
+      m5_axpy(-1.0, KU, Bp);
+    } else {
+      m5_zero(K_out[0]);
+    }
+    M5 Bp_inv;
+    if (!m5_inverse(Bp, Bp_inv)) return false;
+    Bp_inv_out[j] = Bp_inv;
+    prev_Bp_inv = Bp_inv;
+  }
+  return true;
+}
+
+void solve_block_tridiagonal(int ny, const M5* K, const M5* U,
+                             const M5* Bp_inv, const double* rhs,
+                             std::size_t stride, double* out,
+                             std::array<double, 5>* work) {
+  if (ny <= 0) return;
+  for (int k = 0; k < NV; ++k) work[0][static_cast<std::size_t>(k)] = rhs[k];
+  for (int j = 1; j < ny; ++j) {
+    double tmp[5];
+    m5_vec(K[j], work[j - 1].data(), tmp);
+    const double* rj = rhs + static_cast<std::size_t>(j) * stride;
+    for (int k = 0; k < NV; ++k)
+      work[j][static_cast<std::size_t>(k)] = rj[k] - tmp[k];
+  }
+  double xnext[5];
+  m5_vec(Bp_inv[ny - 1], work[ny - 1].data(), xnext);
+  {
+    double* o_last = out + static_cast<std::size_t>(ny - 1) * stride;
+    for (int k = 0; k < NV; ++k) o_last[k] = xnext[k];
+  }
+  for (int j = ny - 2; j >= 0; --j) {
+    double ubx[5], rhs2[5], xj[5];
+    m5_vec(U[j], xnext, ubx);
+    for (int k = 0; k < NV; ++k)
+      rhs2[k] = work[j][static_cast<std::size_t>(k)] - ubx[k];
+    m5_vec(Bp_inv[j], rhs2, xj);
+    double* oj = out + static_cast<std::size_t>(j) * stride;
+    for (int k = 0; k < NV; ++k) {
+      oj[k] = xj[k];
+      xnext[k] = xj[k];
+    }
+  }
+}
+
+void apply_line_sgs(int nx, int ny, const M5* line_K, const M5* line_U,
+                    const M5* line_Bp_inv, const char* line_ok,
+                    const M5* bdiag_inv, const M5* line_Lx, const M5* line_Ux,
+                    const double* rhs, double* out, double* line_rhs_scratch,
+                    double* line_sol_scratch,
+                    std::array<double, 5>* line_work) {
+  if (nx <= 0 || ny <= 0) return;
+  const std::size_t unx = static_cast<std::size_t>(nx);
+  const std::size_t uny = static_cast<std::size_t>(ny);
+  auto solve_col = [&](int i, const double* col_rhs, double* col_out) {
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const std::size_t col_off = ui * uny;
+    if (line_ok[ui]) {
+      solve_block_tridiagonal(ny, &line_K[col_off], &line_U[col_off],
+                              &line_Bp_inv[col_off], col_rhs, NV, col_out,
+                              line_work);
+    } else {
+      for (int j = 0; j < ny; ++j) {
+        const std::size_t uj = static_cast<std::size_t>(j);
+        const std::size_t c = ui + unx * uj;
+        m5_vec(bdiag_inv[c], &col_rhs[NV * uj], &col_out[NV * uj]);
+      }
+    }
+  };
+
+  // Forward sweep (i = 0 .. nx-1): solve (D_x + L_x) x^* = rhs.
+  for (int i = 0; i < nx; ++i) {
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const std::size_t col_off = ui * uny;
+    for (int j = 0; j < ny; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c = ui + unx * uj;
+      const double* rj = &rhs[NV * c];
+      double* dst = &line_rhs_scratch[NV * uj];
+      if (i > 0) {
+        double tmp[5];
+        const std::size_t c_prev = (ui - 1) + unx * uj;
+        m5_vec(line_Lx[col_off + uj], &out[NV * c_prev], tmp);
+        for (int k = 0; k < NV; ++k) dst[k] = rj[k] - tmp[k];
+      } else {
+        for (int k = 0; k < NV; ++k) dst[k] = rj[k];
+      }
+    }
+    solve_col(i, line_rhs_scratch, line_sol_scratch);
+    for (int j = 0; j < ny; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c = ui + unx * uj;
+      for (int k = 0; k < NV; ++k)
+        out[NV * c + k] = line_sol_scratch[NV * uj + k];
+    }
+  }
+
+  // Backward sweep (i = nx-2 .. 0): solve (D_x + U_x) x = D_x x^* via
+  // x_i = x^*_i - D_{x,i}^-1 (U_{x,i} x_{i+1}), since x_{nx-1} = x^*_{nx-1}.
+  for (int i = nx - 2; i >= 0; --i) {
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const std::size_t col_off = ui * uny;
+    for (int j = 0; j < ny; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c_next = (ui + 1) + unx * uj;
+      m5_vec(line_Ux[col_off + uj], &out[NV * c_next],
+             &line_rhs_scratch[NV * uj]);
+    }
+    solve_col(i, line_rhs_scratch, line_sol_scratch);
+    for (int j = 0; j < ny; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c = ui + unx * uj;
+      for (int k = 0; k < NV; ++k)
+        out[NV * c + k] -= line_sol_scratch[NV * uj + k];
+    }
+  }
+}
+
+double ser_next_cfl(double residual0, double norm, double prev_norm,
+                    double cfl0, double last_alpha, double& damping,
+                    double power, double cfl_max, double prev_cfl,
+                    double last_lin_res, double max_growth) {
+  (void)last_lin_res;  // never reduce CFL solely due to high linear residual
+  if (!(cfl0 > 0.0)) return 0.0;
+  if (norm > prev_norm) {
+    damping = std::fmax(0.1, damping * 0.25);
+  } else if (last_alpha >= 0.5 && norm < 0.8 * prev_norm) {
+    damping = std::fmin(1.0, damping * 1.25);
+  }
+  const double ratio = residual0 / std::fmax(norm, 1e-300);
+  double cfl = std::fmax(damping * cfl0, damping * cfl0 * std::pow(ratio, power));
+  if (prev_cfl > 0.0) {
+    if (last_alpha < 0.25) {
+      // Preserve prev_cfl on damped line-search steps; only !admissible lowers CFL.
+      cfl = prev_cfl;
+    } else {
+      if (norm < prev_norm && prev_norm > 0.0) {
+        const double grown =
+            prev_cfl * std::pow(prev_norm / std::fmax(norm, 1e-300), power);
+        cfl = std::fmax(cfl, grown);
+      }
+      // Maintain at least prev_cfl; CFL is only lowered on !admissible failure.
+      cfl = std::fmax(prev_cfl, cfl);
+      if (max_growth > 0.0)
+        cfl = std::fmin(cfl, max_growth * prev_cfl);
+    }
+  }
+  const double cfl_floor =
+      std::fmin(cfl_max, std::fmax(std::fmin(cfl0, 2.0), 0.1 * cfl0));
+  return std::fmin(cfl_max, std::fmax(cfl_floor, cfl));
+}
+
+double eisenstat_walker_eta(double norm, double prev_norm, double gamma,
+                            double alpha_ew, double eta_min, double eta_max) {
+  if (!(prev_norm > 0.0) || !(norm >= 0.0) || !std::isfinite(norm) ||
+      !std::isfinite(prev_norm))
+    return eta_max;
+  const double ratio = norm / prev_norm;
+  const double eta = gamma * std::pow(ratio, alpha_ew);
+  return std::fmin(eta_max, std::fmax(eta_min, eta));
+}
+
+void weiss_smith_gamma(double rho, double u, double v, double w, double p,
+                       double gamma, double m_cut, M5& out) {
+  m5_identity(out);
+  if (!(rho > 0.0) || !(p > 0.0) || !(gamma > 1.0)) return;
+  const double q2 = u * u + v * v + w * w;
+  const double a2 = gamma * p / rho;
+  const double a = std::sqrt(a2);
+  const double umag = std::sqrt(q2);
+  const double cut = std::fmax(0.0, m_cut);
+  const double ur = std::fmin(a, std::fmax(umag, cut * a));
+  if (!(ur > 0.0) || ur >= a) return;  // M >= 1 limit: Gamma = I
+
+  // Conservative-space Weiss-Smith preconditioning matrix:
+  // Gamma = (dU/dQ) Gamma_q (dQ/dU) = I + (1/ur^2 - 1/a^2) * r * grad_U(p)^T,
+  // where r = (1, u, v, w, H)^T and grad_U(p) = (gamma-1)*(q^2/2, -u, -v, -w, 1).
+  const double H = a2 / (gamma - 1.0) + 0.5 * q2;
+  const double beta = 1.0 / (ur * ur) - 1.0 / a2;
+  const double r[5] = {1.0, u, v, w, H};
+  const double gp[5] = {(gamma - 1.0) * 0.5 * q2, -(gamma - 1.0) * u,
+                        -(gamma - 1.0) * v, -(gamma - 1.0) * w, gamma - 1.0};
+  for (int row = 0; row < 5; ++row)
+    for (int col = 0; col < 5; ++col)
+      out[static_cast<std::size_t>(row * 5 + col)] += beta * r[row] * gp[col];
+}
 }  // namespace newton_detail
 
 // Single-level overload: no coarse-grid hierarchy.
@@ -731,6 +1022,7 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
 StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
                          const std::vector<GridLevel>& levels,
                          const StepControl& control, s2::Diagnostics& diag) {
+  (void)levels;
   const Mesh& mesh = op.mesh();
   const Gas& gas = op.gas();
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
@@ -746,10 +1038,15 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     return rep;
   }
 
+  auto env_bool = [](const char* name, bool def) {
+    if (const char* s = std::getenv(name)) return std::atoi(s) != 0;
+    return def;
+  };
+
   const char* dbg = std::getenv("S5_NEWTON_DEBUG");
   const long long dbg_every = dbg ? std::atoi(dbg) : 0;
-  int gmres_restart = 20;
-  int gmres_max = 40;
+  int gmres_restart = 360;
+  int gmres_max = 360;
   double gmres_tol = 1e-3;
   if (const char* s = std::getenv("S5_NEWTON_GMRES"))
     gmres_restart = std::max(2, std::atoi(s));
@@ -757,35 +1054,42 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     gmres_max = std::max(1, std::atoi(s));
   if (const char* s = std::getenv("S5_NEWTON_GMRES_TOL"))
     gmres_tol = std::atof(s);
-  // Finite-difference perturbation, relative to the component scale.  The
-  // weakly coupled directions (uniform rho_E, rho_w) have a Jacobian response of
-  // only ~1e-6 of the scale; with eps=1e-7 the numerator R(Q+eps v)-R(Q) is of
-  // order 1e-6*eps ~ 1e-13, which is at the roundoff floor of the flux
-  // accumulation (~1e-14 relative) so the FD derivative is pure noise and the
-  // Arnoldi recurrence breaks down (estimated linear residual 1e-2 while the
-  // true residual stays at 1).  A larger step keeps the difference above the
-  // roundoff floor.  Tunable for the diagnosis.
-  double eps_rel = 1e-7;
-  if (const char* s = std::getenv("S5_NEWTON_EPS")) eps_rel = std::atof(s);
+  const bool use_ew = env_bool("S5_NEWTON_EW", true);
+  int cd_mode = -1;  // -1: hybrid auto, 0: forward only, 1: central always
+  if (const char* s = std::getenv("S5_NEWTON_CD")) {
+    if (std::strcmp(s, "0") == 0)
+      cd_mode = 0;
+    else if (std::strcmp(s, "auto") == 0 || std::strcmp(s, "-1") == 0)
+      cd_mode = -1;
+    else
+      cd_mode = (std::atoi(s) != 0) ? 1 : 0;
+  }
+  double eps_rel_fd = 1e-7;
+  double eps_rel_cd = 5e-6;
+  if (const char* s = std::getenv("S5_NEWTON_EPS")) {
+    eps_rel_fd = std::atof(s);
+    eps_rel_cd = eps_rel_fd;
+  }
   // Pseudo-transient continuation: add diag/CFL to the Newton matrix, with
-  // CFL grown by switched evolution relaxation as the residual falls.  Early
-  // iterates are damped (well-conditioned) and late iterates approach exact
-  // Newton, which is the standard cure for the near-singular steady Jacobian.
-  double ptc_cfl0 = 0.0;
+  // CFL grown by switched evolution relaxation (SER) as the residual falls.
+  // S5_NEWTON_PTCFIX overrides SER with fixed CFL.
+  double ptc_cfl0 = 15.0;
   if (const char* s = std::getenv("S5_NEWTON_PTC")) {
     const double v = std::atof(s);
-    if (v > 0.0) ptc_cfl0 = v;
+    ptc_cfl0 = (v > 0.0) ? v : 0.0;
   }
-  // Fixed-CFL pseudo-time variant (SER disabled): each step is an accurate
-  // pseudo-time step, which sustains a much larger CFL than the LU-SGS
-  // pseudo-time sweep.  Default 200 was the best measured setting.
-  double ptc_fix = 200.0;
-  if (const char* s = std::getenv("S5_NEWTON_PTCFIX"))
-    ptc_fix = std::atof(s);
+  double ser_power = 1.5;
+  if (const char* s = std::getenv("S5_NEWTON_SER_POW")) {
+    const double v = std::atof(s);
+    if (v > 0.0) ser_power = v;
+  }
+  double ptc_fix = 0.0;
+  if (const char* s = std::getenv("S5_NEWTON_PTCFIX")) {
+    const double v = std::atof(s);
+    if (v > 0.0) ptc_fix = v;
+  }
 
-  // Per-component scales for the finite-difference perturbation.  Scaling by
-  // the global max (rho_E) would perturb rho by a large relative amount and
-  // make the directional derivative nonlinear.
+  // Per-component scales for the finite-difference perturbation.
   double scale[NV] = {0.0, 0.0, 0.0, 0.0, 0.0};
   for (const s2::Conservative& c : states) {
     const double u[NV] = {c.rho, c.rho_u, c.rho_v, c.rho_w, c.rho_E};
@@ -796,90 +1100,94 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
 
   const int precond = std::getenv("S5_NEWTON_PRECOND")
                           ? std::atoi(std::getenv("S5_NEWTON_PRECOND"))
-                          : 1;
-  Lusgs pre;
-  pre.mode = (precond == 3) ? 1 : ((precond == 4) ? 2 : 0);
+                          : 5;
   NewtonWorkspace workspace;
   workspace.prepare(nc);
   Vec& row_w = workspace.row_weight;
   for (std::size_t c = 0; c < nc; ++c)
     row_w[c] = std::sqrt(mesh.inv_volume[c]);
+  Lusgs pre;
+  pre.mode = (precond == 3) ? 1 : ((precond == 4) ? 2 : 0);
+  pre.line_sgs = env_bool("S5_NEWTON_LINE_SGS", true);
+  pre.low_mach = env_bool("S5_NEWTON_LM", true);
+  if (const char* s = std::getenv("S5_NEWTON_LM_MCUT")) {
+    const double v = std::atof(s);
+    if (v >= 0.0) pre.lm_mcut = v;
+  }
   s2::Diagnostics probe_diag;
 
   double norm = rep.residual0;
+  double prev_norm = rep.residual0;
+  double last_alpha = 1.0;
+  double ser_damping = 1.0;
+  double prev_cfl = 0.0;
+  double cfl_override = 0.0;
+  double last_lin_res = 0.0;
+  int consecutive_rejects = 0;
+  bool force_cd_retry = false;
+  constexpr int max_rejects = 5;
   const auto t_begin = std::chrono::steady_clock::now();
   while (rep.steps < control.max_steps) {
-    pre.build(mesh, gas, states, precond);
+    // Pseudo-transient diagonal: coefficient diag/CFL (unscaled equation).
+    double cfl_used = 0.0;
+    double ptc_diag = 0.0;
+    if (ptc_fix > 0.0) {
+      cfl_used = ptc_fix;
+      ptc_diag = 1.0 / ptc_fix;
+    } else if (ptc_cfl0 > 0.0) {
+      if (cfl_override > 0.0) {
+        cfl_used = cfl_override;
+        cfl_override = 0.0;
+      } else {
+        cfl_used = newton_detail::ser_next_cfl(
+            rep.residual0, norm, prev_norm, ptc_cfl0, last_alpha, ser_damping,
+            ser_power, 1e12, prev_cfl, last_lin_res, 2.0);
+      }
+      ptc_diag = (cfl_used > 0.0) ? (1.0 / cfl_used) : 0.0;
+    }
+
+    pre.build(mesh, gas, states, precond, ptc_diag);
 
     Vec& rbase = workspace.rbase;
     pack_flux(R, rbase);
-    // The convergence norm is volume weighted (R/V units), but the Krylov
-    // system would otherwise weight every cell equally: the wall-normal cells
-    // are ~1e4 times smaller, so their integrated residual dominates b and
-    // makes the operator numerically stiff.  Row-scale the linear system with
-    // sqrt(1/V) (the same weighting as the residual norm).  This is a pure
-    // scaling of the linear solve and does not change the solution dx.
+    // Row-scale the linear system with sqrt(1/V) (matching residual_norm) so
+    // tiny near-wall cells do not dominate the Krylov residual.
     Vec& b = workspace.b;
     for (std::size_t c = 0; c < nc; ++c)
       for (int k = 0; k < NV; ++k)
         b[NV * c + k] = -rbase[NV * c + k] * row_w[c];
 
-    // Pseudo-transient diagonal: coefficient diag/CFL (unscaled equation).
-    // ptc_fix (S5_NEWTON_PTCFIX) uses a *fixed* CFL with no SER growth; each
-    // step is then an accurate pseudo-time step, which is the control case
-    // for whether the Krylov solve can sustain a large CFL.
-    double ptc_diag = 0.0;
-    if (ptc_fix > 0.0) {
-      ptc_diag = 1.0 / ptc_fix;
-    } else if (ptc_cfl0 > 0.0) {
-      const double ratio = rep.residual0 / std::fmax(norm, 1e-300);
-      const double cfl = std::fmin(1e10, ptc_cfl0 * ratio);
-      ptc_diag = 1.0 / cfl;
-    }
-
-    // Right preconditioner P^-1 (selectable): 0 = identity, 1 = scalar
-    // (Jacobi) diagonal, 2 = LU-SGS sweeps.  Jacobi was the best measured
-    // setting; the LU-SGS sweep preconditioner was worse on this mesh.
-    // Column (variable) scaling.  The conservative variables span about five
-    // orders of magnitude in SI units (rho ~ 1, rho_E ~ 2.5e5), so the raw
-    // Jacobian is badly column-scaled: its columns differ by the same factor
-    // and any Krylov method loses accuracy on the small ones.  Solve for a
-    // scaled increment u with physical increment dx = D u, D = diag(scale).
-    // This is a pure change of unknowns (the exact Newton direction is
-    // unchanged) and is the standard nondimensionalisation of the system.
     auto papply = [&](const Vec& v, Vec& out) {
-      // Right preconditioner for A = S J D. The shared dispatch helper keeps
-      // the production mode selection testable and applies the S,D factors.
       newton_detail::apply_newton_preconditioner(
           precond, v, out, row_w, scale, NV,
           [&](const Vec& rhs, Vec& result) { pre.apply_scalar(rhs, result); },
-           [&](const Vec& rhs, Vec& result) { pre.apply_block(rhs, result); },
-           [&](const Vec& rhs, Vec& result) { pre.apply(rhs, result); },
-           [&](const Vec& rhs, Vec& result) { pre.apply_line(rhs, result); },
-           workspace.raw_rhs);
+          [&](const Vec& rhs, Vec& result) { pre.apply_block(rhs, result); },
+          [&](const Vec& rhs, Vec& result) { pre.apply(rhs, result); },
+          [&](const Vec& rhs, Vec& result) { pre.apply_line(rhs, result); },
+          workspace.raw_rhs);
     };
 
-    // Right-preconditioned product of the row-scaled PTC system. For
-    // dx = D P^-1 v, matvec computes S (J + ptc_diag * diag) dx.
-    auto matvec = [&](const Vec& v, Vec& out) {
-      Vec& pv = workspace.pv;
-      papply(v, pv);
-      Vec& dxx = workspace.dxx;
-      for (std::size_t c = 0; c < nc; ++c)
-        for (int k = 0; k < NV; ++k)
-          dxx[NV * c + k] = scale[k] * pv[NV * c + k];
+    const bool use_cd =
+        (cd_mode == 1) || force_cd_retry ||
+        (cd_mode < 0 &&
+         ((norm / rep.residual0) < 1e-6 || last_lin_res > 0.5));
+    const double step_eps_rel = use_cd ? eps_rel_cd : eps_rel_fd;
+
+    // Shared directional-derivative helper computing S J dir (without PTC).
+    auto eval_j_dir = [&](const Vec& dir, Vec& out, double* used_eps) -> bool {
       double amax = 0.0;
       for (std::size_t c = 0; c < nc; ++c)
         for (int k = 0; k < NV; ++k)
-          amax = std::fmax(amax, std::fabs(dxx[NV * c + k]) / scale[k]);
+          amax = std::fmax(amax, std::fabs(dir[NV * c + k]) / scale[k]);
       if (amax == 0.0) {
-        out.resize(v.size());
+        out.resize(dir.size());
         std::fill(out.begin(), out.end(), 0.0);
-        return;
+        if (used_eps) *used_eps = 0.0;
+        return true;
       }
-      double eps = eps_rel / amax;
+      double eps = step_eps_rel / amax;
       for (int attempt = 0; attempt < 8; ++attempt) {
-        add_direction(states, eps, dxx, workspace.trial);
+        add_direction(states, eps, dir, workspace.trial);
         const std::vector<s2::Flux>* Rp = nullptr;
         try {
           Rp = &op.residual(workspace.trial, probe_diag);
@@ -898,24 +1206,62 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         }
         Vec& rp = workspace.rp;
         pack_flux(*Rp, rp);
+        if (use_cd) {
+          add_direction(states, -eps, dir, workspace.trial_m);
+          try {
+            const std::vector<s2::Flux>& Rm =
+                op.residual(workspace.trial_m, probe_diag);
+            Vec& rm = workspace.rm;
+            pack_flux(Rm, rm);
+            out.resize(rp.size());
+            const double inv_2eps = 0.5 / eps;
+            for (std::size_t i = 0; i < rp.size(); ++i)
+              out[i] = (rp[i] - rm[i]) * inv_2eps * row_w[i / NV];
+            if (used_eps) *used_eps = eps;
+            return true;
+          } catch (const S5Error&) {
+            if (attempt < 7) {
+              eps *= 0.25;
+              continue;
+            }
+          } catch (const s3::S3Error&) {
+            if (attempt < 7) {
+              eps *= 0.25;
+              continue;
+            }
+          }
+        }
         out.resize(rp.size());
         for (std::size_t i = 0; i < rp.size(); ++i)
           out[i] = (rp[i] - rbase[i]) / eps * row_w[i / NV];
-        s5::newton_detail::add_ptc_diagonal(
-            out, dxx, row_w, pre.diag, ptc_diag, NV);
-        if (std::getenv("S5_GMRES_DEBUG") &&
-            std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 4) {
-          const double eps2 = 0.1 * eps;
-          std::vector<s2::Conservative> t2;
-          add_direction(states, eps2, dxx, t2);
-          std::vector<s2::Flux> R2;
-          try {
-            R2 = op.residual(t2, probe_diag);
-          } catch (const S5Error&) {
-            return;
-          } catch (const s3::S3Error&) {
-            return;
-          }
+        if (used_eps) *used_eps = eps;
+        return true;
+      }
+      out.resize(dir.size());
+      std::fill(out.begin(), out.end(), 0.0);
+      return false;
+    };
+
+    // Right-preconditioned product of the row-scaled PTC system. For
+    // dx = D P^-1 v, matvec computes S (J + ptc_diag * diag) dx.
+    auto matvec = [&](const Vec& v, Vec& out) {
+      Vec& pv = workspace.pv;
+      papply(v, pv);
+      Vec& dxx = workspace.dxx;
+      for (std::size_t c = 0; c < nc; ++c)
+        for (int k = 0; k < NV; ++k)
+          dxx[NV * c + k] = scale[k] * pv[NV * c + k];
+      double eps = 0.0;
+      if (!eval_j_dir(dxx, out, &eps)) return;
+      s5::newton_detail::add_ptc_diagonal(
+          out, dxx, row_w, pre.diag, ptc_diag, NV);
+      if (std::getenv("S5_GMRES_DEBUG") &&
+          std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 4 && eps > 0.0) {
+        const double eps2 = 0.1 * eps;
+        std::vector<s2::Conservative> t2;
+        add_direction(states, eps2, dxx, t2);
+        try {
+          const std::vector<s2::Flux>& R2 = op.residual(t2, probe_diag);
           Vec r2;
           pack_flux(R2, r2);
           double num = 0.0, den = 0.0;
@@ -926,23 +1272,18 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
           }
           std::fprintf(stderr, "    FD check eps2=eps/10 rel=%.3g\n",
                        den > 0.0 ? std::sqrt(num / den) : 0.0);
+        } catch (const S5Error&) {
+        } catch (const s3::S3Error&) {
         }
-        if (std::getenv("S5_GMRES_DEBUG") &&
-            std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 3)
-          std::fprintf(stderr, "    |v|=%.3g |Pv|=%.3g |Jpv|=%.3g eps=%.3g\n",
-                       vnorm(v), vnorm(pv), vnorm(out), eps);
-        return;
       }
-      out.resize(v.size());
-      std::fill(out.begin(), out.end(), 0.0);
+      if (std::getenv("S5_GMRES_DEBUG") &&
+          std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 3)
+        std::fprintf(stderr, "    |v|=%.3g |Pv|=%.3g |Jpv|=%.3g eps=%.3g\n",
+                     vnorm(v), vnorm(pv), vnorm(out), eps);
     };
     Vec& dx = workspace.dx;
     if (std::getenv("S5_GMRES_DEBUG") &&
         std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 6) {
-      // Linearity test of the matvec: for a linear operator J P^-1, the
-      // product of 2v must be exactly twice the product of v.  A large
-      // mismatch means the residual is not smooth enough for Krylov methods
-      // (e.g. a limiter or a state-dependent BC branch).
       Vec v0(NV * nc, 0.0);
       for (std::size_t c = 0; c < nc; ++c) {
         v0[NV * c + 0] = 0.11 * std::sin(0.37 * static_cast<double>(c));
@@ -967,10 +1308,6 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
     }
     if (std::getenv("S5_GMRES_DEBUG") &&
         std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 5) {
-      // Component of b along candidate near-null directions of J.  A uniform
-      // shift of all cells leaves every interior face flux unchanged (the
-      // fluxes cancel pairwise), so the uniform modes are (near-)null vectors:
-      // if b has a large component there, no Krylov method can remove it.
       const char* names[5] = {"rho", "rho_u", "rho_v", "rho_w", "rho_E"};
       for (int k = 0; k < NV; ++k) {
         Vec d(NV * nc, 0.0);
@@ -978,45 +1315,9 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         const double cosb = dot(d, b) / (vnorm(d) * vnorm(b));
         std::fprintf(stderr, "  null probe %-5s cos(d,b)=%.4f\n", names[k], cosb);
       }
-      // Checkerboard (odd-even) mode in density requires nx; skip it here.
     }
     if (std::getenv("S5_GMRES_DEBUG") &&
         std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 7) {
-      // Near-null directions of the raw (unpreconditioned) Jacobian J.  Each
-      // candidate is a spatially uniform shift of one conservative component,
-      // sized to that component's mean.  ratio = (||Jv||/||v||) / scaleJ,
-      // with scaleJ from a smooth reference vector; ratio << 1 is a near-null
-      // mode that no Krylov solve can resolve.
-      auto raw_j = [&](const Vec& v, Vec& out) -> bool {
-        double amax = 0.0;
-        for (std::size_t c = 0; c < nc; ++c)
-          for (int k = 0; k < NV; ++k)
-            amax = std::fmax(amax, std::fabs(v[NV * c + k]) / scale[k]);
-        if (amax == 0.0) {
-          out.assign(v.size(), 0.0);
-          return true;
-        }
-        double eps = eps_rel / amax;
-        for (int attempt = 0; attempt < 8; ++attempt) {
-          std::vector<s2::Conservative> trial;
-          add_direction(states, eps, v, trial);
-          try {
-            std::vector<s2::Flux> Rp = op.residual(trial, probe_diag);
-            Vec rp;
-            pack_flux(Rp, rp);
-            out.assign(rp.size(), 0.0);
-            for (std::size_t i = 0; i < rp.size(); ++i)
-              out[i] = (rp[i] - rbase[i]) / eps * row_w[i / NV];
-            return true;
-          } catch (const S5Error&) {
-            eps *= 0.25;
-          } catch (const s3::S3Error&) {
-            eps *= 0.25;
-          }
-        }
-        out.assign(v.size(), 0.0);
-        return false;
-      };
       Vec ref(NV * nc, 0.0);
       for (std::size_t c = 0; c < nc; ++c) {
         ref[NV * c + 0] = 0.11 * std::sin(0.37 * static_cast<double>(c));
@@ -1024,13 +1325,9 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         ref[NV * c + 2] = 0.07 * std::sin(0.41 * static_cast<double>(c));
         ref[NV * c + 4] = 0.13 * std::cos(0.31 * static_cast<double>(c));
       }
-      // Direct test of the stall hypothesis: if the row-scaled residual b is
-      // itself a (near-)null direction, ||J b||/||b|| -> 0 and no Krylov update
-      // can reduce it.  The raw component sums of R equal minus the net
-      // boundary flux, so they identify an incompatible conservation mode.
       if (std::atoi(std::getenv("S5_GMRES_DEBUG")) >= 8) {
         Vec jb;
-        const bool okb = raw_j(b, jb);
+        const bool okb = eval_j_dir(b, jb, nullptr);
         std::fprintf(stderr, "  null(Jb) ||Jb||/||b||=%.4g netR/norm=[",
                      okb ? vnorm(jb) / vnorm(b) : -1.0);
         for (int k = 0; k < NV; ++k) {
@@ -1045,7 +1342,7 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         std::fprintf(stderr, "]\n");
       }
       Vec jr;
-      raw_j(ref, jr);
+      eval_j_dir(ref, jr, nullptr);
       const double scalej = vnorm(jr) / vnorm(ref);
       const char* nm[5] = {"rho", "rho_u", "rho_v", "rho_w", "rho_E"};
       for (int k = 0; k < NV; ++k) {
@@ -1060,58 +1357,51 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         Vec v(NV * nc, 0.0);
         for (std::size_t c = 0; c < nc; ++c) v[NV * c + k] = mean;
         Vec jv;
-        const bool ok = raw_j(v, jv);
+        const bool ok = eval_j_dir(v, jv, nullptr);
         const double ratio =
             ok ? (vnorm(jv) / vnorm(v)) / scalej : -1.0;
         std::fprintf(stderr, "  Jvect %-5s ratio=%.4g ok=%d\n", nm[k], ratio,
                      static_cast<int>(ok));
       }
     }
+    double step_tol = gmres_tol;
+    if (use_ew) {
+      step_tol = newton_detail::eisenstat_walker_eta(norm, prev_norm);
+      if (last_alpha < 1.0 || norm > 0.7 * prev_norm ||
+          consecutive_rejects > 0)
+        step_tol = std::fmin(step_tol, gmres_tol);
+    }
     const int iters = newton_detail::gmres(
-        b, dx, matvec, papply, gmres_max, gmres_restart, gmres_tol,
+        b, dx, matvec, papply, gmres_max, gmres_restart, step_tol,
         workspace.gmres);
     // gmres returns the scaled increment u with dx_physical = D u.
     for (std::size_t c = 0; c < nc; ++c)
       for (int k = 0; k < NV; ++k) dx[NV * c + k] *= scale[k];
 
     // Achieved residual of the row-scaled PTC system, using one extra
-    // finite-difference Jacobian product and the same diagonal shift as matvec.
+    // Jacobian-vector product and the same diagonal shift as matvec.
     double lin_res = 0.0;
+    double slope = 0.0;
+    double cos_slope = 0.0;
     {
-      // Recompute S J dx. The helper below adds the matching S*ptc_diag*diag
-      // term before evaluating the full linear-system residual.
       Vec& jdx = workspace.jdx;
       std::fill(jdx.begin(), jdx.end(), 0.0);
-      double amax = 0.0;
-      for (std::size_t c = 0; c < nc; ++c)
-        for (int k = 0; k < NV; ++k)
-          amax = std::fmax(amax, std::fabs(dx[NV * c + k]) / scale[k]);
-      if (amax > 0.0) {
-        const double eps = eps_rel / amax;
-        add_direction(states, eps, dx, workspace.trial);
-        const std::vector<s2::Flux>* Rp = nullptr;
-        try {
-          Rp = &op.residual(workspace.trial, probe_diag);
-          Vec& rp = workspace.rp;
-          pack_flux(*Rp, rp);
-          for (std::size_t i = 0; i < rp.size(); ++i)
-            jdx[i] = (rp[i] - rbase[i]) / eps * row_w[i / NV];
-        } catch (const S5Error&) {
-        } catch (const s3::S3Error&) {
-        }
-      }
+      eval_j_dir(dx, jdx, nullptr);
+      slope = -dot(b, jdx);
+      const double bn = vnorm(b);
+      const double jn = vnorm(jdx);
+      cos_slope = (bn > 0.0 && jn > 0.0) ? (slope / (bn * jn)) : 0.0;
       lin_res = s5::newton_detail::relative_system_residual(
           b, jdx, dx, row_w, pre.diag, ptc_diag, NV);
     }
     if (std::getenv("S5_NEWTON_DEBUG"))
-      std::fprintf(stderr, "  linear res/b0 = %.3g  |dx|=%.3g\n", lin_res,
-                   vnorm(dx));
+      std::fprintf(stderr,
+                   "  linear res/b0 = %.3g  |dx|=%.3g  tol=%.3g  cd=%d\n",
+                   lin_res, vnorm(dx), step_tol, static_cast<int>(use_cd));
+    if (dbg_every >= 2)
+      std::fprintf(stderr, "  cos_slope=%.4f slope=%.3g\n", cos_slope, slope);
     if (std::getenv("S5_NEWTON_DEBUG") &&
         std::atoi(std::getenv("S5_NEWTON_DEBUG")) >= 3) {
-      // Identify the stalled mode: when lin_res~1 the returned dx is a right
-      // null vector of J (J dx ~ 0).  Its largest scaled components and the
-      // per-component sum reveal whether the null mode is a uniform shift, a
-      // localised wall cell, or a boundary layer.
       struct E {
         double a;
         std::size_t i;
@@ -1151,22 +1441,39 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
                    bmax / std::sqrt(bsum / static_cast<double>(b.size())));
     }
 
+    // If the PTC term rotated the step into a non-descent direction for ||S R||^2
+    // (slope >= 0), skip line search and jump immediately to pure-Newton CFL.
+    if (slope >= 0.0 && ptc_fix <= 0.0 && ptc_cfl0 > 0.0 && cfl_used < 1e8 &&
+        consecutive_rejects < max_rejects) {
+      ++consecutive_rejects;
+      ser_damping = 1.0;
+      cfl_override = 1e8;
+      last_alpha = 0.0;
+      last_lin_res = lin_res;
+      if (dbg_every > 0)
+        std::fprintf(stderr,
+                     "  Newton reject #%d (non-descent cos_slope=%.4f), "
+                     "jump cfl %.3g -> %.3g\n",
+                     consecutive_rejects, cos_slope, cfl_used, cfl_override);
+      continue;
+    }
+
     // Positivity and decrease line search on the Newton direction.
     double alpha = 1.0;
+    double best_alpha = 0.0;
     double best_norm = std::numeric_limits<double>::infinity();
-    std::vector<s2::Conservative> best = states;
-    std::vector<s2::Flux> best_R = R;
+    std::vector<s2::Conservative> best;
+    std::vector<s2::Flux> best_R;
     bool accepted = false;
     for (int it = 0; it < 12; ++it) {
-      std::vector<s2::Conservative> trial;
-      add_direction(states, alpha, dx, trial);
-      if (!all_admissible(trial, gas)) {
+      add_direction(states, alpha, dx, workspace.trial);
+      if (!all_admissible(workspace.trial, gas)) {
         alpha *= 0.5;
         continue;
       }
-      std::vector<s2::Flux> Rt;
+      const std::vector<s2::Flux>* Rt = nullptr;
       try {
-        Rt = op.residual(trial, diag);
+        Rt = &op.residual(workspace.trial, diag);
       } catch (const S5Error&) {
         alpha *= 0.5;
         continue;
@@ -1174,32 +1481,107 @@ StepReport steady_newton(std::vector<s2::Conservative>& states, Operator& op,
         alpha *= 0.5;
         continue;
       }
-      const double nrm = residual_norm(mesh, Rt);
+      const double nrm = residual_norm(mesh, *Rt);
       if (nrm < best_norm) {
         best_norm = nrm;
-        best = std::move(trial);
-        best_R = std::move(Rt);
+        best_alpha = alpha;
+        best = workspace.trial;
+        best_R = *Rt;
         accepted = true;
       }
       if (nrm <= (1.0 - 1e-4 * alpha) * norm) break;
       alpha *= 0.5;
     }
-    if (!accepted) {
-      rep.aborted = true;
-      rep.abort_step = rep.steps;
-      rep.abort_detail =
-          "Newton line search found no decreasing admissible step";
+
+    // Safety control:
+    // - If no admissible step was found (!accepted), reduce CFL (positivity).
+    // - If admissible steps exist but none decreased the residual, jump toward
+    //   pure Newton (cfl=1e8, where GMRES guarantees slope <= 0), or try CD.
+    const bool no_decrease = !accepted || best_norm >= norm;
+    const double cfl_floor =
+        std::fmax(std::fmin(ptc_cfl0, 2.0), 0.1 * ptc_cfl0);
+    if (no_decrease && ptc_fix <= 0.0 && ptc_cfl0 > 0.0 &&
+        consecutive_rejects < max_rejects) {
+      bool retry = false;
+      if (!accepted) {
+        if (cfl_used > cfl_floor) {
+          ser_damping = std::fmax(0.1, ser_damping * 0.5);
+          cfl_override = std::fmax(cfl_floor, 0.5 * cfl_used);
+          retry = true;
+        } else if (!use_cd && cd_mode != 0) {
+          force_cd_retry = true;
+          cfl_override = cfl_used;
+          retry = true;
+        }
+      } else {
+        if (cfl_used < 1e8) {
+          ser_damping = 1.0;
+          cfl_override = 1e8;
+          retry = true;
+        } else if (!use_cd && cd_mode != 0) {
+          force_cd_retry = true;
+          ser_damping = 1.0;
+          cfl_override = 1e8;
+          retry = true;
+        } else if (cfl_used > ptc_cfl0) {
+          ser_damping = 1.0;
+          cfl_override = std::fmax(ptc_cfl0, 0.1 * cfl_used);
+          retry = true;
+        }
+      }
+      if (retry) {
+        ++consecutive_rejects;
+        last_alpha = 0.0;  // keep EW tightened to <= gmres_tol on retry
+        last_lin_res = lin_res;
+        if (dbg_every > 0)
+          std::fprintf(stderr,
+                       "  Newton reject #%d (admissible=%d best=%.6g >= "
+                       "norm=%.6g cos_slope=%.4f), cfl %.3g -> %.3g (cd=%d)\n",
+                       consecutive_rejects, static_cast<int>(accepted),
+                       best_norm, norm, cos_slope, cfl_used, cfl_override,
+                       static_cast<int>(force_cd_retry));
+        continue;
+      }
+    }
+    if (no_decrease) {
+      // If we hit the floating-point roundoff floor after already satisfying
+      // the 1e-8 convergence criterion (e.g. during tighter polish), finish
+      // cleanly as converged instead of aborting.
+      if (rep.residual0 > 0.0 && norm / rep.residual0 <= 1e-8) {
+        rep.converged = true;
+        rep.aborted = false;
+      } else {
+        rep.aborted = true;
+        rep.abort_step = rep.steps;
+        rep.abort_detail =
+            "Newton line search found no decreasing admissible step";
+      }
       break;
+    }
+
+    consecutive_rejects = 0;
+    force_cd_retry = false;
+    // When an admissible step has a shallow descent angle (cos_slope > -0.1)
+    // and damped alpha < 0.25, prevent SER from pulling CFL down toward the
+    // non-normal ascent regime; instead push CFL upward toward pure Newton.
+    if (best_alpha < 0.25 && cos_slope > -0.1 && ptc_fix <= 0.0 &&
+        ptc_cfl0 > 0.0 && cfl_used < 1e8) {
+      cfl_override = std::fmin(1e10, std::fmax(ptc_cfl0, 2.0 * cfl_used));
     }
     states = std::move(best);
     R = std::move(best_R);
+    prev_norm = norm;
     norm = best_norm;
+    last_alpha = best_alpha;
+    prev_cfl = cfl_used;
+    last_lin_res = lin_res;
     ++rep.steps;
     rep.residual_final = norm;
     if (dbg_every > 0 || rep.steps <= 3)
       std::fprintf(stderr,
-                   "Newton step=%lld ratio=%.6g gmres=%d alpha=%.3g\n",
-                   rep.steps, norm / rep.residual0, iters, alpha);
+                   "Newton step=%lld ratio=%.6g gmres=%d alpha=%.3g cfl=%.3g\n",
+                   rep.steps, norm / rep.residual0, iters, last_alpha,
+                   cfl_used);
     if (control.residual_tol > 0.0 &&
         norm / rep.residual0 <= control.residual_tol) {
       rep.converged = true;

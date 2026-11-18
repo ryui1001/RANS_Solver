@@ -2,6 +2,7 @@
 // and tests.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <utility>
 #include <vector>
@@ -10,6 +11,7 @@
 
 namespace s5::newton_detail {
 using Vec = std::vector<double>;
+using M5 = std::array<double, 25>;
 
 // Apply a raw-space approximate inverse M^-1 as a right preconditioner for
 // A = S M D.  The corresponding inverse is D^-1 M^-1 S^-1; S is constant
@@ -166,4 +168,31 @@ double relative_system_residual(const Vec& rhs, Vec& scaled_jacobian_step,
                                 const Vec& row_weight,
                                 const Vec& cell_diagonal, double ptc_diag,
                                 std::size_t variables_per_cell);
+
+bool factor_block_tridiagonal(int ny, const M5* B, const M5* L, const M5* U,
+                              M5* K_out, M5* Bp_inv_out);
+
+void solve_block_tridiagonal(int ny, const M5* K, const M5* U,
+                             const M5* Bp_inv, const double* rhs,
+                             std::size_t stride, double* out,
+                             std::array<double, 5>* work);
+
+void apply_line_sgs(int nx, int ny, const M5* line_K, const M5* line_U,
+                    const M5* line_Bp_inv, const char* line_ok,
+                    const M5* bdiag_inv, const M5* line_Lx, const M5* line_Ux,
+                    const double* rhs, double* out, double* line_rhs_scratch,
+                    double* line_sol_scratch, std::array<double, 5>* line_work);
+
+double ser_next_cfl(double residual0, double norm, double prev_norm,
+                    double cfl0, double last_alpha, double& damping,
+                    double power = 1.5, double cfl_max = 1e12,
+                    double prev_cfl = 0.0, double last_lin_res = 0.0,
+                    double max_growth = 2.0);
+
+double eisenstat_walker_eta(double norm, double prev_norm, double gamma = 0.9,
+                            double alpha_ew = 1.5, double eta_min = 1e-4,
+                            double eta_max = 0.02);
+
+void weiss_smith_gamma(double rho, double u, double v, double w, double p,
+                       double gamma, double m_cut, M5& out);
 }  // namespace s5::newton_detail

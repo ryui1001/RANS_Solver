@@ -43,6 +43,455 @@
 #include <vector>
 
 namespace s5 {
+
+namespace blasius_detail {
+
+// eta-node distribution from proposal §5.7.3:
+//   eta in [0, 4]: uniform cells at spacing 4/n_lo,
+//   eta in (4, 50]: geometric cells whose first height equals the uniform
+//   spacing and whose ratio is chosen so the last node lands on eta = 50.
+std::vector<double> blasius_eta_nodes(int ny) {
+  int n_lo = 0;
+  if (ny == 48) {
+    n_lo = 32;
+  } else if (ny == 64) {
+    n_lo = 40;
+  } else if (ny == 96) {
+    n_lo = 64;
+  } else {
+    n_lo = static_cast<int>(std::lround(2.0 * ny / 3.0));
+  }
+  if (n_lo < 2) n_lo = 2;
+  if (n_lo >= ny) n_lo = ny - 1;
+  const double eta_lo = 4.0;
+  const double eta_hi = 50.0;
+  const double h0 = eta_lo / static_cast<double>(n_lo);
+  const int m = ny - n_lo;
+  const double target = eta_hi - eta_lo;
+  auto f = [&](double r) {
+    double sum = 0.0;
+    double term = 1.0;
+    for (int q = 0; q < m; ++q) {
+      sum += term;
+      term *= r;
+    }
+    return h0 * sum - target;
+  };
+  double lo_r = 1.0 + 1e-12;
+  double hi_r = 4.0;
+  for (int it = 0; it < 200; ++it) {
+    const double mid = 0.5 * (lo_r + hi_r);
+    if (f(mid) < 0.0)
+      lo_r = mid;
+    else
+      hi_r = mid;
+  }
+  const double r = 0.5 * (lo_r + hi_r);
+  std::vector<double> eta(static_cast<std::size_t>(ny) + 1, 0.0);
+  for (int i = 0; i <= n_lo; ++i)
+    eta[static_cast<std::size_t>(i)] = h0 * static_cast<double>(i);
+  double height = h0;
+  for (int q = 0; q < m; ++q) {
+    const std::size_t j = static_cast<std::size_t>(n_lo + q);
+    eta[j + 1] = eta[j] + height;
+    height *= r;
+  }
+  eta[0] = 0.0;
+  return eta;
+}
+
+void locate_interval(const std::vector<double>& nodes, double v, int& idx,
+                     double& frac) {
+  const std::size_t n = nodes.size();
+  if (n < 2) {
+    idx = 0;
+    frac = 0.0;
+    return;
+  }
+  if (v <= nodes.front()) {
+    idx = 0;
+    frac = 0.0;
+    return;
+  }
+  if (v >= nodes.back()) {
+    idx = static_cast<int>(n) - 2;
+    frac = 1.0;
+    return;
+  }
+  std::size_t hi = static_cast<std::size_t>(
+      std::lower_bound(nodes.begin(), nodes.end(), v) - nodes.begin());
+  if (hi == 0) hi = 1;
+  const std::size_t lo = hi - 1;
+  const double h = nodes[hi] - nodes[lo];
+  idx = static_cast<int>(lo);
+  frac = h > 0.0 ? std::fmin(1.0, std::fmax(0.0, (v - nodes[lo]) / h)) : 0.0;
+}
+
+void extract_cell_centers(const Mesh& mesh, int nx, int ny,
+                          std::vector<double>& xc, std::vector<double>& yc) {
+  if (nx <= 0 || ny <= 0 ||
+      mesh.n_cells != static_cast<long long>(nx) * ny ||
+      mesh.centroid.size() != 3 * static_cast<std::size_t>(mesh.n_cells)) {
+    throw S5Error(ErrCode::CountMismatch,
+                  "structured grid dimensions do not match mesh cell count",
+                  "extract_cell_centers");
+  }
+  xc.resize(static_cast<std::size_t>(nx));
+  yc.resize(static_cast<std::size_t>(ny));
+  for (int i = 0; i < nx; ++i)
+    xc[static_cast<std::size_t>(i)] =
+        mesh.centroid[3 * static_cast<std::size_t>(i)];
+  for (int j = 0; j < ny; ++j)
+    yc[static_cast<std::size_t>(j)] =
+        mesh.centroid[3 * static_cast<std::size_t>(nx) *
+                          static_cast<std::size_t>(j) +
+                      1];
+}
+
+double bilinear_sample(const std::vector<double>& f, int nx, int ny,
+                       const std::vector<double>& xc,
+                       const std::vector<double>& yc, double x, double y) {
+  int i = 0;
+  int j = 0;
+  double tx = 0.0;
+  double ty = 0.0;
+  locate_interval(xc, x, i, tx);
+  locate_interval(yc, y, j, ty);
+  const std::size_t nxs = static_cast<std::size_t>(nx);
+  const std::size_t nys = static_cast<std::size_t>(ny);
+  const std::size_t i0 = static_cast<std::size_t>(i);
+  const std::size_t j0 = static_cast<std::size_t>(j);
+  const std::size_t i1 = (i0 + 1 < nxs) ? i0 + 1 : i0;
+  const std::size_t j1 = (j0 + 1 < nys) ? j0 + 1 : j0;
+  const double v00 = f[i0 + nxs * j0];
+  const double v10 = f[i1 + nxs * j0];
+  const double v01 = f[i0 + nxs * j1];
+  const double v11 = f[i1 + nxs * j1];
+  if (v00 == v10 && v00 == v01 && v00 == v11) return v00;
+  return (1.0 - tx) * (1.0 - ty) * v00 +
+         tx * (1.0 - ty) * v10 +
+         (1.0 - tx) * ty * v01 +
+         tx * ty * v11;
+}
+
+// Bilinearly interpolates a coarse structured steady state (c = i + nx * j)
+// onto the fine cell centres (x, y) in primitive variables (rho, u, v, w, p),
+// clamping outside the coarse cell-centre box and checking admissibility.
+std::vector<s2::Conservative> interpolate_grid_states(
+    const Mesh& coarse_mesh, int coarse_nx, int coarse_ny,
+    const std::vector<s2::Conservative>& coarse_states,
+    const Mesh& fine_mesh, int fine_nx, int fine_ny,
+    const Gas& gas) {
+  gas.validate("interpolate_grid_states");
+  if (coarse_nx <= 0 || coarse_ny <= 0 || fine_nx <= 0 || fine_ny <= 0) {
+    throw S5Error(ErrCode::InvalidParameter,
+                  "grid dimensions must be positive",
+                  "interpolate_grid_states");
+  }
+  const std::size_t n_coarse = static_cast<std::size_t>(coarse_nx) *
+                               static_cast<std::size_t>(coarse_ny);
+  const std::size_t n_fine = static_cast<std::size_t>(fine_nx) *
+                             static_cast<std::size_t>(fine_ny);
+  if (coarse_mesh.n_cells != static_cast<long long>(n_coarse) ||
+      coarse_states.size() != n_coarse ||
+      fine_mesh.n_cells != static_cast<long long>(n_fine) ||
+      fine_mesh.centroid.size() != 3 * n_fine) {
+    throw S5Error(ErrCode::CountMismatch,
+                  "mesh or state count mismatch",
+                  "interpolate_grid_states");
+  }
+
+  std::vector<double> xc;
+  std::vector<double> yc;
+  extract_cell_centers(coarse_mesh, coarse_nx, coarse_ny, xc, yc);
+
+  std::vector<Prim> coarse_prim(n_coarse);
+  for (std::size_t c = 0; c < n_coarse; ++c) {
+    coarse_prim[c] = primitive(coarse_states[c], gas);
+  }
+
+  const std::size_t cnxs = static_cast<std::size_t>(coarse_nx);
+  const std::size_t cnys = static_cast<std::size_t>(coarse_ny);
+  const s2::IdealGas ideal = gas.ideal();
+  s2::Diagnostics diag;
+
+  std::vector<s2::Conservative> fine_states(n_fine);
+  for (std::size_t cf = 0; cf < n_fine; ++cf) {
+    const double x = fine_mesh.centroid[3 * cf + 0];
+    const double y = fine_mesh.centroid[3 * cf + 1];
+
+    int ic = 0;
+    int jc = 0;
+    double tx = 0.0;
+    double ty = 0.0;
+    locate_interval(xc, x, ic, tx);
+    locate_interval(yc, y, jc, ty);
+
+    const std::size_t i0 = static_cast<std::size_t>(ic);
+    const std::size_t j0 = static_cast<std::size_t>(jc);
+    const std::size_t i1 = (i0 + 1 < cnxs) ? i0 + 1 : i0;
+    const std::size_t j1 = (j0 + 1 < cnys) ? j0 + 1 : j0;
+
+    const std::size_t c00 = i0 + cnxs * j0;
+    const std::size_t c10 = i1 + cnxs * j0;
+    const std::size_t c01 = i0 + cnxs * j1;
+    const std::size_t c11 = i1 + cnxs * j1;
+
+    const s2::Conservative& u00 = coarse_states[c00];
+    const s2::Conservative& u10 = coarse_states[c10];
+    const s2::Conservative& u01 = coarse_states[c01];
+    const s2::Conservative& u11 = coarse_states[c11];
+    if (u00.rho == u10.rho && u00.rho == u01.rho && u00.rho == u11.rho &&
+        u00.rho_u == u10.rho_u && u00.rho_u == u01.rho_u &&
+        u00.rho_u == u11.rho_u && u00.rho_v == u10.rho_v &&
+        u00.rho_v == u01.rho_v && u00.rho_v == u11.rho_v &&
+        u00.rho_w == u10.rho_w && u00.rho_w == u01.rho_w &&
+        u00.rho_w == u11.rho_w && u00.rho_E == u10.rho_E &&
+        u00.rho_E == u01.rho_E && u00.rho_E == u11.rho_E) {
+      fine_states[cf] = u00;
+      continue;
+    }
+
+    const double w00 = (1.0 - tx) * (1.0 - ty);
+    const double w10 = tx * (1.0 - ty);
+    const double w01 = (1.0 - tx) * ty;
+    const double w11 = tx * ty;
+    auto interp = [&](double a, double b, double c_val, double d) {
+      if (a == b && a == c_val && a == d) return a;
+      return w00 * a + w10 * b + w01 * c_val + w11 * d;
+    };
+
+    const Prim& p00 = coarse_prim[c00];
+    const Prim& p10 = coarse_prim[c10];
+    const Prim& p01 = coarse_prim[c01];
+    const Prim& p11 = coarse_prim[c11];
+
+    Prim wf;
+    wf.rho = interp(p00.rho, p10.rho, p01.rho, p11.rho);
+    wf.u = interp(p00.u, p10.u, p01.u, p11.u);
+    wf.v = interp(p00.v, p10.v, p01.v, p11.v);
+    wf.w = interp(p00.w, p10.w, p01.w, p11.w);
+    wf.p = interp(p00.p, p10.p, p01.p, p11.p);
+    wf.T = wf.p / (wf.rho * gas.R);
+    wf.a = std::sqrt(gas.gamma * wf.p / wf.rho);
+
+    const s2::Conservative uf = conservative(wf, gas);
+    if (!s2::validate_conservative(uf, ideal, diag,
+                                   static_cast<long long>(cf))) {
+      throw S5Error(ErrCode::NonPositiveState,
+                    "interpolated state failed admissibility check",
+                    "interpolate_grid_states");
+    }
+    fine_states[cf] = uf;
+  }
+  return fine_states;
+}
+
+struct BlasiusOdeState {
+  double f = 0.0;
+  double fp = 0.0;
+  double fpp = 0.0;
+};
+
+BlasiusOdeState blasius_rhs(const BlasiusOdeState& y) {
+  return {y.fp, y.fpp, -y.f * y.fpp};
+}
+
+BlasiusOdeState blasius_rk4_step(const BlasiusOdeState& y, double h) {
+  const BlasiusOdeState k1 = blasius_rhs(y);
+  const BlasiusOdeState k2 = blasius_rhs(
+      {y.f + 0.5 * h * k1.f, y.fp + 0.5 * h * k1.fp, y.fpp + 0.5 * h * k1.fpp});
+  const BlasiusOdeState k3 = blasius_rhs(
+      {y.f + 0.5 * h * k2.f, y.fp + 0.5 * h * k2.fp, y.fpp + 0.5 * h * k2.fpp});
+  const BlasiusOdeState k4 =
+      blasius_rhs({y.f + h * k3.f, y.fp + h * k3.fp, y.fpp + h * k3.fpp});
+  const double h6 = h / 6.0;
+  return {y.f + h6 * (k1.f + 2.0 * k2.f + 2.0 * k3.f + k4.f),
+          y.fp + h6 * (k1.fp + 2.0 * k2.fp + 2.0 * k3.fp + k4.fp),
+          y.fpp + h6 * (k1.fpp + 2.0 * k2.fpp + 2.0 * k3.fpp + k4.fpp)};
+}
+
+struct BlasiusTable {
+  double d_eta = 0.002;
+  double eta_max = 12.0;
+  double fpp0 = 0.0;
+  double beta = 0.0;
+  std::vector<double> eta;
+  std::vector<double> f;
+  std::vector<double> fp;
+  std::vector<double> gv;  // eta * f' - f
+};
+
+// Solves f''' + f f'' = 0, f(0)=f'(0)=0, f'(inf)=1 via Toepfer scaling + RK4.
+BlasiusTable build_blasius_table() {
+  BlasiusTable t;
+  const double dt = 0.002;
+  const int g_steps = 8000;  // t_max = 16.0
+  BlasiusOdeState g{0.0, 0.0, 1.0};
+  for (int i = 0; i < g_steps; ++i) g = blasius_rk4_step(g, dt);
+  const double c = 1.0 / std::sqrt(g.fp);
+  t.fpp0 = c * c * c;
+
+  const int n_steps = static_cast<int>(std::llround(t.eta_max / t.d_eta));
+  const std::size_t n_pts = static_cast<std::size_t>(n_steps) + 1;
+  t.eta.resize(n_pts);
+  t.f.resize(n_pts);
+  t.fp.resize(n_pts);
+  t.gv.resize(n_pts);
+
+  BlasiusOdeState y{0.0, 0.0, t.fpp0};
+  t.eta[0] = 0.0;
+  t.f[0] = 0.0;
+  t.fp[0] = 0.0;
+  t.gv[0] = 0.0;
+  for (int k = 1; k <= n_steps; ++k) {
+    y = blasius_rk4_step(y, t.d_eta);
+    const std::size_t ks = static_cast<std::size_t>(k);
+    const double eta_k = static_cast<double>(k) * t.d_eta;
+    const double f_k = std::fmax(0.0, y.f);
+    const double fp_k =
+        std::fmax(t.fp[ks - 1], std::fmin(1.0, std::fmax(0.0, y.fp)));
+    const double gv_k =
+        std::fmax(t.gv[ks - 1], std::fmax(0.0, eta_k * fp_k - f_k));
+    t.eta[ks] = eta_k;
+    t.f[ks] = f_k;
+    t.fp[ks] = fp_k;
+    t.gv[ks] = gv_k;
+  }
+  t.beta = t.gv.back();
+  return t;
+}
+
+const BlasiusTable& blasius_similarity_table() {
+  static const BlasiusTable table = build_blasius_table();
+  return table;
+}
+
+void eval_blasius_similarity(double eta, double& f, double& fp, double& gv) {
+  const BlasiusTable& t = blasius_similarity_table();
+  if (!std::isfinite(eta) || eta <= 0.0) {
+    f = 0.0;
+    fp = 0.0;
+    gv = 0.0;
+    return;
+  }
+  if (eta >= t.eta_max) {
+    fp = 1.0;
+    f = t.f.back() + (eta - t.eta_max);
+    gv = t.beta;
+    return;
+  }
+  const double pos = eta / t.d_eta;
+  std::size_t k = static_cast<std::size_t>(pos);
+  if (k + 1 >= t.eta.size()) k = t.eta.size() - 2;
+  const double w = std::fmin(1.0, std::fmax(0.0, pos - static_cast<double>(k)));
+  f = (1.0 - w) * t.f[k] + w * t.f[k + 1];
+  fp = (1.0 - w) * t.fp[k] + w * t.fp[k + 1];
+  gv = (1.0 - w) * t.gv[k] + w * t.gv[k + 1];
+}
+
+// Initializes a 2D compressible Blasius similarity field on the flat-plate mesh:
+// - x <= 0 (upstream slip region): uniform freestream (U_inf, 0, 0, p_inf, T_inf)
+// - x > 0 (plate): eta = y * sqrt(U_inf / (2 * nu * x_eff)), u = U_inf * f'(eta),
+//   v smoothly limited from (eta * f' - f) / sqrt(2 * Re_x), p = p_inf, and
+//   adiabatic Crocco-Busemann temperature T = T_inf + sqrt(Pr)*(U_inf^2 - u^2)/(2*cp).
+std::vector<s2::Conservative> initialize_blasius_profile_states(
+    const Mesh& mesh, double p_inf, double T_inf, double U_inf, double nu,
+    const Gas& gas) {
+  gas.validate("initialize_blasius_profile_states");
+  if (!std::isfinite(p_inf) || !(p_inf > 0.0) ||
+      !std::isfinite(T_inf) || !(T_inf > 0.0) ||
+      !std::isfinite(U_inf) || !(U_inf > 0.0) ||
+      !std::isfinite(nu) || !(nu > 0.0)) {
+    throw S5Error(ErrCode::InvalidParameter,
+                  "freestream p, T, U, and nu must be finite and positive",
+                  "initialize_blasius_profile_states");
+  }
+  if (mesh.n_cells <= 0 ||
+      mesh.centroid.size() != 3 * static_cast<std::size_t>(mesh.n_cells)) {
+    throw S5Error(ErrCode::CountMismatch,
+                  "mesh cell count does not match centroid array",
+                  "initialize_blasius_profile_states");
+  }
+
+  double x_pos_min = 0.0;
+  bool has_pos_x = false;
+  for (long long ci = 0; ci < mesh.n_cells; ++ci) {
+    const double x = mesh.centroid[3 * static_cast<std::size_t>(ci) + 0];
+    if (x > 0.0 && (!has_pos_x || x < x_pos_min)) {
+      x_pos_min = x;
+      has_pos_x = true;
+    }
+  }
+  const double x_visc_floor = 10.0 * nu / U_inf;
+  const double dx_min =
+      has_pos_x ? std::fmax(2.0 * x_pos_min, x_visc_floor) : x_visc_floor;
+
+  const double rho_inf = p_inf / (gas.R * T_inf);
+  const double a_inf = std::sqrt(gas.gamma * p_inf / rho_inf);
+  Prim q_inf;
+  q_inf.rho = rho_inf;
+  q_inf.u = U_inf;
+  q_inf.v = 0.0;
+  q_inf.w = 0.0;
+  q_inf.p = p_inf;
+  q_inf.T = T_inf;
+  q_inf.a = a_inf;
+  const s2::Conservative u_inf = conservative(q_inf, gas);
+
+  const double recovery = std::sqrt(gas.Pr);
+  const double inv_2cp = 0.5 / gas.cp();
+  const double v_cap = 0.25 * U_inf;
+  const s2::IdealGas ideal = gas.ideal();
+  s2::Diagnostics diag;
+  if (!s2::validate_conservative(u_inf, ideal, diag, 0)) {
+    throw S5Error(ErrCode::NonPositiveState,
+                  "freestream state failed admissibility check",
+                  "initialize_blasius_profile_states");
+  }
+
+  const std::size_t n_cells = static_cast<std::size_t>(mesh.n_cells);
+  std::vector<s2::Conservative> states(n_cells, u_inf);
+  for (long long ci = 0; ci < mesh.n_cells; ++ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    const double x = mesh.centroid[3 * c + 0];
+    const double y = mesh.centroid[3 * c + 1];
+    if (x <= 0.0) {
+      states[c] = u_inf;
+      continue;
+    }
+    const double x_eff = std::fmax(x, dx_min);
+    const double y_eff = std::fmax(0.0, y);
+    const double re_x = U_inf * x_eff / nu;
+    const double eta = y_eff * std::sqrt(U_inf / (2.0 * nu * x_eff));
+    double f_val = 0.0;
+    double fp_val = 0.0;
+    double gv_val = 0.0;
+    eval_blasius_similarity(eta, f_val, fp_val, gv_val);
+
+    Prim w;
+    w.u = U_inf * fp_val;
+    const double v_raw = U_inf * gv_val / std::sqrt(2.0 * re_x);
+    w.v = v_cap * std::tanh(v_raw / v_cap);
+    w.w = 0.0;
+    w.p = p_inf;
+    w.T = T_inf + recovery * (U_inf * U_inf - w.u * w.u) * inv_2cp;
+    w.rho = w.p / (gas.R * w.T);
+    w.a = std::sqrt(gas.gamma * w.p / w.rho);
+
+    const s2::Conservative uc = conservative(w, gas);
+    if (!s2::validate_conservative(uc, ideal, diag, ci)) {
+      throw S5Error(ErrCode::NonPositiveState,
+                    "Blasius profile initial state failed admissibility check",
+                    "initialize_blasius_profile_states");
+    }
+    states[c] = uc;
+  }
+  return states;
+}
+
+}  // namespace blasius_detail
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -129,54 +578,7 @@ double table_value(const Table& t, double x, bool* clamped = nullptr) {
 // use a documented fallback and still reach eta = 50.
 // ---------------------------------------------------------------------------
 std::vector<double> eta_nodes(int ny) {
-  int n_lo = 0;
-  if (ny == 48) {
-    n_lo = 32;
-  } else if (ny == 64) {
-    n_lo = 40;
-  } else if (ny == 96) {
-    n_lo = 64;
-  } else {
-    n_lo = static_cast<int>(std::lround(2.0 * ny / 3.0));
-  }
-  if (n_lo < 2) n_lo = 2;
-  if (n_lo >= ny) n_lo = ny - 1;
-  const double eta_lo = 4.0;
-  const double eta_hi = 50.0;
-  const double h0 = eta_lo / static_cast<double>(n_lo);
-  const int m = ny - n_lo;
-  const double target = eta_hi - eta_lo;
-  // f(r) = h0 (r^m - 1)/(r - 1) - target is strictly increasing for r > 1.
-  auto f = [&](double r) {
-    double sum = 0.0;
-    double term = 1.0;
-    for (int q = 0; q < m; ++q) {
-      sum += term;
-      term *= r;
-    }
-    return h0 * sum - target;
-  };
-  double lo_r = 1.0 + 1e-12;
-  double hi_r = 4.0;
-  for (int it = 0; it < 200; ++it) {
-    const double mid = 0.5 * (lo_r + hi_r);
-    if (f(mid) < 0.0)
-      lo_r = mid;
-    else
-      hi_r = mid;
-  }
-  const double r = 0.5 * (lo_r + hi_r);
-  std::vector<double> eta(static_cast<std::size_t>(ny) + 1, 0.0);
-  for (int i = 0; i <= n_lo; ++i)
-    eta[static_cast<std::size_t>(i)] = h0 * static_cast<double>(i);
-  double height = h0;
-  for (int q = 0; q < m; ++q) {
-    const std::size_t j = static_cast<std::size_t>(n_lo + q);
-    eta[j + 1] = eta[j] + height;
-    height *= r;
-  }
-  eta[0] = 0.0;
-  return eta;
+  return blasius_detail::blasius_eta_nodes(ny);
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +721,7 @@ struct GridResult {
   int ny = 0;
   long long n_cells = 0;
   std::string solver = "explicit_ssp_rk2";
+  std::string initial_state = "uniform_freestream";
   double cfl_used = 0.0;
   double x_cluster = 0.0;
   double x_min = 0.0;
@@ -822,11 +1225,22 @@ bool run_fas(std::vector<s2::Conservative>& states, const Cond& c, int nx,
   return true;
 }
 
-// Run one grid: mesh, uniform freestream initial state, local pseudo-time
-// steady solve, final-state diagnostics and sampling.
+struct GridSeed {
+  Mesh mesh;
+  int nx = 0;
+  int ny = 0;
+  std::vector<s2::Conservative> states;
+};
+
+// Run one grid: mesh, initial state (Blasius similarity profile or uniform
+// freestream, provided states, or interpolated from a coarser GridSeed), local
+// pseudo-time steady solve, final-state diagnostics and sampling.
 // ---------------------------------------------------------------------------
-GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
-                    double cfl) {
+GridResult run_grid(
+    int nx, int ny, const Cond& c, long long max_steps, double cfl,
+    const std::vector<s2::Conservative>* initial_states = nullptr,
+    const GridSeed* coarse_seed = nullptr, GridSeed* out_seed = nullptr,
+    bool use_init_profile = true) {
   GridResult r;
   r.nx = nx;
   r.ny = ny;
@@ -876,18 +1290,45 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
   r.x_min_over_L = r.x_min / c.L;
   r.dx = (c.L - r.x_min) / static_cast<double>(nx);
 
-  // Uniform freestream initial state.
-  Prim q0;
-  q0.rho = c.rho;
-  q0.u = c.U;
-  q0.v = 0.0;
-  q0.w = 0.0;
-  q0.p = c.p;
-  q0.T = c.T;
-  q0.a = std::sqrt(c.gamma * c.p / c.rho);
-  const s2::Conservative u0 = conservative(q0, c.gas);
-  std::vector<s2::Conservative> states(
-      static_cast<std::size_t>(mesh.n_cells), u0);
+  // Initial state: explicit override, bilinear interpolation from coarser grid
+  // (D-13 grid sequencing), 2D Blasius similarity profile, or uniform
+  // freestream.
+  std::vector<s2::Conservative> states;
+  if (initial_states != nullptr) {
+    if (initial_states->size() != static_cast<std::size_t>(mesh.n_cells)) {
+      throw S5Error(ErrCode::CountMismatch,
+                    "initial_states size does not match mesh cell count",
+                    "run_grid");
+    }
+    for (long long ci = 0; ci < mesh.n_cells; ++ci) {
+      (void)primitive((*initial_states)[static_cast<std::size_t>(ci)], c.gas);
+    }
+    states = *initial_states;
+    r.initial_state = "provided";
+  } else if (coarse_seed != nullptr && !coarse_seed->states.empty()) {
+    states = blasius_detail::interpolate_grid_states(
+        coarse_seed->mesh, coarse_seed->nx, coarse_seed->ny,
+        coarse_seed->states, mesh, nx, ny, c.gas);
+    r.initial_state = "interpolated_from_" +
+                      std::to_string(coarse_seed->nx) + "x" +
+                      std::to_string(coarse_seed->ny);
+  } else if (use_init_profile) {
+    states = blasius_detail::initialize_blasius_profile_states(
+        mesh, c.p, c.T, c.U, c.nu, c.gas);
+    r.initial_state = "blasius_profile";
+  } else {
+    Prim q0;
+    q0.rho = c.rho;
+    q0.u = c.U;
+    q0.v = 0.0;
+    q0.w = 0.0;
+    q0.p = c.p;
+    q0.T = c.T;
+    q0.a = std::sqrt(c.gamma * c.p / c.rho);
+    const s2::Conservative u0 = conservative(q0, c.gas);
+    states.assign(static_cast<std::size_t>(mesh.n_cells), u0);
+    r.initial_state = "uniform_freestream";
+  }
 
   Options opts;
   opts.gas = c.gas;
@@ -943,6 +1384,40 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
   const bool use_newton = newton_env != nullptr && std::atoi(newton_env) != 0;
   const char* fas_env = std::getenv("S5_FAS");
   const bool use_fas = fas_env != nullptr && std::atoi(fas_env) != 0;
+  auto refresh_boundary_account = [&]() -> double {
+    try {
+      (void)op.residual(states, diag);
+      r.refreshed = true;
+    } catch (const S5Error&) {
+      r.refreshed = false;  // wall measures may be stale; never fake values
+      return std::numeric_limits<double>::infinity();
+    }
+    const s2::Flux bnd = op.boundary_flux();
+    r.bc_mass_sum = bnd.mass;
+    r.bc_mx_sum = bnd.mx;
+    r.bc_my_sum = bnd.my;
+    r.bc_mz_sum = bnd.mz;
+    r.bc_energy_sum = bnd.energy;
+    // Steady-state balance scale: freestream flux through the inflow plane.
+    const double height = r.h_far;
+    const double depth = 1.0;  // single z cell of unit thickness
+    const double m_scale = std::fmax(1.0, c.rho * c.U * height * depth);
+    const double mom_scale =
+        std::fmax(1.0, c.rho * c.U * c.U * height * depth);
+    const double h0 = c.gas.cp() * c.T + 0.5 * c.U * c.U;
+    const double e_scale =
+        std::fmax(1.0, c.rho * c.U * height * depth * h0);
+    r.bc_mass_scale = m_scale;
+    r.bc_momentum_scale = mom_scale;
+    r.bc_energy_scale = e_scale;
+    r.bc_mass = std::fabs(bnd.mass) / m_scale;
+    r.bc_momentum =
+        std::sqrt(bnd.mx * bnd.mx + bnd.my * bnd.my + bnd.mz * bnd.mz) /
+        mom_scale;
+    r.bc_energy = std::fabs(bnd.energy) / e_scale;
+    return std::fmax(r.bc_mass, std::fmax(r.bc_momentum, r.bc_energy));
+  };
+
   if (use_fas) {
     r.solver = "fas_multigrid";
     long long cycles = 400;
@@ -989,7 +1464,34 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
                                           : 0.0,
                      wrep.walltime);
     }
-    rep = steady_newton(states, op, ctl, diag);
+    StepControl nctl = ctl;
+    nctl.residual_tol = 1e-8;
+    if (const char* s = std::getenv("S5_BLAS_TOL")) {
+      const double v = std::atof(s);
+      if (v > 0.0) nctl.residual_tol = v;
+    }
+    rep = steady_newton(states, op, nctl, diag);
+    if (rep.converged) {
+      const double bc_max = refresh_boundary_account();
+      if (r.refreshed && bc_max > 1e-10) {
+        // Polish up to 15 extra Newton steps so boundary_account <= 1e-10
+        // (R-07 / C-06b) without overshooting the double-precision ULP floor
+        // on grids that already satisfied it at 1e-8.
+        StepControl pctl = nctl;
+        pctl.max_steps = 15;
+        pctl.residual_tol =
+            std::fmax(1e-4, std::fmin(0.05, (1e-10 / bc_max) * 0.1));
+        const StepReport prep = steady_newton(states, op, pctl, diag);
+        rep.steps += prep.steps;
+        rep.walltime += prep.walltime;
+        if (prep.residual_final > 0.0 &&
+            prep.residual_final < rep.residual_final)
+          rep.residual_final = prep.residual_final;
+        rep.aborted = false;
+        rep.abort_step = -1;
+        rep.abort_detail.clear();
+      }
+    }
   } else if (use_implicit) {
     r.solver = "implicit_lu_sgs";
     rep = steady_solve(states, op, ctl, diag);
@@ -1013,35 +1515,7 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
 
   // Refresh the residual once at the recorded state so wall measures and the
   // boundary-flux sum correspond exactly to the sampled state.
-  try {
-    (void)op.residual(states, diag);
-    r.refreshed = true;
-  } catch (const S5Error&) {
-    r.refreshed = false;  // wall measures may be stale; never fake values
-  }
-  const s2::Flux bnd = op.boundary_flux();
-  r.bc_mass_sum = bnd.mass;
-  r.bc_mx_sum = bnd.mx;
-  r.bc_my_sum = bnd.my;
-  r.bc_mz_sum = bnd.mz;
-  r.bc_energy_sum = bnd.energy;
-  // Steady-state balance scale: freestream flux through the inflow plane.
-  const double height = r.h_far;
-  const double depth = 1.0;  // single z cell of unit thickness
-  const double m_scale = std::fmax(1.0, c.rho * c.U * height * depth);
-  const double mom_scale =
-      std::fmax(1.0, c.rho * c.U * c.U * height * depth);
-  const double h0 = c.gas.cp() * c.T + 0.5 * c.U * c.U;
-  const double e_scale =
-      std::fmax(1.0, c.rho * c.U * height * depth * h0);
-  r.bc_mass_scale = m_scale;
-  r.bc_momentum_scale = mom_scale;
-  r.bc_energy_scale = e_scale;
-  r.bc_mass = std::fabs(bnd.mass) / m_scale;
-  r.bc_momentum =
-      std::sqrt(bnd.mx * bnd.mx + bnd.my * bnd.my + bnd.mz * bnd.mz) /
-      mom_scale;
-  r.bc_energy = std::fabs(bnd.energy) / e_scale;
+  (void)refresh_boundary_account();
 
   // Cell-centre primitive fields of the recorded state.
   std::vector<double> ucell(static_cast<std::size_t>(mesh.n_cells), 0.0);
@@ -1051,60 +1525,9 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
     ucell[static_cast<std::size_t>(ci)] = w.u;
     Tcell[static_cast<std::size_t>(ci)] = w.T;
   }
-  std::vector<double> xc(static_cast<std::size_t>(nx), 0.0);
-  std::vector<double> yc(static_cast<std::size_t>(ny), 0.0);
-  for (int i = 0; i < nx; ++i)
-    xc[static_cast<std::size_t>(i)] = mesh.centroid[3 * static_cast<std::size_t>(i)];
-  for (int j = 0; j < ny; ++j)
-    yc[static_cast<std::size_t>(j)] =
-        mesh.centroid[3 * static_cast<std::size_t>(nx) *
-                          static_cast<std::size_t>(j) +
-                      1];  // y coordinate (offset 0 was x; harness defect)
-
-  auto locate = [](const std::vector<double>& nodes, double v, int& idx,
-                   double& frac) {
-    const std::size_t n = nodes.size();
-    if (n < 2) {
-      idx = 0;
-      frac = 0.0;
-      return;
-    }
-    if (v <= nodes.front()) {
-      idx = 0;
-      frac = 0.0;
-      return;
-    }
-    if (v >= nodes.back()) {
-      idx = static_cast<int>(n) - 2;
-      frac = 1.0;
-      return;
-    }
-    std::size_t hi = static_cast<std::size_t>(
-        std::lower_bound(nodes.begin(), nodes.end(), v) - nodes.begin());
-    if (hi == 0) hi = 1;
-    const std::size_t lo = hi - 1;
-    const double h = nodes[hi] - nodes[lo];
-    idx = static_cast<int>(lo);
-    frac = h > 0.0 ? (v - nodes[lo]) / h : 0.0;
-  };
-  auto sample = [&](const std::vector<double>& f, double x, double y) {
-    int i = 0;
-    int j = 0;
-    double tx = 0.0;
-    double ty = 0.0;
-    locate(xc, x, i, tx);
-    locate(yc, y, j, ty);
-    const std::size_t i0 = static_cast<std::size_t>(i);
-    const std::size_t j0 = static_cast<std::size_t>(j);
-    const std::size_t nxs = static_cast<std::size_t>(nx);
-    const std::size_t f00 = i0 + nxs * j0;
-    const std::size_t f10 = i0 + 1 + nxs * j0;
-    const std::size_t f01 = i0 + nxs * (j0 + 1);
-    const std::size_t f11 = i0 + 1 + nxs * (j0 + 1);
-    return (1.0 - tx) * (1.0 - ty) * f[f00] +
-           tx * (1.0 - ty) * f[f10] +
-           (1.0 - tx) * ty * f[f01] + tx * ty * f[f11];
-  };
+  std::vector<double> xc;
+  std::vector<double> yc;
+  blasius_detail::extract_cell_centers(mesh, nx, ny, xc, yc);
 
   r.u_over_U.reserve(9 * 7);
   r.T_over_Tinf.reserve(9 * 7);
@@ -1113,8 +1536,10 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
     const double eta_scale = scale * std::sqrt(kXl[xi]);
     for (int ei = 0; ei < 7; ++ei) {
       const double y = kEta[ei] * eta_scale;
-      r.u_over_U.push_back(sample(ucell, x, y) / c.U);
-      r.T_over_Tinf.push_back(sample(Tcell, x, y) / c.T);
+      r.u_over_U.push_back(
+          blasius_detail::bilinear_sample(ucell, nx, ny, xc, yc, x, y) / c.U);
+      r.T_over_Tinf.push_back(
+          blasius_detail::bilinear_sample(Tcell, nx, ny, xc, yc, x, y) / c.T);
     }
   }
 
@@ -1130,6 +1555,12 @@ GridResult run_grid(int nx, int ny, const Cond& c, long long max_steps,
   if (tau_mean > 0.0) {
     const double u_tau = std::sqrt(tau_mean / c.rho);
     r.y_plus_estimate = yc[0] * u_tau / c.nu;
+  }
+  if (out_seed != nullptr) {
+    out_seed->nx = nx;
+    out_seed->ny = ny;
+    out_seed->mesh = std::move(mesh);
+    out_seed->states = std::move(states);
   }
   return r;
 }
@@ -1339,23 +1770,55 @@ std::string run_blasius_json(const VerifyOptions& opt) {
     const int v = std::atoi(s);
     if (v >= 0 && v <= 2) grid_only = v;
   }
-  // The three grids are independent steady solves (each builds its own mesh,
-  // operator and state), so run them concurrently.  This is pure wall-clock
-  // parallelism: the per-grid arithmetic is unchanged, and the results are
-  // joined in grid order so the JSON is identical to the sequential run.
+  // Grid sequencing (D-13): default ON (S5_BLAS_GRID_SEQ=0 disables and runs
+  // independent concurrent solves).
+  const char* seq_env = std::getenv("S5_BLAS_GRID_SEQ");
+  const bool use_grid_seq = seq_env == nullptr || std::atoi(seq_env) != 0;
+  // Blasius similarity profile initialization: opt-in via S5_BLAS_INIT_PROFILE=1
+  // (default OFF -> uniform freestream).
+  const char* init_prof_env = std::getenv("S5_BLAS_INIT_PROFILE");
+  const bool use_init_profile =
+      init_prof_env != nullptr && std::atoi(init_prof_env) != 0;
   std::vector<GridResult> grids;
   grids.reserve(3);
-  std::vector<std::future<GridResult>> futures;
-  for (int gi = 0; gi < 3; ++gi) {
-    if (grid_only >= 0 && gi != grid_only) continue;
-    const int gnx = grid_n[gi][0];
-    const int gny = grid_n[gi][1];
-    futures.push_back(std::async(std::launch::async,
-                                 [gnx, gny, &c, max_steps, cfl]() {
-                                   return run_grid(gnx, gny, c, max_steps, cfl);
-                                 }));
+  if (use_grid_seq) {
+    GridSeed prev_seed;
+    bool has_seed = false;
+    for (int gi = 0; gi < 3; ++gi) {
+      if (grid_only >= 0 && gi != grid_only) continue;
+      const int gnx = grid_n[gi][0];
+      const int gny = grid_n[gi][1];
+      GridSeed next_seed;
+      GridResult gr = run_grid(gnx, gny, c, max_steps, cfl, nullptr,
+                               has_seed ? &prev_seed : nullptr, &next_seed,
+                               use_init_profile);
+      if (!gr.aborted && !next_seed.states.empty()) {
+        prev_seed = std::move(next_seed);
+        has_seed = true;
+      } else {
+        has_seed = false;
+      }
+      grids.push_back(std::move(gr));
+    }
+  } else {
+    // The three grids are independent steady solves (each builds its own mesh,
+    // operator and state), so run them concurrently.  This is pure wall-clock
+    // parallelism: the per-grid arithmetic is unchanged, and the results are
+    // joined in grid order so the JSON is identical to the sequential run.
+    std::vector<std::future<GridResult>> futures;
+    for (int gi = 0; gi < 3; ++gi) {
+      if (grid_only >= 0 && gi != grid_only) continue;
+      const int gnx = grid_n[gi][0];
+      const int gny = grid_n[gi][1];
+      futures.push_back(std::async(
+          std::launch::async,
+          [gnx, gny, &c, max_steps, cfl, use_init_profile]() {
+            return run_grid(gnx, gny, c, max_steps, cfl, nullptr, nullptr,
+                            nullptr, use_init_profile);
+          }));
+    }
+    for (auto& f : futures) grids.push_back(f.get());
   }
-  for (auto& f : futures) grids.push_back(f.get());
   if (grids.empty()) {
     throw S5Error(ErrCode::InvalidParameter,
                   "no grid selected for Blasius run");
@@ -1570,7 +2033,14 @@ std::string run_blasius_json(const VerifyOptions& opt) {
   s << "\"max_steps\":" << max_steps << ",";
   s << "\"pseudo_time\":\"steady_local_time\",";
   s << "\"time_integration\":\"local pseudo-time Euler (steady relaxation)\",";
-  s << "\"initial_state\":\"uniform_freestream\",";
+  const bool grid_seq_active = use_grid_seq && grids.size() > 1;
+  const std::string solver_initial_state =
+      grid_seq_active
+          ? "grid_sequencing"
+          : (use_init_profile ? "blasius_profile" : "uniform_freestream");
+  s << "\"initial_state\":\"" << solver_initial_state << "\",";
+  s << "\"grid_sequencing\":" << B(grid_seq_active) << ",";
+  s << "\"blasius_profile_init\":" << B(use_init_profile) << ",";
   s << "\"gamma\":1.4,\"Pr\":0.72";
   s << "},";
 
@@ -1594,6 +2064,7 @@ std::string run_blasius_json(const VerifyOptions& opt) {
     s << "\"nx\":" << r.nx << ",\"ny\":" << r.ny
       << ",\"n_cells\":" << r.n_cells << ",";
     s << "\"solver\":\"" << json_escape(r.solver) << "\",";
+    s << "\"initial_state\":\"" << json_escape(r.initial_state) << "\",";
     s << "\"cfl_used\":" << o.num(r.cfl_used) << ",";
     s << "\"x_cluster\":" << o.num(r.x_cluster) << ",";
     s << "\"x_min\":" << o.num(r.x_min) << ",";

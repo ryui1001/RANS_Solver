@@ -359,6 +359,12 @@ add_test(NAME s5_newton_scaling_tests COMMAND s5_newton_scaling_tests)
 set_tests_properties(s5_newton_scaling_tests PROPERTIES
   LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
 
+add_executable(s5_blasius_seq_tests tests/unit/s5_blasius_seq_tests.cpp)
+target_link_libraries(s5_blasius_seq_tests PRIVATE s5_navier)
+add_test(NAME s5_blasius_seq_tests COMMAND s5_blasius_seq_tests)
+set_tests_properties(s5_blasius_seq_tests PROPERTIES
+  LABELS s5 PASS_REGULAR_EXPRESSION "ALL PASS")
+
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../results/S5)
 
 add_test(NAME s5_identity_cli
