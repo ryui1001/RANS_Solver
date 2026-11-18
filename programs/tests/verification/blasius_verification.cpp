@@ -62,10 +62,17 @@ std::unique_ptr<MolecularViscosity> make_visc(const std::string& mode, double mu
   throw SolverError(ErrCode::InvalidParameter, "invalid viscosity mode: " + mode);
 }
 
-std::unique_ptr<Reconstructor> make_recon(const std::string& mode, double kappa) {
+std::unique_ptr<SlopeLimiter> make_limiter(const std::string& mode) {
+  if (mode == "vk") return std::make_unique<VenkatakrishnanLimiter>(1.0);
+  if (mode == "va") return std::make_unique<VanAlbadaLimiter>(1.0);
+  throw SolverError(ErrCode::InvalidParameter, "invalid limiter mode: " + mode);
+}
+
+std::unique_ptr<Reconstructor> make_recon(const std::string& mode,
+                                          const std::string& limiter_mode,
+                                          double kappa) {
   if (mode == "muscl") {
-    return std::make_unique<MusclReconstructor>(
-        std::make_unique<VenkatakrishnanLimiter>(1.0), kappa);
+    return std::make_unique<MusclReconstructor>(make_limiter(limiter_mode), kappa);
   }
   if (mode == "upwind4") {
     return std::make_unique<Upwind4Reconstructor>();
@@ -75,7 +82,9 @@ std::unique_ptr<Reconstructor> make_recon(const std::string& mode, double kappa)
 
 double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas,
                               const std::string& flux_mode,
-                              const std::string& recon_mode, double recon_kappa) {
+                              const std::string& recon_mode,
+                              const std::string& limiter_mode,
+                              double recon_kappa) {
   BoxSpec b{.nx = 8, .ny = 4, .nz = 1, .lx = 4.0, .ly = 2.0, .lz = 1.0};
   b.patch_names = {"inflow", "outflow", "symmetry", "farfield", "zmin", "zmax"};
   b.periodic_axes = {false, false, true};
@@ -87,7 +96,8 @@ double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas,
   bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
   bcs.add("symmetry", std::make_unique<SlipWallBc>());
   EquationSystem eq(
-      std::make_unique<InviscidTerm>(make_recon(recon_mode, recon_kappa), make_flux(flux_mode)),
+      std::make_unique<InviscidTerm>(make_recon(recon_mode, limiter_mode, recon_kappa),
+                                     make_flux(flux_mode)),
       std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(m),
                                     std::make_unique<ConstantViscosity>(c.mu),
                                     std::make_unique<LaminarModel>()),
@@ -118,7 +128,8 @@ struct GridSeed {
 
 BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const IdealGas& gas,
                                const std::string& flux_mode, const std::string& visc_mode,
-                               const std::string& recon_mode, double recon_kappa,
+                               const std::string& recon_mode, const std::string& limiter_mode,
+                               double recon_kappa,
                                const std::string& solver_mode, double cfl, long long max_steps,
                                long long warm_steps, const GridSeed* coarse_seed, GridSeed* out_seed) {
   BlasiusGridResult r;
@@ -161,7 +172,8 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
         std::make_unique<LaminarModel>());
     const ViscousTerm* vptr = visc.get();
     EquationSystem eq(
-        std::make_unique<InviscidTerm>(make_recon(recon_mode, recon_kappa), make_flux(flux_mode)),
+        std::make_unique<InviscidTerm>(make_recon(recon_mode, limiter_mode, recon_kappa),
+                                       make_flux(flux_mode)),
         std::move(visc), nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(cfl));
     return {std::move(eq), vptr};
   };
@@ -279,6 +291,7 @@ int main(int argc, char** argv) {
   std::string visc_mode = "constant";
   std::string flux_mode = "roe";
   std::string recon_mode = "muscl";
+  std::string limiter_mode = "vk";
   double recon_kappa = 1.0 / 3.0;
   std::string solver_mode = "newton";
   std::string dataset_dir;
@@ -298,6 +311,7 @@ int main(int argc, char** argv) {
     else if (arg == "--viscosity" && i + 1 < argc) visc_mode = argv[++i];
     else if (arg == "--flux" && i + 1 < argc) flux_mode = argv[++i];
     else if (arg == "--recon" && i + 1 < argc) recon_mode = argv[++i];
+    else if (arg == "--limiter" && i + 1 < argc) limiter_mode = argv[++i];
     else if (arg == "--kappa" && i + 1 < argc) recon_kappa = std::stod(argv[++i]);
     else if (arg == "--solver" && i + 1 < argc) solver_mode = argv[++i];
     else if (arg == "--dataset" && i + 1 < argc) dataset_dir = argv[++i];
@@ -329,8 +343,8 @@ int main(int argc, char** argv) {
       GridSeed next_seed;
       const long long w = (gi == 0 || !has_seed) ? warm : 0;
       BlasiusGridResult gr = run_one_grid(
-          series[gi][0], series[gi][1], c, gas, flux_mode, visc_mode, recon_mode, recon_kappa,
-          solver_mode, cfl, steps, w, (grid_seq && has_seed) ? &seed : nullptr,
+          series[gi][0], series[gi][1], c, gas, flux_mode, visc_mode, recon_mode, limiter_mode,
+          recon_kappa, solver_mode, cfl, steps, w, (grid_seq && has_seed) ? &seed : nullptr,
           grid_seq ? &next_seed : nullptr);
       std::cerr << "Blasius " << gr.nx << "x" << gr.ny << " solver=" << gr.solver
                 << " steps=" << gr.steps << " ratio=" << gr.residual_ratio
@@ -344,7 +358,8 @@ int main(int argc, char** argv) {
       }
       grids.push_back(std::move(gr));
     }
-    const double fs_rel = measure_freestream_rel(c, gas, flux_mode, recon_mode, recon_kappa);
+    const double fs_rel =
+        measure_freestream_rel(c, gas, flux_mode, recon_mode, limiter_mode, recon_kappa);
     const std::string scheme_cap = (flux_mode == "roe") ? "Roe" : "Rusanov";
     const std::string recon_cap = (recon_mode == "muscl") ? "MUSCL" : "Upwind4";
     const std::string json = build_blasius_acceptance_json(
@@ -361,8 +376,8 @@ int main(int argc, char** argv) {
   std::vector<BlasiusGridResult> single;
   GridSeed single_seed;
   single.push_back(run_one_grid(
-      nx, ny, c, gas, flux_mode, visc_mode, recon_mode, recon_kappa, solver_mode, cfl, steps,
-      warm, nullptr, emit_field ? &single_seed : nullptr));
+      nx, ny, c, gas, flux_mode, visc_mode, recon_mode, limiter_mode, recon_kappa, solver_mode,
+      cfl, steps, warm, nullptr, emit_field ? &single_seed : nullptr));
   const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, single);
   const BlasiusGridResult& r = single[0];
   std::ostringstream js;
@@ -373,7 +388,7 @@ int main(int argc, char** argv) {
      << ",\"solver\":\"" << r.solver << "\",\"flux\":\"" << flux_mode
      << "\",\"recon\":\"" << recon_mode << "\"";
   if (recon_mode == "muscl") {
-    js << ",\"kappa\":" << recon_kappa;
+    js << ",\"limiter\":\"" << limiter_mode << "\",\"kappa\":" << recon_kappa;
   }
   js << ",\"viscosity\":\"" << visc_mode << "\",\"steps\":" << r.steps
      << ",\"walltime\":" << r.walltime

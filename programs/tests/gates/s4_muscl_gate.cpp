@@ -1,9 +1,9 @@
 // ============================================================================
 // ① 役割 (Role):
-//    S4 高次再構成部品（MUSCL2、最小二乗勾配、Venkatakrishnan 制限関数、Roe 流束、
+//    S4 高次再構成部品（MUSCL2、最小二乗勾配、Venkatakrishnan / VanAlbada 制限関数、Roe 流束、
 //    SSP-RK2）の線形再現性・極値有界性・空間2次精度の統合 Gate テスト。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - MusclReconstructor, NoLimiter, VenkatakrishnanLimiter
+//    - MusclReconstructor, NoLimiter, VenkatakrishnanLimiter, VanAlbadaLimiter
 //    - RoeFlux, InviscidTerm, UniformTimeTerm, SspRk2Integrator
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §3, §8
@@ -63,7 +63,7 @@ class MusclGateSystem final : public rans::ResidualEvaluator {
   std::vector<rans::Primitive> prim_;
 };
 
-double run_acoustic_error(int nx, const rans::IdealGas& gas) {
+double run_acoustic_error(int nx, const rans::IdealGas& gas, bool use_van_albada = false) {
   using namespace rans;
   BoxSpec spec;
   spec.nx = nx;
@@ -102,9 +102,15 @@ double run_acoustic_error(int nx, const rans::IdealGas& gas) {
   const long long n_steps = static_cast<long long>(std::llround(t_final / dt_fixed));
   const double dt = t_final / static_cast<double>(n_steps);
 
+  std::unique_ptr<SlopeLimiter> limiter;
+  if (use_van_albada) {
+    limiter = std::make_unique<VanAlbadaLimiter>(1.0);
+  } else {
+    limiter = std::make_unique<VenkatakrishnanLimiter>(1.0);
+  }
   MusclGateSystem sys(
       std::make_unique<InviscidTerm>(
-          std::make_unique<MusclReconstructor>(std::make_unique<VenkatakrishnanLimiter>(1.0)),
+          std::make_unique<MusclReconstructor>(std::move(limiter)),
           std::make_unique<RoeFlux>()),
       std::move(bcs), std::make_unique<UniformTimeTerm>(0.2, dt));
 
@@ -183,8 +189,25 @@ int main() {
     }
   }
 
-  // 2. Step jump boundedness: strict VK(0.0) gives 0 new extrema; VK-eps(1.0) keeps overshoot O(h^3)
-  auto run_jump = [&](double k_val, double tol) {
+  for (const double kappa_val : {0.0, 1.0 / 3.0, 1.0, -1.0}) {
+    MusclReconstructor muscl_va(std::make_unique<VanAlbadaLimiter>(1.0), kappa_val);
+    GATE_CHECK(std::fabs(muscl_va.kappa() - kappa_val) < 1e-15);
+    muscl_va.reconstruct_faces(lmesh, gas, lstates, qL, qR);
+    for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
+      const FaceGeom& f = lmesh.faces[static_cast<std::size_t>(fi)];
+      if (f.owner == 0 || f.neighbour == lmesh.n_cells - 1) continue;
+      const Primitive wL = gas.to_primitive(qL[static_cast<std::size_t>(fi)]);
+      const Primitive wR = gas.to_primitive(qR[static_cast<std::size_t>(fi)]);
+      const double xf = f.centroid[0];
+      GATE_CHECK(std::fabs(wL.rho - (1.0 + 0.5 * xf)) < 1e-13);
+      GATE_CHECK(std::fabs(wR.rho - (1.0 + 0.5 * xf)) < 1e-13);
+      GATE_CHECK(std::fabs(wL.u - (20.0 + 10.0 * xf)) < 1e-12);
+      GATE_CHECK(std::fabs(wR.p - (100000.0 + 2000.0 * xf)) < 1e-9);
+    }
+  }
+
+  // 2. Step jump boundedness: strict limiter(0.0) gives 0 new extrema; eps=1.0 keeps overshoot O(h^3)
+  auto run_jump = [&](double k_val, double tol, bool use_van_albada) {
     BoxSpec jspec;
     jspec.nx = 16;
     jspec.ny = 1;
@@ -203,9 +226,15 @@ int main() {
     }
     BoundarySet jbcs;
     jbcs.validate_against_mesh(jmesh);
+    std::unique_ptr<SlopeLimiter> jlim;
+    if (use_van_albada) {
+      jlim = std::make_unique<VanAlbadaLimiter>(k_val);
+    } else {
+      jlim = std::make_unique<VenkatakrishnanLimiter>(k_val);
+    }
     MusclGateSystem jsys(
         std::make_unique<InviscidTerm>(
-            std::make_unique<MusclReconstructor>(std::make_unique<VenkatakrishnanLimiter>(k_val)),
+            std::make_unique<MusclReconstructor>(std::move(jlim)),
             std::make_unique<RoeFlux>()),
         std::move(jbcs), std::make_unique<UniformTimeTerm>(0.2));
     ResidualWorkspace jws;
@@ -218,15 +247,24 @@ int main() {
       GATE_CHECK(rho >= 1.0 - tol && rho <= 2.0 + tol);
     }
   };
-  run_jump(0.0, 1e-14);
-  run_jump(1.0, 5e-3);
+  run_jump(0.0, 1e-14, false);
+  run_jump(1.0, 5e-3, false);
+  run_jump(0.0, 1e-14, true);
+  run_jump(1.0, 5e-3, true);
 
   // 3. Smooth acoustic wave on N=32, 64 achieves observed L2 order p_obs >= 1.9
-  const double e32 = run_acoustic_error(32, gas);
-  const double e64 = run_acoustic_error(64, gas);
+  const double e32 = run_acoustic_error(32, gas, false);
+  const double e64 = run_acoustic_error(64, gas, false);
   const double p_obs = std::log2(e32 / e64);
-  std::cout << "s4_muscl_gate: e32=" << e32 << " e64=" << e64 << " p_obs=" << p_obs << "\n";
+  std::cout << "s4_muscl_gate (VK): e32=" << e32 << " e64=" << e64 << " p_obs=" << p_obs << "\n";
   GATE_CHECK(p_obs >= 1.9);
+
+  const double e32_va = run_acoustic_error(32, gas, true);
+  const double e64_va = run_acoustic_error(64, gas, true);
+  const double p_obs_va = std::log2(e32_va / e64_va);
+  std::cout << "s4_muscl_gate (VA): e32=" << e32_va << " e64=" << e64_va
+            << " p_obs=" << p_obs_va << "\n";
+  GATE_CHECK(p_obs_va >= 1.9);
 
   std::cout << "s4_muscl_gate: ALL PASS\n";
   return 0;
