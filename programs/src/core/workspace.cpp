@@ -26,6 +26,8 @@ void ResidualWorkspace::resize(long long n_cells, long long n_faces) {
   face_spec_rad.resize(static_cast<std::size_t>(n_faces));
   cell_diag_add.resize(static_cast<std::size_t>(n_cells));
   cell_dt.resize(static_cast<std::size_t>(n_cells));
+  cell_scratch_a.resize(static_cast<std::size_t>(n_cells));
+  cell_scratch_b.resize(static_cast<std::size_t>(n_cells));
 }
 
 void ResidualWorkspace::clear() {
@@ -33,6 +35,8 @@ void ResidualWorkspace::clear() {
   std::fill(face_spec_rad.begin(), face_spec_rad.end(), 0.0);
   std::fill(cell_diag_add.begin(), cell_diag_add.end(), 0.0);
   std::fill(cell_dt.begin(), cell_dt.end(), 0.0);
+  // cell_scratch_a / cell_scratch_b は意図的に初期化しない。
+  // 使用前に該当部品が必ず埋め直す（time_term.cpp が該当）。
   boundary_flux = Flux5{};
   wall_heat_flux = 0.0;
   wall_work_flux = 0.0;

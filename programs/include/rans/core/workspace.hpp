@@ -23,6 +23,10 @@ struct ResidualWorkspace {
   std::vector<double> face_spec_rad;
   std::vector<double> cell_diag_add;
   std::vector<double> cell_dt;
+  // 呼出間のみに保持するセル単位の作業領域（時間項の max/sum 集約など）。
+  // clear() では消さない: 使う部品が使用直前に自分で埋める契約。
+  std::vector<double> cell_scratch_a;
+  std::vector<double> cell_scratch_b;
   Flux5 boundary_flux{};
   double wall_heat_flux = 0.0;
   double wall_work_flux = 0.0;

@@ -29,11 +29,15 @@ double SteadyLocalTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const Idea
                                                     ResidualWorkspace& ws) const {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   if (states.size() != nc || ws.cell_diag_add.size() != nc ||
-      ws.cell_dt.size() != nc || ws.face_spec_rad.size() != mesh.faces.size()) {
+      ws.cell_dt.size() != nc || ws.cell_scratch_a.size() != nc ||
+      ws.face_spec_rad.size() != mesh.faces.size()) {
     throw SolverError(ErrCode::CountMismatch, "SteadyLocalTimeTerm workspace size mismatch");
   }
 
-  std::vector<double> max_spec(nc, 0.0);
+  // 局所最大スペクトル半径の集約は再利用バッファを使う（呼出ごとにヒープ確保しない）。
+  // clear() は scratch を初期化しないので、ここで必ず 0 で埋め直す。
+  std::fill(ws.cell_scratch_a.begin(), ws.cell_scratch_a.end(), 0.0);
+  std::vector<double>& max_spec = ws.cell_scratch_a;
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
@@ -85,13 +89,16 @@ double UniformTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const IdealGas
                                                 ResidualWorkspace& ws) const {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   if (states.size() != nc || ws.cell_diag_add.size() != nc ||
-      ws.cell_dt.size() != nc || ws.face_spec_rad.size() != mesh.faces.size()) {
+      ws.cell_dt.size() != nc || ws.cell_scratch_b.size() != nc ||
+      ws.face_spec_rad.size() != mesh.faces.size()) {
     throw SolverError(ErrCode::CountMismatch, "UniformTimeTerm workspace size mismatch");
   }
 
   double dt_global = fixed_dt_;
   if (dt_global <= 0.0) {
-    std::vector<double> sum_spec(nc, 0.0);
+    // 面スペクトル半径のセル合計。呼出ごとのヒープ確保を避け再利用バッファを使う。
+    std::fill(ws.cell_scratch_b.begin(), ws.cell_scratch_b.end(), 0.0);
+    std::vector<double>& sum_spec = ws.cell_scratch_b;
     for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
       const std::size_t idx = static_cast<std::size_t>(fi);
       const FaceGeom& f = mesh.faces[idx];

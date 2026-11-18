@@ -44,9 +44,19 @@ class GmresSolver {
   std::vector<double> ysol_;
   std::vector<double> r_;
   std::vector<double> w_;
-  std::vector<std::vector<double>> V_;
-  std::vector<std::vector<double>> H_;
+  // Arnoldi 基底とヘッセンベルク行列は平坦 1 本バッファで使い回す。
+  //   vbuf_: (m+1) * n、hbuf_: (m+1) * (m+1)  （m は restart 反復数、n は未知数数）
+  // size() が不足するときだけ再確保し、各 restart で使用範囲を 0 クリアする
+  // （前回 solve の残値が Arnoldi 直交化に混入するのを防ぐ — docs/s5_perf_design.md §5 A2）。
+  std::vector<double> vbuf_;
+  std::vector<double> hbuf_;
   std::vector<double> cs_, sn_, g_, y_;
+  std::size_t n_ = 0;   // vbuf_ 1 本分の長さ（solve 開始時に設定）
+  std::size_t ld_ = 0;  // hbuf_ の leading dimension = v 本数
+
+  void ensure_basis(std::size_t n_vecs, std::size_t n_unknowns);
+  double* v(std::size_t i) { return vbuf_.data() + i * n_; }
+  double* h(std::size_t i) { return hbuf_.data() + i * ld_; }
 };
 
 }  // namespace rans

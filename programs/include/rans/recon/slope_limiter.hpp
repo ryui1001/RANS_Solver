@@ -48,6 +48,12 @@ class VenkatakrishnanLimiter final : public SlopeLimiter {
 
  private:
   double k_;
+  // 近傍最大・最小と η^3 の作業領域。compute_limiters() の途中で全要素を書き直すため
+  // 前回の残値は結果に影響しない。1 インスタンスを複数スレッドで同時に使わないこと
+  // （呼出は 1 残差評価につき 1 回、単一スレッドで行う — docs/s5_perf_design.md §5 A5）。
+  mutable std::vector<double> q_min_;
+  mutable std::vector<double> q_max_;
+  mutable std::vector<double> eps3_;
 };
 
 // Future API placeholders

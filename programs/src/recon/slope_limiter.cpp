@@ -75,8 +75,10 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
                       "VenkatakrishnanLimiter input/output span size mismatch");
   }
 
-  std::vector<double> q_min(5 * nc);
-  std::vector<double> q_max(5 * nc);
+  q_min_.resize(5 * nc);
+  q_max_.resize(5 * nc);
+  std::vector<double>& q_min = q_min_;
+  std::vector<double>& q_max = q_max_;
   for (std::size_t c = 0; c < nc; ++c) {
     for (int m = 0; m < 5; ++m) {
       const double v = prim_comp(prim[c], m);
@@ -113,12 +115,15 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     update_minmax(pp.cell_a, pp.cell_b);
   }
 
-  std::vector<double> eps3(nc, 0.0);
+  eps3_.resize(nc);
+  std::vector<double>& eps3 = eps3_;
   if (k_ > 0.0) {
     for (std::size_t c = 0; c < nc; ++c) {
       const double kh = k_ * std::cbrt(mesh.cell_volume[c]);
       eps3[c] = kh * kh * kh;
     }
+  } else {
+    std::fill(eps3.begin(), eps3.end(), 0.0);
   }
 
   auto limit_cell_face = [&](long long cell, const double n[3], double signed_dist) {
