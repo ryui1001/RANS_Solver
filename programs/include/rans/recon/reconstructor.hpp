@@ -16,6 +16,7 @@
 // ============================================================================
 #include <array>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "rans/core/ideal_gas.hpp"
@@ -29,8 +30,11 @@ class Reconstructor {
  public:
   virtual ~Reconstructor() = default;
 
+  // prim は呼び出し側（EquationSystem）が残差評価あたり 1 回だけ変換した
+  // セルの基本状態量。部品内では再変換しない（docs/s5_perf_design.md §5 A3）。
   virtual void reconstruct_faces(
       const Mesh& mesh, const IdealGas& gas, const StateField& states,
+      std::span<const Primitive> prim,
       std::vector<Conservative>& qL_out,
       std::vector<Conservative>& qR_out) = 0;
 };
@@ -38,7 +42,7 @@ class Reconstructor {
 class FirstOrderReconstructor final : public Reconstructor {
  public:
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,
-                         const StateField& states,
+                         const StateField& states, std::span<const Primitive> prim,
                          std::vector<Conservative>& qL_out,
                          std::vector<Conservative>& qR_out) override;
 };
@@ -46,7 +50,7 @@ class FirstOrderReconstructor final : public Reconstructor {
 class Upwind4Reconstructor final : public Reconstructor {
  public:
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,
-                         const StateField& states,
+                         const StateField& states, std::span<const Primitive> prim,
                          std::vector<Conservative>& qL_out,
                          std::vector<Conservative>& qR_out) override;
 
@@ -61,7 +65,6 @@ class Upwind4Reconstructor final : public Reconstructor {
   long long cached_int_faces_ = -1;
   std::vector<FaceStencil> stencils_;
   std::vector<FaceStencil> periodic_stencils_;
-  std::vector<Primitive> prim_;
 };
 
 class MusclReconstructor final : public Reconstructor {
@@ -73,7 +76,7 @@ class MusclReconstructor final : public Reconstructor {
   double kappa() const { return kappa_; }
 
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,
-                         const StateField& states,
+                         const StateField& states, std::span<const Primitive> prim,
                          std::vector<Conservative>& qL_out,
                          std::vector<Conservative>& qR_out) override;
 
@@ -93,7 +96,6 @@ class MusclReconstructor final : public Reconstructor {
   long long cached_cells_ = -1;
   long long cached_int_faces_ = -1;
   std::vector<GradStencil> grad_stencils_;
-  std::vector<Primitive> prim_;
   std::vector<double> cell_grad_;
   std::vector<double> phi_;
 };

@@ -9,6 +9,8 @@
 // ============================================================================
 #include "rans/solver/equation_system.hpp"
 
+#include <span>
+
 namespace rans {
 
 EquationSystem::EquationSystem(std::unique_ptr<InviscidTerm> inviscid,
@@ -39,12 +41,16 @@ void EquationSystem::evaluate(const Mesh& mesh, const IdealGas& gas,
   ws.resize(mesh.n_cells, static_cast<long long>(mesh.faces.size()));
   ws.clear();
 
-  inviscid_->accumulate(mesh, gas, states, ws);
+  // セルの保存量→基本状態量の変換は 1 残差評価につきここ 1 回だけ行う。
+  // 非粘性項・境界条件・粘性項は同じ prim_ を span で受け取る（docs/s5_perf_design.md §5 A3）。
   gas.to_primitive_batch(states, prim_);
-  bcs_.apply_inviscid(mesh, gas, inviscid_->flux(), prim_, states, ws);
+  const std::span<const Primitive> prim{prim_};
+
+  inviscid_->accumulate(mesh, gas, states, prim, ws);
+  bcs_.apply_inviscid(mesh, gas, inviscid_->flux(), prim, states, ws);
 
   if (viscous_) {
-    viscous_->accumulate(mesh, gas, states, bcs_, ws);
+    viscous_->accumulate(mesh, gas, states, prim, bcs_, ws);
   }
   if (source_) {
     source_->accumulate(mesh, gas, states, ws);

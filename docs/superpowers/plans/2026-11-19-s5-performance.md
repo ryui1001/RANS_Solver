@@ -58,14 +58,14 @@
   ```
   `residual_checksum = Σ_c ΔV_c · |R_c/ΔV_c|_1`、`state_checksum = Σ_c (ρ + ρu + ρv + ρw + ρE)`（全タスクでこの定義を変えない）。
 
-- [ ] **Step 1: `perf_bench.cpp` を書く**（3 項目ヘッダコメント、`--mode residual` は同一状態のまま `EquationSystem::evaluate` を `--steps` 回呼ぶだけ。`lusgs`/`newton` は `Solver::run` の実時間 / step 数。`newton` は `--warm` の LU-SGS の後に Newton を回し、`NewtonKrylovConfig::gmres.max_iter` を `--gmres-max` で絞る。JSON には必ず上記チェックサムを含める）
-- [ ] **Step 2: ビルドして `--quick` 相当が動くことを確認**
+- [x] **Step 1: `perf_bench.cpp` を書く**（3 項目ヘッダコメント、`--mode residual` は同一状態のまま `EquationSystem::evaluate` を `--steps` 回呼ぶだけ。`lusgs`/`newton` は `Solver::run` の実時間 / step 数。`newton` は `--warm` の LU-SGS の後に Newton を回し、`NewtonKrylovConfig::gmres.max_iter` を `--gmres-max` で絞る。JSON には必ず上記チェックサムを含める）
+- [x] **Step 2: ビルドして `--quick` 相当が動くことを確認**
 
 Run: `cmake --build build -j && ./build/perf_bench --mode residual --nx 16 --ny 12 --steps 2`
 Expected: `"schema": "s5_perf_v1"` を含む JSON が出力され、終了コード 0
 
-- [ ] **Step 3: `perf_run.py` を書く**（`taskset -c <cores>` で起動、起動前後に `/proc/stat` から割り当てコアの使用率を 1 秒サンプリング、結果 JSON に `cpu_affinity`、`load_core_pct_before/after`、`contaminated`（いずれか > 5% かつ自プロセス以外）を追加。`--bench-lock` 指定時は `results/S5/perf/.bench_lock` を取得・解放）
-- [ ] **Step 4: 基準（baseline）を記録する**
+- [x] **Step 3: `perf_run.py` を書く**（`taskset -c <cores>` で起動、起動前後に `/proc/stat` から割り当てコアの使用率を 1 秒サンプリング、結果 JSON に `cpu_affinity`、`load_core_pct_before/after`、`contaminated`（いずれか > 5% かつ自プロセス以外）を追加。`--bench-lock` 指定時は `results/S5/perf/.bench_lock` を取得・解放）
+- [x] **Step 4: 基準（baseline）を記録する**
 
 Run:
 ```bash
@@ -75,7 +75,7 @@ python3 programs/tools/scripts/perf_run.py --cores 18-23,42-47 --bench-lock --ou
 ```
 Expected: 各 JSON に `contaminated: false` と数値が入る（`contaminated: true` なら再実行）
 
-- [ ] **Step 5: ctest 全件 pass を確認してコミット**
+- [x] **Step 5: ctest 全件 pass を確認してコミット**
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -110,14 +110,14 @@ git commit -m "perf: add pinned benchmark harness and measurement wrapper for S5
   ```
   を追加。`vbuf_`/`hbuf_` は `size()` が不足する時だけ再確保し、確保後は**使用範囲を毎回 `std::fill` で 0 クリア**する（Review Focus #5）。
 
-- [ ] **Step 1: 変更前後のチェックサムを保存**（`perf_bench --mode residual --nx 64 --ny 48 --steps 20` を 2 回、`--out results/S5/perf/task2_before.json`）
-- [ ] **Step 2: 上記を実装**（`time_term.cpp` は `max_spec`→`ws.cell_scratch_a`、`sum_spec`→`ws.cell_scratch_b` に置換し、使用直前に `std::fill(..., 0.0)` する。`slope_limiter.cpp` はメンバ scratch に置換。`gmres_solver.cpp` は平坦バッファ化し、`V_[i][j]` → `v(i)[j]`）
-- [ ] **Step 3: 一致確認**
+- [x] **Step 1: 変更前後のチェックサムを保存**（`perf_bench --mode residual --nx 64 --ny 48 --steps 20` を 2 回、`--out results/S5/perf/task2_before.json`）
+- [x] **Step 2: 上記を実装**（`time_term.cpp` は `max_spec`→`ws.cell_scratch_a`、`sum_spec`→`ws.cell_scratch_b` に置換し、使用直前に `std::fill(..., 0.0)` する。`slope_limiter.cpp` はメンバ scratch に置換。`gmres_solver.cpp` は平坦バッファ化し、`V_[i][j]` → `v(i)[j]`）
+- [x] **Step 3: 一致確認**
 
 Run: `cmake --build build -j && ./build/perf_bench --mode residual --nx 64 --ny 48 --steps 20 --out results/S5/perf/task2_after.json`
 Expected: `residual_checksum`、`state_checksum`、`residual_l2` が before と**完全一致**（このタスクはビット一致のはず。不一致なら原因を特定するまで進む）
-- [ ] **Step 4: `ctest --test-dir build` 全件 pass**
-- [ ] **Step 5: コミット** `perf: reuse workspace and Krylov buffers instead of per-call allocations`
+- [x] **Step 4: `ctest --test-dir build` 全件 pass**
+- [x] **Step 5: コミット** `perf: reuse workspace and Krylov buffers instead of per-call allocations`
 
 ---
 
@@ -143,11 +143,11 @@ Expected: `residual_checksum`、`state_checksum`、`residual_l2` が before と*
   `ViscousTerm::accumulate(const Mesh&, const IdealGas&, const StateField&, std::span<const Primitive> prim, BoundarySet&, ResidualWorkspace&)`。
   `EquationSystem::evaluate` が `prim_` を 1 回作り、`inviscid_` → `bcs_` → `viscous_` の順で同じ span を渡す。部品側のメンバ `prim_`（重複変換していたもの）は削除する。
 
-- [ ] **Step 1: 変更前チェックサム保存**（Task 2 と同じ手順で `task3_before.json`）
-- [ ] **Step 2: シグネチャ変更と重複変換の削除**（部品は `prim` を使うだけ。Gate テスト呼び出し側も追随させる）
-- [ ] **Step 3: 一致確認**（Expected: チェックサム完全一致。`to_primitive_batch` は 1 回だけ呼ばれる）
-- [ ] **Step 4: `ctest --test-dir build` 全件 pass**
-- [ ] **Step 5: コミット** `perf: convert cell primitives once per residual evaluation`
+- [x] **Step 1: 変更前チェックサム保存**（Task 2 と同じ手順で `task3_before.json`）
+- [x] **Step 2: シグネチャ変更と重複変換の削除**（部品は `prim` を使うだけ。Gate テスト呼び出し側も追随させる）
+- [x] **Step 3: 一致確認**（Expected: チェックサム完全一致。`to_primitive_batch` は 1 回だけ呼ばれる）
+- [x] **Step 4: `ctest --test-dir build` 全件 pass**
+- [x] **Step 5: コミット** `perf: convert cell primitives once per residual evaluation`
 
 ---
 

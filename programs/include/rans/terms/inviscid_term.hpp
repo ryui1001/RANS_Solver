@@ -10,6 +10,7 @@
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.2
 // ============================================================================
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "rans/core/ideal_gas.hpp"
@@ -26,8 +27,10 @@ class InviscidTerm {
   InviscidTerm(std::unique_ptr<Reconstructor> recon,
                std::unique_ptr<InviscidFlux> flux);
 
+  // prim は EquationSystem が 1 残差評価につき 1 回だけ変換したセル基本状態量。
   void accumulate(const Mesh& mesh, const IdealGas& gas,
-                  const StateField& states, ResidualWorkspace& ws);
+                  const StateField& states, std::span<const Primitive> prim,
+                  ResidualWorkspace& ws);
 
   const InviscidFlux& flux() const { return *flux_; }
   const Reconstructor& reconstructor() const { return *recon_; }

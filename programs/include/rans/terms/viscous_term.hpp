@@ -11,6 +11,7 @@
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.3
 // ============================================================================
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "rans/bc/boundary_condition.hpp"
@@ -30,9 +31,10 @@ class ViscousTerm {
               std::unique_ptr<MolecularViscosity> mol_visc,
               std::unique_ptr<TurbulenceModel> turb_model);
 
+  // prim は EquationSystem が 1 残差評価につき 1 回だけ変換したセル基本状態量。
   void accumulate(const Mesh& mesh, const IdealGas& gas,
-                  const StateField& states, BoundarySet& bcs,
-                  ResidualWorkspace& ws);
+                  const StateField& states, std::span<const Primitive> prim,
+                  BoundarySet& bcs, ResidualWorkspace& ws);
 
   const std::vector<WallMeasure>& wall_measures() const { return wall_measures_; }
   const std::vector<double>& mu_eff() const { return mu_eff_; }
@@ -45,7 +47,6 @@ class ViscousTerm {
   std::unique_ptr<MolecularViscosity> mol_visc_;
   std::unique_ptr<TurbulenceModel> turb_model_;
 
-  std::vector<Primitive> prim_;
   std::vector<double> grad_u_, grad_v_, grad_w_, grad_T_;
   std::vector<double> mu_mol_, kappa_mol_, mu_t_, kappa_t_, mu_eff_, kappa_eff_;
   std::vector<WallMeasure> wall_measures_;

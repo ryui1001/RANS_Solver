@@ -48,8 +48,8 @@ class EulerGateSystem final : public rans::ResidualEvaluator {
   void evaluate(const rans::Mesh& mesh, const rans::IdealGas& gas,
                 const rans::StateField& states, rans::ResidualWorkspace& ws) override {
     ws.clear();
-    inv_->accumulate(mesh, gas, states, ws);
     gas.to_primitive_batch(states, prim_);
+    inv_->accumulate(mesh, gas, states, prim_, ws);
     bcs_.apply_inviscid(mesh, gas, inv_->flux(), prim_, states, ws);
     (void)time_->accumulate_rhs_and_diag(mesh, gas, states, ws);
   }
