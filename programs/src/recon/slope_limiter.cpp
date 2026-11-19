@@ -16,6 +16,8 @@
 #include <cmath>
 #include <vector>
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
 namespace {
 
@@ -65,6 +67,70 @@ VenkatakrishnanLimiter::VenkatakrishnanLimiter(double k) : k_(k) {
   }
 }
 
+void VenkatakrishnanLimiter::ensure_cache(const Mesh& mesh) const {
+  if (cached_mesh_ == &mesh && cached_cells_ == mesh.n_cells &&
+      cached_int_faces_ == mesh.n_interior_faces) {
+    return;
+  }
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  // 追加順 = 従来の面昇順ループと一致させる（内面昇順 → 周期ペア出現順 → 境界面昇順）。
+  gather_off_.assign(nc + 1, 0);
+  limit_off_.assign(nc + 1, 0);
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    ++gather_off_[static_cast<std::size_t>(f.owner) + 1];
+    ++gather_off_[static_cast<std::size_t>(f.neighbour) + 1];
+    ++limit_off_[static_cast<std::size_t>(f.owner) + 1];
+    ++limit_off_[static_cast<std::size_t>(f.neighbour) + 1];
+  }
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    ++gather_off_[static_cast<std::size_t>(pp.cell_a) + 1];
+    ++gather_off_[static_cast<std::size_t>(pp.cell_b) + 1];
+    ++limit_off_[static_cast<std::size_t>(pp.cell_a) + 1];
+    ++limit_off_[static_cast<std::size_t>(pp.cell_b) + 1];
+  }
+  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size());
+       ++fi) {
+    ++limit_off_[static_cast<std::size_t>(mesh.faces[static_cast<std::size_t>(fi)].owner) + 1];
+  }
+  for (std::size_t c = 0; c < nc; ++c) {
+    gather_off_[c + 1] += gather_off_[c];
+    limit_off_[c + 1] += limit_off_[c];
+  }
+  gather_other_.assign(gather_off_[nc], 0);
+  limit_adj_.assign(limit_off_[nc], LimitEntry{});
+  std::vector<std::size_t> g_cur = gather_off_;
+  std::vector<std::size_t> l_cur = limit_off_;
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    const std::size_t a = static_cast<std::size_t>(f.owner);
+    const std::size_t b = static_cast<std::size_t>(f.neighbour);
+    gather_other_[g_cur[a]++] = static_cast<std::size_t>(f.neighbour);
+    gather_other_[g_cur[b]++] = static_cast<std::size_t>(f.owner);
+    limit_adj_[l_cur[a]++] = LimitEntry{{f.normal[0], f.normal[1], f.normal[2]}, f.d_owner};
+    limit_adj_[l_cur[b]++] = LimitEntry{{f.normal[0], f.normal[1], f.normal[2]}, -f.d_neighbour};
+  }
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    const std::size_t a = static_cast<std::size_t>(pp.cell_a);
+    const std::size_t b = static_cast<std::size_t>(pp.cell_b);
+    gather_other_[g_cur[a]++] = static_cast<std::size_t>(pp.cell_b);
+    gather_other_[g_cur[b]++] = static_cast<std::size_t>(pp.cell_a);
+    const FaceGeom& fa = mesh.faces[static_cast<std::size_t>(pp.face_a)];
+    const FaceGeom& fb = mesh.faces[static_cast<std::size_t>(pp.face_b)];
+    limit_adj_[l_cur[a]++] = LimitEntry{{fa.normal[0], fa.normal[1], fa.normal[2]}, fa.d_owner};
+    limit_adj_[l_cur[b]++] = LimitEntry{{fb.normal[0], fb.normal[1], fb.normal[2]}, fb.d_owner};
+  }
+  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size());
+       ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    const std::size_t a = static_cast<std::size_t>(f.owner);
+    limit_adj_[l_cur[a]++] = LimitEntry{{f.normal[0], f.normal[1], f.normal[2]}, f.d_owner};
+  }
+  cached_mesh_ = &mesh;
+  cached_cells_ = mesh.n_cells;
+  cached_int_faces_ = mesh.n_interior_faces;
+}
+
 void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
                                               std::span<const Primitive> prim,
                                               std::span<const double> cell_grad,
@@ -74,90 +140,69 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     throw SolverError(ErrCode::CountMismatch,
                       "VenkatakrishnanLimiter input/output span size mismatch");
   }
+  ensure_cache(mesh);
 
   q_min_.resize(5 * nc);
   q_max_.resize(5 * nc);
   std::vector<double>& q_min = q_min_;
   std::vector<double>& q_max = q_max_;
-  for (std::size_t c = 0; c < nc; ++c) {
+  eps3_.resize(nc);
+  std::vector<double>& eps3 = eps3_;
+
+  // 初期化と η^3 はセル別出力のみ → 並列可（出力はセル別に一意）。
+  // parallel_for_heavy 採用理由: 1 セルあたり ~200-500 ns（cbrt・CSR 走査）で
+  // kMinTasksPerThread=4096 の減スレッド前提（軽量タスク）に当てはまらない。
+  parallel_for_heavy(0, nc, [&](std::size_t c) {
     for (int m = 0; m < 5; ++m) {
       const double v = prim_comp(prim[c], m);
       q_min[5 * c + static_cast<std::size_t>(m)] = v;
       q_max[5 * c + static_cast<std::size_t>(m)] = v;
+      phi_out[5 * c + static_cast<std::size_t>(m)] = 1.0;
     }
-    phi_out[5 * c + 0] = 1.0;
-    phi_out[5 * c + 1] = 1.0;
-    phi_out[5 * c + 2] = 1.0;
-    phi_out[5 * c + 3] = 1.0;
-    phi_out[5 * c + 4] = 1.0;
-  }
-
-  auto update_minmax = [&](long long a, long long b) {
-    const std::size_t ia = static_cast<std::size_t>(a);
-    const std::size_t ib = static_cast<std::size_t>(b);
-    for (int m = 0; m < 5; ++m) {
-      const double va = prim_comp(prim[ia], m);
-      const double vb = prim_comp(prim[ib], m);
-      const std::size_t ma = 5 * ia + static_cast<std::size_t>(m);
-      const std::size_t mb = 5 * ib + static_cast<std::size_t>(m);
-      q_min[ma] = std::fmin(q_min[ma], vb);
-      q_max[ma] = std::fmax(q_max[ma], vb);
-      q_min[mb] = std::fmin(q_min[mb], va);
-      q_max[mb] = std::fmax(q_max[mb], va);
-    }
-  };
-
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    update_minmax(f.owner, f.neighbour);
-  }
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    update_minmax(pp.cell_a, pp.cell_b);
-  }
-
-  eps3_.resize(nc);
-  std::vector<double>& eps3 = eps3_;
-  if (k_ > 0.0) {
-    for (std::size_t c = 0; c < nc; ++c) {
+    if (k_ > 0.0) {
       const double kh = k_ * std::cbrt(mesh.cell_volume[c]);
       eps3[c] = kh * kh * kh;
+    } else {
+      eps3[c] = 0.0;
     }
-  } else {
-    std::fill(eps3.begin(), eps3.end(), 0.0);
-  }
+  });
 
-  auto limit_cell_face = [&](long long cell, const double n[3], double signed_dist) {
-    const std::size_t c = static_cast<std::size_t>(cell);
+  // 近傍 min/max gather（セル別 CSR。追加入力は従来の面昇順と同一順 →
+  // fmin/fmax の適用順が直列版と完全一致し、スレッド数に依存しない）。
+  parallel_for_heavy(0, nc, [&](std::size_t c) {
+    for (std::size_t e = gather_off_[c]; e < gather_off_[c + 1]; ++e) {
+      const Primitive& qn = prim[gather_other_[e]];
+      for (int m = 0; m < 5; ++m) {
+        const double vb = prim_comp(qn, m);
+        const std::size_t idx = 5 * c + static_cast<std::size_t>(m);
+        q_min[idx] = std::fmin(q_min[idx], vb);
+        q_max[idx] = std::fmax(q_max[idx], vb);
+      }
+    }
+  });
+
+  // φ の面毎 fmin 減約（セル別 CSR。減約順は直列版と一致。途中値はセル別ローカル）。
+  const double k = k_;
+  parallel_for_heavy(0, nc, [&](std::size_t c) {
     const double e3 = eps3[c];
-    for (int m = 0; m < 5; ++m) {
-      const std::size_t gi = 15 * c + 3 * static_cast<std::size_t>(m);
-      const double gn = cell_grad[gi + 0] * n[0] + cell_grad[gi + 1] * n[1] +
-                        cell_grad[gi + 2] * n[2];
-      const double df = gn * signed_dist;
-      if (df == 0.0) continue;
-      const std::size_t idx = 5 * c + static_cast<std::size_t>(m);
-      const double qc = prim_comp(prim[c], m);
-      const double dext = (df > 0.0) ? (q_max[idx] - qc) : (q_min[idx] - qc);
-      const double phi_f = eval_vk_phi(dext, df, e3, k_);
-      phi_out[idx] = std::fmin(phi_out[idx], phi_f);
+    double phi[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
+    for (std::size_t e = limit_off_[c]; e < limit_off_[c + 1]; ++e) {
+      const LimitEntry& le = limit_adj_[e];
+      for (int m = 0; m < 5; ++m) {
+        const std::size_t gi = 15 * c + 3 * static_cast<std::size_t>(m);
+        const double gn =
+            cell_grad[gi + 0] * le.n[0] + cell_grad[gi + 1] * le.n[1] + cell_grad[gi + 2] * le.n[2];
+        const double df = gn * le.sdist;
+        if (df == 0.0) continue;
+        const std::size_t idx = 5 * c + static_cast<std::size_t>(m);
+        const double qc = prim_comp(prim[c], m);
+        const double dext = (df > 0.0) ? (q_max[idx] - qc) : (q_min[idx] - qc);
+        const double phi_f = eval_vk_phi(dext, df, e3, k);
+        phi[m] = std::fmin(phi[m], phi_f);
+      }
     }
-  };
-
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    limit_cell_face(f.owner, f.normal, f.d_owner);
-    limit_cell_face(f.neighbour, f.normal, -f.d_neighbour);
-  }
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    const FaceGeom& fa = mesh.faces[static_cast<std::size_t>(pp.face_a)];
-    const FaceGeom& fb = mesh.faces[static_cast<std::size_t>(pp.face_b)];
-    limit_cell_face(pp.cell_a, fa.normal, fa.d_owner);
-    limit_cell_face(pp.cell_b, fb.normal, fb.d_owner);
-  }
-  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    limit_cell_face(f.owner, f.normal, f.d_owner);
-  }
+    for (int m = 0; m < 5; ++m) phi_out[5 * c + static_cast<std::size_t>(m)] = phi[m];
+  });
 }
 
 MinmodLimiter::MinmodLimiter() {

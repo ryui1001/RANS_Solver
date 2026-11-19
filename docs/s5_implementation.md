@@ -620,3 +620,63 @@ paired ABBA（node3・同一バイナリ env 切替・`newton` モード）:
 - `ctest --test-dir build` = 8/8 pass。
 - 計測 JSON: `results/S5/perf/task9/`・`ab_task9_*.json`・
   `results/S5/perf/task9/probe_timing_128x96.txt`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 11（プローブ駆動の追加発見）— VK リミッタのセル別 CSR 並列化（ビット一致・既定 ON）
+
+### 動機（Task 10 用のコスト分解プローブで発覚）
+
+Task 10（$Jv$ 接線線形化）の実装前に、1 残差評価（= FD matvec）の部品別実測
+（/tmp/opencode/task10_probe、perf_bench newton と同一構成 muscl/roe/κ=1/3・laminar・
+flat plate 128×96・RANS_THREADS=6・node3）を行うと、`compute_limiters`（VK）が
+**逐次ループのまま eval の 27.5%（3.29/11.98 ms）**を占めていた。流束 Roe は 17.9%
+で、B1 の当初想定（流束主体）と逆の偏りだった。
+
+### 実装
+
+- `VenkatakrishnanLimiter::compute_limiters` の (1) 近傍 min/max gather と
+  (2) 面毎 φ fmin 減約を、**追加順を直列版と完全一致させたセル別 CSR**
+  （内面昇順 → 周期ペア出現順 → 境界面昇順）に作り替え、セル単位 `parallel_for_heavy`
+  で並列化。fmin/fmax の適用順がセルごとに逐次版と同一なので**スレッド数非依存・
+  ビット一致**（Task 6/7 と同じ集約順序保全方式）。
+- CSR は 1 メッシュ 1 回構築（`ensure_cache` は pointer+n_cells+n_interior_faces
+  一致で再利用 — MusclReconstructor と同パターン）。
+- 初期化・η³ ループ（cbrt）も同ループに統合し、3 ループとも `parallel_for_heavy`
+  を使用。`parallel_for` の減スレッドヒューリスティクス（4096 件/スレッド）は
+  1728 セル級で 0 スレッド扱い→逐次となり CSR 間接化分だけ 2.7% 退行した
+  （48×36 newton で ABBA 全ラウンド 0.96–0.98× を実測して検出）。1 セルあたり
+  200–500 ns の中重量タスクは同ヒューリスティクスの想定外なので Task 9 の
+  `parallel_for_heavy`（ヒューリスティクス非適用・同じビット一致契約）へ寄せた。
+- `parallel_for_heavy` に std::function を迂回するテンプレート版を追加
+  （`parallel_for` の既存テンプレート版と同型。評価あたり 3 回の間接呼び出し回避）。
+
+### 数値一致
+
+- `ctest --test-dir build` = 8/8 pass（ゲートは記録済み固定チェックサム照合）。
+- perf_bench 4 条件（residual 64×48 / 128×64・lusgs 64×48・newton 48×36）の
+  residual/state checksum と L2 が before(HEAD `8e0f0e2`) ビルドと**ビット一致**。
+- ABBA paired 全ケース `checksum_equal = true`。
+
+### 速度実測（ABBA paired・node3・A=before / B=after・rounds 4）
+
+| ケース | median | min–max |
+|---|---|---|
+| residual 256×96 | **1.426×** | 1.391–1.521 |
+| newton 128×96 | **1.242×** | 1.225–1.246 |
+| residual 48×36 | **1.172×** | 0.930–1.224（1 ラウンドは外乱） |
+| newton 48×36 | **1.104×** | 1.005–1.189 |
+
+部品別（128×96・同一バイナリ probe・6 スレッド）: eval 合計 11.98 → 7.64 ms
+（**1.57×**）、limiter 3.29 → 0.60 ms（5.5×）、recon 全体 7.61 → 3.22 ms。
+
+### Task 10（B1）への影響（コストモデル更新）
+
+1 残差評価（128×96）の内訳は now: recon(勾配15+extrap) ≈ 2.62 ms (34%)、
+Roe 流束 ≈ 1.97 ms (26%)、limiter 0.60 ms (8%)、time_term 0.28 ms、粘性勾配 0.16 ms、
+BC 合計 ≈ 0.2 ms、プリミティブ 0.24 ms。B1 のハイブリッド $Jv$ は
+「流束 1 回 + 線形要素のみ」で理論上限 ~40% まで削れる設計だが、リミッタ並列化で
+end-to-end の主残存は recon 勾配+extrap と流束そのものに移った。
+
+### 検証・再現
+
+- probe 由来: `/tmp/opencode/task10_probe/`（非登録、breakdown_*.txt あり）。
+- 計測 JSON: `results/S5/perf/ab_task11_*.json`（非登録）。

@@ -56,4 +56,21 @@ inline void parallel_for(long long begin, long long end, F&& body) {
   for (long long i = 0; i < n; ++i) body(begin + i);
 }
 
+// parallel_for_heavy のテンプレート版（std::function 版と同一セマンティクス・
+// 減スレッドヒューリスティクス非適用）。
+template <typename F>
+inline void parallel_for_heavy(long long begin, long long end, F&& body) {
+  const long long n = end - begin;
+  if (n <= 0) return;
+#ifdef RANS_HAVE_OPENMP
+  const int nt = max_threads();
+  if (nt > 1) {
+#pragma omp parallel for schedule(static) num_threads(nt)
+    for (long long i = 0; i < n; ++i) body(begin + i);
+    return;
+  }
+#endif
+  for (long long i = 0; i < n; ++i) body(begin + i);
+}
+
 }  // namespace rans
