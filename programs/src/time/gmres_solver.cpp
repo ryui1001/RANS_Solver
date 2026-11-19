@@ -115,8 +115,12 @@ void GmresSolver::ensure_basis(std::size_t n_vecs, std::size_t n_unknowns) {
   // 再確保が必要なのは必要な範囲が初めて、または拡大したときだけ。
   if (vbuf_.size() < n_vecs * n_unknowns) vbuf_.assign(n_vecs * n_unknowns, 0.0);
   if (hbuf_.size() < n_vecs * n_vecs) hbuf_.assign(n_vecs * n_vecs, 0.0);
-  // 使い回しでも前回 solve の残値を Arnoldi 直交化に混ぜないため、使用範囲を必ず 0 クリアする。
-  std::fill(vbuf_.begin(), vbuf_.begin() + static_cast<std::ptrdiff_t>(n_vecs * n_unknowns), 0.0);
+  // vbuf_ の埋め直し 0 クリアは廃止（2026-11-19、n=61440・m=120 で約 59 MB/Newton 反復の無駄）。
+  // 正当性: solve() 内で v(0) は r/beta で全要素、v(k+1) は w*inv_hn で全要素を書き、
+  // 読み取り（matvec 入力・Arnoldi dot・解展開）は必ず現在の呼び出しの書き込み後。
+  // hn==0（Krylov 空間枯渇）では Givens 後 res=0 となり、未書き込みの v(k+1) を
+  // 読む前に内側ループが抜けるため旧データの混入は起きない。
+  // hbuf_ は h(i,k) の += 還元（reorth 複数 pass）が先頭 0 を要求するため 0 クリア維持。
   std::fill(hbuf_.begin(), hbuf_.begin() + static_cast<std::ptrdiff_t>(n_vecs * n_vecs), 0.0);
 }
 
