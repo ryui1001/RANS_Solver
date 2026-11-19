@@ -340,3 +340,18 @@ Expected: 全 `task6_t*.json` の `residual_checksum` と `state_checksum` が**
 - [ ] **Step 3: `jv_mode = HybridTangent` で `perf_bench --mode newton` の ms/step と matvec 数を記録**
 - [ ] **Step 4: 判定と記録**（既定 OFF を維持したまま、`docs/s5_implementation.md` に収束 step 数・残差履歴・ms/step の比較表を掲載。main の S5 確定後に既定化の是非を判断する）
 - [ ] **Step 5: コミット** `perf: add opt-in hybrid tangent-linear Jv kernel for Newton-Krylov`
+
+---
+
+## 計画外追加の実測結果（2026-11-19・詳細は `docs/s5_implementation.md`）
+
+- Task 11〜14（採用・push 済み）: VK リミッタ CSR 並列（`fbbe03a`）、GMRES 並列
+  サイズガード（`c9dea68`）、LU-SGS スイープ CSR＋周期面判定 O(P+B) 化（`8f3aeb1`・
+  lusgs 256×96 **1.87×**）、`kMinTasksPerThread` 4096→512（`ec53e8b`・小〜中メッシュ
+  1.07〜1.39×）。
+- Task 15 Roe 接線基底キャッシュ: ビット一致実装まで完了も ABBA で ±3% 未満＋
+  小メッシュ −2% 退行を実測 → **却下・revert**（HEAD 復帰・再検証済み）。
+- B3 波面 Line-SGS（opt-in）: レベル同期バリア ~1.3µs/レベル ≧ 1 レベル作業の実測で
+  256×96 級まで 0.56〜0.73× → **実装せず却下**（1024×192 級のみ 2.40×、規模移行時
+  に再評価）。
+- 残る unchecked は Task 10（1e-6 基準変更を伴うため人間の判断待ち）のみ。
