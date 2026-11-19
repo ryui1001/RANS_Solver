@@ -286,12 +286,12 @@ void VanAlbadaLimiter::compute_limiters(const Mesh& mesh,
       const double qc = prim_comp(prim[c], m);
       const double dext = (df >= 0.0) ? (q_max[idx] - qc) : (q_min[idx] - qc);
       const double eps2 = eb * dq_glob2[m];
-      constexpr double kRt = 1.5;
+      constexpr double kRt = 1.0;
       const double ab = std::fmax(0.0, dext * df);
       const double den = kRt * (df * df + eps2);
       const double t = (den > 0.0) ? std::fmin(1.0, (ab + kRt * eps2) / den) : 1.0;
       const double phi_f = t * t * (3.0 - 2.0 * t);
-      phi_out[idx] *= phi_f;
+      phi_out[idx] = std::fmin(phi_out[idx], phi_f);
     }
   };
 

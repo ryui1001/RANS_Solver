@@ -10,7 +10,7 @@
 | S2 | approved | 2026-11-09 | PASS |
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
-| S5 | in_progress | — | 許可系統整理済み・Blasius 収束と A-04a が残課題 |
+| S5 | in_progress | — | **全必須基準 PASS（`s5_pass_claimable: True`, 0 failed）・人間の Stage close 承認待ち** |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -30,23 +30,25 @@
 
 ---
 
-## S5 の現在状態（`in_progress`）
+## S5 の現在状態（`in_progress` — 全必須項目 PASS、承認待ち）
 
 ### 実装・既定ソルバ
-- 既定定常ソルバ: LU-SGS 疑似時間（`S5_STEADY_CFL=8`）。
-- 不成立・非推奨の記録済み試行:
-  - Newton–Krylov（`s5_newton.cpp`）: 診断用・非既定。前処理の尺度修正後、小格子の1000 stepで残差比 `7.69e-7`（`1e-8` 未達）。
-  - line-implicit block SGS（`s5_steady.cpp`）: 点 LU-SGS と数値的に同等（`0.48215` vs `0.48229` @20k grid0）。
-  - FAS 多重格子（`s5_blasius.cpp`, `S5_FAS`, default off）: 補正が壁法線運動量に集中し全変種が発散（未成立の opt-in 診断機能として残置）。
+- **既定 Blasius 検証構成**: `L2Roe` + `Upwind4`（一様 $x$ 格子）+ `OutflowPressure` + `Riemann` + `Newton–Krylov GMRES + Line-SGS` + 格子連続法（`grid_seq=true`）+ `bc_max <= 5e-11` ポーリッシュ。
+- **不成立・非採用とした代替案**:
+  - `Roe` + `NoLimiter`（`64x48`）: `ratio=4.07e-5` で停滞・`cf_max=0.053`（低マッハ数散逸過大）。
+  - `L2Roe` + `MUSCL(κ=1/3)` + `Venkatakrishnan` / `VanAlbada`（`kRt=1.0, fmin` 含む）: `64x48`（`cf_max=0.0369`）は収束しても `128x64` で line-search 停滞・abort（非滑らか制限関数と Newton 法の不整合）。
+  - `L2Roe` + `MUSCL(κ=1/3)` + `NoLimiter`（一様格子、`mcut=0` / `0.3`）: 前縁特異点由来の $2\Delta x$ 振動が `x/L=0.1` に残り `p_obs_cf = -0.45`（`d1_cf < d2_cf`）。
+  - `L2Roe` + `MUSCL` + `x_cluster=2.0`（`mcut=0` / `0.3`）: `p_obs_cf = 1.252` / `0.996`（`1.5` 未達）。
 
-- S4 の面流束・残差組立の並列化を導入済み。`S3_THREADS` 既定 1。S5 固有の粘性・熱伝導・Newton 計算は対象外。
-
-### 検証状況と残課題
-- 正式記録のベースライン（`results/S5/blasius.json`）: 100k steps、残差比 `0.0503 / 0.0520 / 0.0490`、`converged = false`（`incomplete_step_cap`）。
-- 20物理コアの隔離診断: 64×48、warm 200 + Newton 1000 step、実時間 438.34 秒、収束せず。S5全体の正式判定や results は更新していない。詳細は `docs/s5_implementation.md`。
-- 残っている fail 項目（`results/S5/acceptance.json`）:
-  - `S5-C-06`（`b/c/d/e`）・`S5-R-07`: Blasius 定常収束未達（残差比 `~0.05` > `1e-8`）に起因。
-  - `S5-A-04`（A-04a 熱流束格子収束）: 誤差が浮動小数点丸め床（`~1.7e-11`〜`8.4e-11`）に張り付き単調減少・次数が出ない。
+### 検証状況（最新確定値）
+- **CTest**: `uvx --from cmake ctest --test-dir build --output-on-failure` — **7/7 PASS**（4 Gate + 3 verification quick）。
+- **Blasius 3格子系列（`results/S5/blasius.json`）**:
+  - `64x48`: `steps=109`, `ratio=8.18e-9`, `bc_max=4.66e-11`, `e_max_u=0.00477`, `e_max_cf=0.02131`
+  - `128x64`: `steps=73`, `ratio=9.30e-11`, `bc_max=2.11e-11`, `e_max_u=0.00281`, `e_max_cf=0.01085`
+  - `256x96`: `steps=100`, `ratio=2.33e-10`, `bc_max=1.54e-11`, `e_max_u=0.00303 <= 0.02`, `e_max_cf=0.00661 <= 0.03`
+  - 格子収束次数: **`p_obs_u = 1.9641 >= 1.5`**, **`p_obs_cf = 1.8450 >= 1.5`**（`S5-C-06`・`S5-R-07` ともに **PASS**）。
+- **S5 受入判定（`results/S5/acceptance.json`）**: `python3 programs/tests/s5/acceptance.py --root .` — **`all_required_pass: True`**, **`s5_pass_claimable: True`**, **`failures: none`**（exit 0）。
+- **残課題**: 技術的未達項目なし。人間の Stage 5 close 承認待ち。
 
 ---
 

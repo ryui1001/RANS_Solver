@@ -31,6 +31,10 @@ inline void validate_roe_params(const RoeParams& params) {
     throw SolverError(ErrCode::InvalidParameter,
                       "Roe entropy_fix_coeff must be finite and >= 0");
   }
+  if (!std::isfinite(params.mach_cut) || params.mach_cut < 0.0 || params.mach_cut > 1.0) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "Roe mach_cut must be finite and in [0, 1]");
+  }
 }
 
 template <bool LowMach>
@@ -100,7 +104,8 @@ inline Flux5 roe_kernel(const IdealGas& gas, const Conservative& L,
   if constexpr (LowMach) {
     const double qL_mag = std::sqrt(wL.u * wL.u + wL.v * wL.v + wL.w * wL.w);
     const double qR_mag = std::sqrt(wR.u * wR.u + wR.v * wR.v + wR.w * wR.w);
-    const double z = std::fmin(1.0, std::fmax(qL_mag / wL.a, qR_mag / wR.a));
+    const double z = std::fmin(
+        1.0, std::fmax(params.mach_cut, std::fmax(qL_mag / wL.a, qR_mag / wR.a)));
     dun_wave = z * dun;
   }
 

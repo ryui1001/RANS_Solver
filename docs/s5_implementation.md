@@ -1,5 +1,48 @@
 # S5 実装・検証記録
 
+## 2026-11-19: S5 Blasius S5-C-06 / S5-R-07 突破と全項目 PASS 達成
+
+### 課題と原因の切り分け
+- `L2Roe` + `MUSCL(κ=1/3)` + `OutflowPressure` + `Riemann` + `Newton–Krylov Line-SGS` において、残る未達項目は `S5-C-06c`（および制限関数停滞に起因する `S5-C-06b/d/e`, `S5-R-07`）であった。
+- **制限関数あり（`Venkatakrishnan` / `VanAlbada`）**:
+  - `Venkatakrishnan` は `64x48` step 23 で `ratio=0.2633` にて line-search 停滞・abort。
+  - `VanAlbada`（`kRt=1.0`, `std::fmin` 修正後）は `64x48` で収束するものの（`mcut=0.0`: `113 steps`, `cf_max=0.03695`、`mcut=0.3`: `67 steps`, `cf_max=0.03862`）、`128x64`（`mcut=0.3`）の `step=43`（`ratio=2.80e-7`）で Newton line search が停滞・abort した。
+- **制限関数なし（`MUSCL(κ=1/3) + NoLimiter`）**:
+  - 全3格子で `residual_ratio <= 1e-8` まで収束するが、前縁 `x=0`（`SlipWall`→`NoSlipWall` 特異点）直後の壁面 $C_p$ に $2\Delta x$ 偶奇振動が残り、`x/L=0.1` で `64x48` と `128x64` が誤差相殺・逆位相となるため `d1_cf < d2_cf`（`p_obs_cf = -0.35`〜`-0.45`）となった。
+  - `RoeParams::mach_cut`（`0.15` / `0.20` / `0.30` / `0.50`）による低マッハ数散逸下限や、`FlatPlateSpec::x_cluster=2.0` による前縁格子集中を併用検証した結果を下表に示す。
+
+### 手法比較表（Blasius `64x48 → 128x64 → 256x96`・`Newton-Krylov Line-SGS`）
+
+| 構成（Flux / Recon / Limiter / Option） | 3格子収束 | `256x96` `u_e_max` | `256x96` `cf_e_max` | `p_obs_u` | `p_obs_cf` | `S5-C-06` 判定 |
+|---|---|---|---|---|---|---|
+| `Roe` + `MUSCL` + `NoLimiter`（64×48単体） | `ratio=4.07e-5` 停滞 | (64×48: `0.02589`) | (64×48: `0.05305`) | — | — | — |
+| `L2Roe` + `MUSCL` + `VanAlbada` (`kRt=1, fmin`, `mcut=0.3`) | `128x64` abort (`2.80e-7`) | — | — | — | — | FAIL |
+| `L2Roe` + `MUSCL` + `NoLimiter` (`mcut=0.0`, 一様 $x$) | 全3格子収束 | `0.00335` | `0.00551` | `~2.42` | `< 0` (`d1<d2` @0.1) | FAIL (`C-06c`) |
+| `L2Roe` + `MUSCL` + `NoLimiter` (`mcut=0.3`, 一様 $x$) | 全3格子収束 | `0.00307` | `0.01036` | `1.8624` | `-0.4530` | FAIL (`C-06c`) |
+| `L2Roe` + `MUSCL` + `NoLimiter` (`x_cluster=2.0`) | 全3格子収束 | `0.00422` | `0.00516` | `1.2176` | `1.2519` | FAIL (`C-06c`) |
+| `L2Roe` + `MUSCL` + `NoLimiter` (`mcut=0.3, x_cluster=2.0`) | 全3格子収束 | `0.00302` | `0.00763` | `2.3713` | `0.9958` | FAIL (`C-06c`) |
+| **`L2Roe` + `Upwind4`（`mcut=0.0`, 一様 $x$・採用）** | **全3格子収束** | **`0.00303`** | **`0.00661`** | **`1.9641`** | **`1.8450`** | **PASS** |
+
+### 採用手法（`L2Roe` + `Upwind4`）の確定実測値
+- 既存の `Upwind4Reconstructor`（4次精度風上再構成）を Blasius 検証の既定（`blasius_verification.cpp` の `recon_mode = "upwind4"`）とし、`RoeParams::mach_cut`（既定 `0.0`）および検証 CLI オプション `--mcut`, `--x-cluster` を整理した（`slope_limiter.cpp` の `kRt=1.0, std::fmin` 修正は `s4_muscl_gate` PASS を維持）。
+- 一様 $x$ 格子・`mcut=0.0` のまま、3格子とも残差比 `<= 1e-8` および境界保存会計 `<= 1e-10` を達成した：
+  - `64x48`: `steps=109`, `ratio=8.184e-9`, `bc_max=4.663e-11`, `e_max_u=0.004771`, `e_max_cf=0.021305`, `wall=393.6s`
+  - `128x64`: `steps=73`, `ratio=9.303e-11`, `bc_max=2.113e-11`, `e_max_u=0.002808`, `e_max_cf=0.010851`, `wall=879.2s`
+  - `256x96`: `steps=100`, `ratio=2.332e-10`, `bc_max=1.545e-11`, `e_max_u=0.003032 (e_L2=0.001172)`, `e_max_cf=0.006613 (e_L2=0.004862)`, `wall=3769.5s`
+  - `S5-C-06c`: `u_self_diff = [0.005269, 0.002011]` (`p_obs_u = 1.9641`), `cf_self_diff = [4.941e-5, 1.999e-5]` (`p_obs_cf = 1.8450`)。
+- `python3 programs/tests/s5/acceptance.py --root .`：`all_required_pass: True`, `s4_blocked: False`, `s5_pass_claimable: True`, `failures: none`（exit 0）。
+
+### 再現コマンド
+```bash
+make -C build -j$(nproc)
+uvx --from cmake ctest --test-dir build --output-on-failure
+./build/blasius_verification --acceptance --no-field --steps 300 --out results/S5/blasius.json
+python3 programs/tests/s5/acceptance.py --root .
+./build/blasius_verification --out results/S5/blasius_field.json
+uv run --project programs/tools python programs/tools/plot_blasius.py results/S5/blasius.json --out results/S5/blasius_diagnostic.png
+uv run --project programs/tools python programs/tools/plot_blasius_field.py results/S5/blasius_field.json --out results/S5/blasius_field.png
+```
+
 ## 2026-11-17: criteria 合格に向けた修正・検証の高速化整理
 
 ### 位置付け・背景

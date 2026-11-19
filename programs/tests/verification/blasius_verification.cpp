@@ -50,9 +50,13 @@ namespace {
 using namespace rans;
 using namespace rans::verif;
 
-std::unique_ptr<InviscidFlux> make_flux(const std::string& mode) {
+std::unique_ptr<InviscidFlux> make_flux(const std::string& mode, double mach_cut = 0.0) {
   if (mode == "roe") return std::make_unique<RoeFlux>();
-  if (mode == "l2roe") return std::make_unique<LowMachRoeFlux>();
+  if (mode == "l2roe") {
+    RoeParams p;
+    p.mach_cut = mach_cut;
+    return std::make_unique<LowMachRoeFlux>(p);
+  }
   if (mode == "rusanov") return std::make_unique<RusanovFlux>();
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
 }
@@ -97,6 +101,7 @@ std::unique_ptr<Reconstructor> make_recon(const std::string& mode,
 
 double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas,
                               const std::string& flux_mode,
+                              double mach_cut,
                               const std::string& recon_mode,
                               const std::string& limiter_mode,
                               double recon_kappa,
@@ -114,7 +119,7 @@ double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas,
   bcs.add("symmetry", std::make_unique<SlipWallBc>());
   EquationSystem eq(
       std::make_unique<InviscidTerm>(make_recon(recon_mode, limiter_mode, recon_kappa),
-                                     make_flux(flux_mode)),
+                                     make_flux(flux_mode, mach_cut)),
       std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(m),
                                     std::make_unique<ConstantViscosity>(c.mu),
                                     std::make_unique<LaminarModel>()),
@@ -144,18 +149,22 @@ struct GridSeed {
 };
 
 BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const IdealGas& gas,
-                               const std::string& flux_mode, const std::string& visc_mode,
+                               const std::string& flux_mode, double mach_cut,
+                               const std::string& visc_mode,
                                const std::string& recon_mode, const std::string& limiter_mode,
                                double recon_kappa, FarfieldMode ff_mode, InflowMode in_mode,
-                               const std::string& solver_mode, double cfl, long long max_steps,
-                               long long warm_steps, const GridSeed* coarse_seed, GridSeed* out_seed) {
+                               const std::string& solver_mode, double cfl, double x_cluster,
+                               long long max_steps, long long warm_steps,
+                               const GridSeed* coarse_seed, GridSeed* out_seed) {
   BlasiusGridResult r;
   r.nx = nx;
   r.ny = ny;
+  r.x_cluster = x_cluster;
   const std::vector<double> eta = blasius_eta_nodes(ny);
   const double scale = std::sqrt(2.0 * c.nu * c.L / c.U);
   Mesh mesh = FlatPlateGenerator(
-      {.nx = nx, .ny = ny, .nz = 1, .L = c.L, .U = c.U, .nu = c.nu, .eta = eta}).build();
+      {.nx = nx, .ny = ny, .nz = 1, .L = c.L, .U = c.U, .nu = c.nu,
+       .x_cluster = x_cluster, .eta = eta}).build();
   r.n_cells = mesh.n_cells;
   r.cfl_used = cfl;
   r.wall_eta1 = 0.5 * (eta[0] + eta[1]);
@@ -190,7 +199,7 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
     const ViscousTerm* vptr = visc.get();
     EquationSystem eq(
         std::make_unique<InviscidTerm>(make_recon(recon_mode, limiter_mode, recon_kappa),
-                                       make_flux(flux_mode)),
+                                       make_flux(flux_mode, mach_cut)),
         std::move(visc), nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(cfl));
     return {std::move(eq), vptr};
   };
@@ -308,11 +317,13 @@ int main(int argc, char** argv) {
   bool emit_field = true;
   std::string visc_mode = "constant";
   std::string flux_mode = "l2roe";
-  std::string recon_mode = "muscl";
+  std::string recon_mode = "upwind4";
   std::string limiter_mode = "va";
   std::string farfield_mode_str = "outflow_pressure";
   std::string inflow_mode_str = "riemann";
   double recon_kappa = 1.0 / 3.0;
+  double mach_cut = 0.0;
+  double x_cluster = 0.0;
   std::string solver_mode = "newton";
   std::string dataset_dir;
   std::string out_path;
@@ -330,6 +341,8 @@ int main(int argc, char** argv) {
     else if (arg == "--no-grid-seq") { grid_seq = false; }
     else if (arg == "--viscosity" && i + 1 < argc) visc_mode = argv[++i];
     else if (arg == "--flux" && i + 1 < argc) flux_mode = argv[++i];
+    else if (arg == "--mcut" && i + 1 < argc) mach_cut = std::stod(argv[++i]);
+    else if (arg == "--x-cluster" && i + 1 < argc) x_cluster = std::stod(argv[++i]);
     else if (arg == "--recon" && i + 1 < argc) recon_mode = argv[++i];
     else if (arg == "--limiter" && i + 1 < argc) limiter_mode = argv[++i];
     else if (arg == "--farfield" && i + 1 < argc) farfield_mode_str = argv[++i];
@@ -368,8 +381,8 @@ int main(int argc, char** argv) {
       GridSeed next_seed;
       const long long w = (gi == 0 || !has_seed) ? warm : 0;
       BlasiusGridResult gr = run_one_grid(
-          series[gi][0], series[gi][1], c, gas, flux_mode, visc_mode, recon_mode, limiter_mode,
-          recon_kappa, ff_mode, in_mode, solver_mode, cfl, steps, w,
+          series[gi][0], series[gi][1], c, gas, flux_mode, mach_cut, visc_mode, recon_mode,
+          limiter_mode, recon_kappa, ff_mode, in_mode, solver_mode, cfl, x_cluster, steps, w,
           (grid_seq && has_seed) ? &seed : nullptr,
           grid_seq ? &next_seed : nullptr);
       std::cerr << "Blasius " << gr.nx << "x" << gr.ny << " solver=" << gr.solver
@@ -389,8 +402,8 @@ int main(int argc, char** argv) {
       grids.push_back(std::move(gr));
     }
     const double fs_rel =
-        measure_freestream_rel(c, gas, flux_mode, recon_mode, limiter_mode, recon_kappa,
-                               ff_mode, in_mode);
+        measure_freestream_rel(c, gas, flux_mode, mach_cut, recon_mode, limiter_mode,
+                               recon_kappa, ff_mode, in_mode);
     std::string scheme_cap = "Rusanov";
     if (flux_mode == "roe") scheme_cap = "Roe";
     else if (flux_mode == "l2roe") scheme_cap = "L2Roe";
@@ -409,8 +422,9 @@ int main(int argc, char** argv) {
   std::vector<BlasiusGridResult> single;
   GridSeed single_seed;
   single.push_back(run_one_grid(
-      nx, ny, c, gas, flux_mode, visc_mode, recon_mode, limiter_mode, recon_kappa, ff_mode,
-      in_mode, solver_mode, cfl, steps, warm, nullptr, emit_field ? &single_seed : nullptr));
+      nx, ny, c, gas, flux_mode, mach_cut, visc_mode, recon_mode, limiter_mode, recon_kappa,
+      ff_mode, in_mode, solver_mode, cfl, x_cluster, steps, warm, nullptr,
+      emit_field ? &single_seed : nullptr));
   const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, single);
   const BlasiusGridResult& r = single[0];
   std::ostringstream js;
