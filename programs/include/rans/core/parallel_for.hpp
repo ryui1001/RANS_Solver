@@ -27,9 +27,14 @@
 
 namespace rans {
 
-// 1 件あたり ~0.1µs 規模のタスクでは OpenMP チーム作成（数µs）が勝つため、
+// 1 件あたり ~10-50ns 規模（面・セル単位の流束/勾配/リミッタ）を想定した定数。
 // 1 スレッドあたりの割当がこれを下回るならスレッド数を減らす（結果は非依存で同じ）。
-inline constexpr long long kMinTasksPerThread = 4096;
+// 4096 → 512 の根拠（2026-11-19 ABBA・node3・bit 一致確認済み）: 4096 では
+// 64×48 級（面 6080・セル 3072）が逐次扱いになり小メッシュで OpenMP の元本化が
+// 遅れていた。実測 median
+// lusgs 64×48 1.388×・48×36 1.139×・residual 48×36 1.166×・newton 48×36 1.075×、
+// 大メッシュ（256×96）は中立（rounds の交代外乱のみ・同一コード経路で確認）。
+inline constexpr long long kMinTasksPerThread = 512;
 
 int max_threads();
 void set_thread_env(int n_threads);
