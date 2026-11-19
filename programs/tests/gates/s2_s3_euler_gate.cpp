@@ -19,6 +19,7 @@
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
+#include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
 #include "rans/mesh/box_generator.hpp"
@@ -87,6 +88,7 @@ int main() {
   RusanovFlux rusanov;
   RoeFlux roe;
   LowMachRoeFlux l2roe;
+  AusmFlux ausm;
 
   // 1. Flux skew-symmetry F(qL, qR, n) == -F(qR, qL, -n) & non-positive rejection
   const Primitive wL{1.2, 40.0, -15.0, 8.0, 101325.0, 0.0, 0.0};
@@ -99,7 +101,8 @@ int main() {
 
   for (const InviscidFlux* f : {static_cast<const InviscidFlux*>(&rusanov),
                                 static_cast<const InviscidFlux*>(&roe),
-                                static_cast<const InviscidFlux*>(&l2roe)}) {
+                                static_cast<const InviscidFlux*>(&l2roe),
+                                static_cast<const InviscidFlux*>(&ausm)}) {
     const Flux5 fp = f->evaluate_single(gas, qL, qR, n_pos, area);
     const Flux5 fm = f->evaluate_single(gas, qR, qL, n_neg, area);
     GATE_CHECK(std::fabs(fp.mass + fm.mass) <= 1e-13 * std::fmax(1.0, std::fabs(fp.mass)));
@@ -111,6 +114,20 @@ int main() {
     bool caught = false;
     try {
       (void)f->evaluate_single(gas, {-0.5, 0.0, 0.0, 0.0, 100.0}, qR, n_pos, area);
+    } catch (const SolverError& e) {
+      caught = (e.code == ErrCode::NonPositiveState);
+    }
+    GATE_CHECK(caught);
+  }
+
+  // AUSM: 負圧入力は NonPositiveState を送出（負密度は上のループで既存検査・Review Focus 1）
+  {
+    const Conservative qP = gas.to_conservative(Primitive{1.0, 0.0, 0.0, 0.0, 101325.0, 0.0, 0.0});
+    const Conservative qN{1.0, 0.0, 0.0, 0.0, -1.0};  // v=0・ρE<0 → p=(γ-1)ρE<0（to_conservative は p 検証で通らない）
+    const double nx[3] = {1.0, 0.0, 0.0};
+    bool caught = false;
+    try {
+      (void)ausm.evaluate_single(gas, qP, qN, nx, 1.0);
     } catch (const SolverError& e) {
       caught = (e.code == ErrCode::NonPositiveState);
     }
@@ -142,7 +159,7 @@ int main() {
   ResidualWorkspace ws;
   ws.resize(box.n_cells, static_cast<long long>(box.faces.size()));
 
-  for (int scheme = 0; scheme < 3; ++scheme) {
+  for (int scheme = 0; scheme < 4; ++scheme) {
     BoundarySet bcs;
     bcs.add("ymin", std::make_unique<SlipWallBc>());
     bcs.add("ymax", std::make_unique<SlipWallBc>());
@@ -150,7 +167,8 @@ int main() {
     std::unique_ptr<InviscidFlux> flux_ptr;
     if (scheme == 0) flux_ptr = std::make_unique<RusanovFlux>();
     else if (scheme == 1) flux_ptr = std::make_unique<RoeFlux>();
-    else flux_ptr = std::make_unique<LowMachRoeFlux>();
+    else if (scheme == 2) flux_ptr = std::make_unique<LowMachRoeFlux>();
+    else flux_ptr = std::make_unique<AusmFlux>();  // scheme 3: 周期面あり box（周期ペア経路込みで厳密 0）
     EulerGateSystem sys(
         std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(), std::move(flux_ptr)),
         std::move(bcs), std::make_unique<UniformTimeTerm>(0.5));

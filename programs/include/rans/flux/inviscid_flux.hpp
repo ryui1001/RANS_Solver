@@ -6,7 +6,7 @@
 //    - class rans::InviscidFlux: compute_faces() (Batch-Loop), evaluate_single()
 //    - physical_inviscid_flux(): F(Q)·ΔS = (ρv_n, ρuv_n + pS_x, ..., (ρE+p)v_n)
 //    - face_convective_spec_rad(): λ_inv = max(|v_L·n|+a_L, |v_R·n|+a_R) |ΔS|
-//    - class rans::AusmFlux, class rans::ShusFlux (将来拡張枠)
+//    - class rans::ShusFlux (将来拡張枠・未実装例外)。AUSM 系は rans/flux/ausm_flux.hpp へ移設
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.1, §4.2, §5, §7.1
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.2
@@ -44,21 +44,7 @@ class InviscidFlux {
       const double n[3], double area, double* spec_rad_out = nullptr) const = 0;
 };
 
-// Future API placeholders (throw ErrCode::InvalidParameter if instantiated).
-class AusmFlux final : public InviscidFlux {
- public:
-  AusmFlux();
-  void compute_faces(const Mesh& mesh, const IdealGas& gas,
-                     std::span<const Conservative> qL,
-                     std::span<const Conservative> qR,
-                     std::span<const Primitive> wL,
-                     std::span<const Primitive> wR,
-                     ResidualWorkspace& ws) const override;
-  Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
-                        const Conservative& qR, const double n[3],
-                        double area, double* spec_rad_out = nullptr) const override;
-};
-
+// Future API placeholder (throws ErrCode::InvalidParameter if instantiated).
 class ShusFlux final : public InviscidFlux {
  public:
   ShusFlux();

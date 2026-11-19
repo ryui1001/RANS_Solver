@@ -38,6 +38,7 @@ add_library(rans_solver_lib STATIC
   src/flux/inviscid_flux.cpp
   src/flux/rusanov_flux.cpp
   src/flux/roe_flux.cpp
+  src/flux/ausm_flux.cpp
   src/recon/slope_limiter.cpp
   src/recon/reconstructor.cpp
   src/bc/boundary_condition.cpp

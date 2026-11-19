@@ -4,7 +4,7 @@
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - physical_inviscid_flux(): F(Q)·ΔS
 //    - face_convective_spec_rad(): λ_inv = max(|v_L·n|+a_L, |v_R·n|+a_R) |ΔS|
-//    - AusmFlux / ShusFlux: 未実装例外送出
+//    - ShusFlux: 未実装例外送出（AUSM 系は ausm_flux.cpp へ移設済み）
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.1, §5, §7.1
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.2
@@ -36,19 +36,6 @@ double face_convective_spec_rad(const Primitive& wL, const Primitive& wR,
     throw SolverError(ErrCode::NonFiniteState, "non-finite convective wave speed");
   }
   return wave * area;
-}
-
-AusmFlux::AusmFlux() {
-  throw SolverError(ErrCode::InvalidParameter, "AusmFlux is not implemented yet");
-}
-void AusmFlux::compute_faces(const Mesh&, const IdealGas&, std::span<const Conservative>,
-                             std::span<const Conservative>, std::span<const Primitive>,
-                             std::span<const Primitive>, ResidualWorkspace&) const {
-  throw SolverError(ErrCode::InvalidParameter, "AusmFlux is not implemented yet");
-}
-Flux5 AusmFlux::evaluate_single(const IdealGas&, const Conservative&, const Conservative&,
-                                const double[3], double, double*) const {
-  throw SolverError(ErrCode::InvalidParameter, "AusmFlux is not implemented yet");
 }
 
 ShusFlux::ShusFlux() {
