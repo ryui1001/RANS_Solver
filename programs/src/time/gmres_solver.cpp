@@ -98,9 +98,11 @@ void GmresSolver::axpy(double a, std::span<const double> x, std::vector<double>&
 }
 
 // Task 8: 要素別書き込みのみなので並列化しても直列とビット一致（スレッド数非依存）。
+// dot と同じサイズガード: n が小さいと OpenMP 領域オーバヘッドが上回る
+// （48×36・n=8640 で axpy のみ並列化が 0.81× 退行を実測 → ガード対象に含める）。
 void GmresSolver::axpy(double a, std::span<const double> x, std::vector<double>& y,
                        bool parallel) {
-  if (!parallel) return axpy(a, x, y);
+  if (!parallel || x.size() < kDotMinParallel) return axpy(a, x, y);
   parallel_for(0, static_cast<long long>(x.size()), [&](long long i) {
     const std::size_t ui = static_cast<std::size_t>(i);
     y[ui] += a * x[ui];
@@ -139,7 +141,7 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
   while (res_out.matvecs < max_iter && beta > cfg.tol * beta0) {
     const int m = std::min(restart, max_iter - res_out.matvecs);
     ensure_basis(static_cast<std::size_t>(m) + 1, n);
-    if (par) {
+    if (par && n >= kDotMinParallel) {
       parallel_for(0, static_cast<long long>(n), [&](long long i) {
         const std::size_t ui = static_cast<std::size_t>(i);
         v(0)[ui] = r_[ui] / beta;
@@ -173,7 +175,7 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
       if (hn > 0.0) {
         const double inv_hn = 1.0 / hn;
         double* vnext = v(static_cast<std::size_t>(k) + 1);
-        if (par) {
+        if (par && n >= kDotMinParallel) {
           parallel_for(0, static_cast<long long>(n), [&](long long i) {
             const std::size_t ui = static_cast<std::size_t>(i);
             vnext[ui] = w_[ui] * inv_hn;
@@ -219,7 +221,7 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
     }
 
     matvec(ysol_, r_);
-    if (par) {
+    if (par && n >= kDotMinParallel) {
       parallel_for(0, static_cast<long long>(n), [&](long long i) {
         const std::size_t ui = static_cast<std::size_t>(i);
         r_[ui] = b[ui] - r_[ui];
