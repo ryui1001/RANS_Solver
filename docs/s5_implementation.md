@@ -981,3 +981,28 @@ main 統合（`b788fe0`）に伴いビット一致契約を解除（Gate の相�
 
 検証（1 回のみ）: `ctest` 8/8 pass（s5_navier_gate・blasius_verification_quick 含む）。
 計測 JSON: `results/S5/perf/ab_p1_newton{128,48}.json`（非登録）。
+
+## 2026-11-19 バッチ2: 評価ごとの周期的ペアループの並列化
+
+対象：各 `eq.evaluate()` で実行される残りの逐次的な `for (const PeriodicPair& pp : ...)` ループ（ニュートンステップあたり約106個のmatvecs、LUSGSスイープごとにも1回）。ベンチメッシュにはスパン方向（z）の周期的なペアがあるため、これらのループはホットパス上にある。
+
+変更済み（4ファイルで5ループ）：
+
+- `programs/src/flux/roe_flux.cpp`: 周期的な Roe/L2Roe フラックスループ（1イテレーションあたり `roe_kernel<LowMach>` を使用し、try/catch + `atomic_flag` + `exception_ptr` による再スローを行い、内部ループパターンに準拠）。
+- `programs/src/flux/rusanov_flux.cpp`: 両方の周期的ループ（`RusanovFlux::compute_faces` と `CentralFlux::compute_faces`）。
+- `programs/src/recon/reconstructor.cpp`: `FirstOrderReconstructor` の周期的な面状態コピーと `MusclReconstructor` の周期的な外挿（書き込みはすべて `face_a` のみへ）。
+- `programs/src/terms/viscous_term.cpp`: 周期的な粘性流束と `face_spec_rad +=` の更新（縮退ペアの `continue` がラムダ式内で `return` になった）。
+
+安全性に関する主張：各周期的なペアは、互いに素かつ内部面とも素である自身の `face_a`/`face_b` インデックスのみを書き込み、また各ペアの値は他のどのペアにも依存しないため、スレッド数に関わらず結果は同一となる。`accumulate_*_to_cells` におけるセルの集約順序は変更されない。
+
+本バッチから除外：メッシュごとに1回実行されるコールド構築システム（slope-limiter CSRビルド、ls_stencilビルド、lusgs `ensure_cache`、ワークスペース集約） — 評価ごとのコストは発生しない。
+
+測定結果（ABBA、第3ラウンド、node3; A = バッチ1のバイナリ `84af5fe`、B = バッチ2）：
+
+| ケース | 中央値 | A → B |
+|---|---|---|
+| newton 128×96 プロダクションパス (`--flux l2roe --recon muscl_va`) | **1.130×** [1.06–1.36] | 1208 → 1070 ms/step |
+| lusgs 128×96 | **1.179×** [1.17–1.29] | 16.1 → 12.7 ms/step |
+
+検証（1回実行）: `ctest` 8/8 パス（s1/s2_s3/s4/s5 のすべての演習用周期メッシュをパス）。
+計測 JSON: `results/S5/perf/ab_p2_newton128_prod.json`, `results/S5/perf/ab_p2_lusgs128.json`（未登録）。

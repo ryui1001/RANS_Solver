@@ -197,16 +197,27 @@ void compute_faces_impl(const Mesh& mesh, const IdealGas& gas,
   if (eptr) std::rethrow_exception(eptr);
 
   // 周期ペアは face_a 側の流束のみ保存（セル寄与は集約側で 1 度ずつ対応付け）。
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    const std::size_t ia = static_cast<std::size_t>(pp.face_a);
-    const std::size_t ib = static_cast<std::size_t>(pp.face_b);
-    const FaceGeom& fa = mesh.faces[ia];
-    double spec = 0.0;
-    const Flux5 f = roe_kernel<LowMach>(gas, qL[ia], qR[ia], wL[ia], wR[ia],
-                                        fa.normal, fa.area, params, &spec);
-    ws.face_spec_rad[ia] = spec;
-    ws.face_spec_rad[ib] = spec;
-    ws.face_flux[ia] = f;
+  // ペアは各自の face インデックスのみへ書く（互いに素）ので並列化しても値は同一。
+  {
+    std::atomic_flag failed_p = ATOMIC_FLAG_INIT;
+    std::exception_ptr eptr_p;
+    parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
+      const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
+      const std::size_t ia = static_cast<std::size_t>(pp.face_a);
+      const std::size_t ib = static_cast<std::size_t>(pp.face_b);
+      const FaceGeom& fa = mesh.faces[ia];
+      double spec = 0.0;
+      try {
+        const Flux5 f = roe_kernel<LowMach>(gas, qL[ia], qR[ia], wL[ia], wR[ia],
+                                            fa.normal, fa.area, params, &spec);
+        ws.face_flux[ia] = f;
+      } catch (...) {
+        if (!failed_p.test_and_set()) eptr_p = std::current_exception();
+      }
+      ws.face_spec_rad[ia] = spec;
+      ws.face_spec_rad[ib] = spec;
+    });
+    if (eptr_p) std::rethrow_exception(eptr_p);
   }
 
   // pass 2: セル集約（各セルの加算順は従来の面優先順と同一 → スレッド数非依存・ビット一致）。

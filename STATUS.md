@@ -41,7 +41,8 @@
   - `L2Roe` + `MUSCL` + `x_cluster=2.0`（`mcut=0` / `0.3`）: `p_obs_cf = 1.252` / `0.996`（`1.5` 未達）。
 
 ### 計算高速化統合（`s5-dev` マージ＋新規部品への横展開完了・2026-11-19）
-- **`s5-dev` 統合内容**: Task 1〜9 完了（既定ビット一致、GMRES 並列・Line-SGS 列並列は opt-in）、VK リミッタのセル別 CSR 並列化、LU-SGS スイープ CSR 化＋周期面判定 $O(P+B)$ 化、`parallel_for` 閾値 `4096→512`（採用 13 / 却下 3〔Task 10・Task 15・B3〕 / 中止 1〔Task 10〕）。
+- **`s5-dev` 統合内容**: Task 1〜9 完了（GMRES 並列・Line-SGS 列並列は main 統合後に既定 ON へ転換、下記 Batch 1 参照）、VK リミッタのセル別 CSR 並列化、LU-SGS スイープ CSR 化＋周期面判定 $O(P+B)$ 化、`parallel_for` 閾値 `4096→512`（採用 13 / 却下 3〔Task 10・Task 15・B3〕 / 中止 1〔Task 10〕）。
+- **マージ後の高速化 (2026-11-19, bit-match コントラクト終了; 数値 PASS は Gate の相対許容誤差により保証)**: バッチ1では GMRES 並列リダクションと Line-SGS 列並列をデフォルトの ON に切り替え (`RANS_GMRES_PARALLEL=0` / `RANS_LINE_PARALLEL=0` で無効化; Newton 128×96 で **1.369×** を計測)。バッチ2では flux/recon/viscous における評価ごとの 5 つの周期ペアループを並列化 (Newton 128×96 プロダクションパス `l2roe+muscl_va` でさらに **1.130×**, 1208 → 1070 ms/step; lusgs 128×96 **1.179×**)。
 - **新規部品への同等高速化適用**:
   - `LowMachRoeFlux`: `compute_faces_impl<bool LowMach>` テンプレートにより `wL/wR` 再利用＋2-pass `parallel_for`＋例外退避＋固定順集約を適用（ループ内分岐ゼロ）。
   - `VanAlbadaLimiter`: `VenkatakrishnanLimiter` と `LimiterCsrCache`／`ensure_limiter_csr`／`gather_neighbour_minmax` を共有し、メッシュ毎 CSR 構築（非周期境界面除外）・固定チャンク `g_min/g_max` 並列還元・メンバ作業領域再利用（毎ステップ確保ゼロ）・ビット一致を達成。

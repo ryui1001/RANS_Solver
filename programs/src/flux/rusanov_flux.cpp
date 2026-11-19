@@ -112,16 +112,27 @@ void RusanovFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
   });
   if (eptr) std::rethrow_exception(eptr);
 
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    const std::size_t ia = static_cast<std::size_t>(pp.face_a);
-    const std::size_t ib = static_cast<std::size_t>(pp.face_b);
-    const FaceGeom& fa = mesh.faces[ia];
-    double spec = 0.0;
-    const Flux5 f = rusanov_kernel(gas, qL[ia], qR[ia], wL[ia], wR[ia],
-                                   fa.normal, fa.area, speed_safety_, &spec);
-    ws.face_spec_rad[ia] = spec;
-    ws.face_spec_rad[ib] = spec;
-    ws.face_flux[ia] = f;
+  // 周期ペア（互いに素な face へ書くため並列化可・値は同一）。
+  {
+    std::atomic_flag failed_p = ATOMIC_FLAG_INIT;
+    std::exception_ptr eptr_p;
+    parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
+      const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
+      const std::size_t ia = static_cast<std::size_t>(pp.face_a);
+      const std::size_t ib = static_cast<std::size_t>(pp.face_b);
+      const FaceGeom& fa = mesh.faces[ia];
+      double spec = 0.0;
+      try {
+        const Flux5 f = rusanov_kernel(gas, qL[ia], qR[ia], wL[ia], wR[ia],
+                                       fa.normal, fa.area, speed_safety_, &spec);
+        ws.face_flux[ia] = f;
+      } catch (...) {
+        if (!failed_p.test_and_set()) eptr_p = std::current_exception();
+      }
+      ws.face_spec_rad[ia] = spec;
+      ws.face_spec_rad[ib] = spec;
+    });
+    if (eptr_p) std::rethrow_exception(eptr_p);
   }
   ws.accumulate_interior_to_cells(mesh);
 }
@@ -159,16 +170,27 @@ void CentralFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
   });
   if (eptr) std::rethrow_exception(eptr);
 
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    const std::size_t ia = static_cast<std::size_t>(pp.face_a);
-    const std::size_t ib = static_cast<std::size_t>(pp.face_b);
-    const FaceGeom& fa = mesh.faces[ia];
-    double spec = 0.0;
-    const Flux5 f = central_kernel(gas, qL[ia], qR[ia], wL[ia], wR[ia],
-                                   fa.normal, fa.area, &spec);
-    ws.face_spec_rad[ia] = spec;
-    ws.face_spec_rad[ib] = spec;
-    ws.face_flux[ia] = f;
+  // 周期ペア（互いに素な face へ書くため並列化可・値は同一）。
+  {
+    std::atomic_flag failed_p = ATOMIC_FLAG_INIT;
+    std::exception_ptr eptr_p;
+    parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
+      const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
+      const std::size_t ia = static_cast<std::size_t>(pp.face_a);
+      const std::size_t ib = static_cast<std::size_t>(pp.face_b);
+      const FaceGeom& fa = mesh.faces[ia];
+      double spec = 0.0;
+      try {
+        const Flux5 f = central_kernel(gas, qL[ia], qR[ia], wL[ia], wR[ia],
+                                       fa.normal, fa.area, &spec);
+        ws.face_flux[ia] = f;
+      } catch (...) {
+        if (!failed_p.test_and_set()) eptr_p = std::current_exception();
+      }
+      ws.face_spec_rad[ia] = spec;
+      ws.face_spec_rad[ib] = spec;
+    });
+    if (eptr_p) std::rethrow_exception(eptr_p);
   }
   ws.accumulate_interior_to_cells(mesh);
 }

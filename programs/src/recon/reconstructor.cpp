@@ -105,13 +105,14 @@ void FirstOrderReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas
     wL_out[idx] = prim[static_cast<std::size_t>(f.owner)];
     wR_out[idx] = prim[static_cast<std::size_t>(f.neighbour)];
   });
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+  parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
+    const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
     qL_out[ia] = states[static_cast<std::size_t>(pp.cell_a)];
     qR_out[ia] = states[static_cast<std::size_t>(pp.cell_b)];
     wL_out[ia] = prim[static_cast<std::size_t>(pp.cell_a)];
     wR_out[ia] = prim[static_cast<std::size_t>(pp.cell_b)];
-  }
+  });
 }
 
 void Upwind4Reconstructor::ensure_cache(const Mesh& mesh) {
@@ -343,23 +344,34 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
   });
   if (eptr) std::rethrow_exception(eptr);
 
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    const std::size_t ia = static_cast<std::size_t>(pp.face_a);
-    const std::size_t ib = static_cast<std::size_t>(pp.face_b);
-    const std::size_t il = static_cast<std::size_t>(pp.cell_a);
-    const std::size_t ir = static_cast<std::size_t>(pp.cell_b);
-    const FaceGeom& fa = mesh.faces[ia];
-    const FaceGeom& fb = mesh.faces[ib];
-    const double* xL = &mesh.cell_centroid[3 * il];
-    const double* xR = &mesh.cell_centroid[3 * ir];
-    const double rL[3] = {fa.centroid[0] - xL[0], fa.centroid[1] - xL[1], fa.centroid[2] - xL[2]};
-    const double rR[3] = {fb.centroid[0] - xR[0], fb.centroid[1] - xR[1], fb.centroid[2] - xR[2]};
-    const Primitive wL = extrap(pp.cell_a, prim[ir], rL);
-    const Primitive wR = extrap(pp.cell_b, prim[il], rR);
-    wL_out[ia] = wL;
-    wR_out[ia] = wR;
-    qL_out[ia] = gas.to_conservative(wL);
-    qR_out[ia] = gas.to_conservative(wR);
+  // 周期ペアの face_a 側外挿（ペアごとに face インデックスは互いに素 → 並列化可・値同一）。
+  {
+    std::atomic_flag failed_p = ATOMIC_FLAG_INIT;
+    std::exception_ptr eptr_p;
+    parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
+      const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
+      const std::size_t ia = static_cast<std::size_t>(pp.face_a);
+      const std::size_t ib = static_cast<std::size_t>(pp.face_b);
+      const std::size_t il = static_cast<std::size_t>(pp.cell_a);
+      const std::size_t ir = static_cast<std::size_t>(pp.cell_b);
+      const FaceGeom& fa = mesh.faces[ia];
+      const FaceGeom& fb = mesh.faces[ib];
+      const double* xL = &mesh.cell_centroid[3 * il];
+      const double* xR = &mesh.cell_centroid[3 * ir];
+      const double rL[3] = {fa.centroid[0] - xL[0], fa.centroid[1] - xL[1], fa.centroid[2] - xL[2]};
+      const double rR[3] = {fb.centroid[0] - xR[0], fb.centroid[1] - xR[1], fb.centroid[2] - xR[2]};
+      try {
+        const Primitive wL = extrap(pp.cell_a, prim[ir], rL);
+        const Primitive wR = extrap(pp.cell_b, prim[il], rR);
+        wL_out[ia] = wL;
+        wR_out[ia] = wR;
+        qL_out[ia] = gas.to_conservative(wL);
+        qR_out[ia] = gas.to_conservative(wR);
+      } catch (...) {
+        if (!failed_p.test_and_set()) eptr_p = std::current_exception();
+      }
+    });
+    if (eptr_p) std::rethrow_exception(eptr_p);
   }
 }
 

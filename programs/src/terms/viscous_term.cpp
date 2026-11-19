@@ -120,11 +120,13 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
   });
   if (eptr) std::rethrow_exception(eptr);
 
-  // 2. Periodic pairs（面数が小さく集約順の定義そのものなので逐次のまま）
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+  // 2. Periodic pairs（ペアごとに face インデックスは互いに素 → 並列化可・値は同一。
+  //    face_spec_rad の += もペア固有インデックスのみ）。
+  parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
+    const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
     if (pp.cell_a == pp.cell_b) {
       ws.face_flux_visc[static_cast<std::size_t>(pp.face_a)] = Flux5{};
-      continue;
+      return;
     }
     const std::size_t a = static_cast<std::size_t>(pp.cell_a);
     const std::size_t b = static_cast<std::size_t>(pp.cell_b);
@@ -153,7 +155,7 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     const double lv = 2.0 * nu_eff * fa.area / d_on;
     ws.face_spec_rad[ia] += lv;
     ws.face_spec_rad[ib] += lv;
-  }
+  });
 
   // セル集約（内面 face id 昇順 → 周期ペア出現順 = 変更前の面優先順と同一）。
   ws.accumulate_viscous_to_cells(mesh);
