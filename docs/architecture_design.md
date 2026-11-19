@@ -217,20 +217,9 @@ int main() {
 
 ---
 
-## 5. 「今回の作業範囲」と「将来の方針（今回は枠組みのみ）」の切り分け
+## 5. Stage別スコープ・実装計画（`docs/roadmap.md` へ分離）
 
-| カテゴリ | 今回の作業で実装・移行するもの（S1〜S5 リファクタリング） | 今後の拡張として API・枠組みのみ用意し今回は実装しないもの |
-|---|---|---|
-| **ディレクトリ・ファイル構造** | `include/rans/`, `src/`, `main/`, `tests/`, `tools/` の5分割構築、1ファイル400〜500行分割、冒頭ヘッダ3項目の付与 | — |
-| **メッシュ管理 (`mesh/`)** | 内部統一メッシュ `rans::Mesh` の定義。既存 S1 CGNS リーダー変換部品と、直交箱・平板メッシュ生成部品を同じ `rans::Mesh` 出力に統一 | `.su2` リーダー（S9）、Plot3D リーダー（S7）、移動格子 GCL メトリック時間項（立石 4.1.1） |
-| **保存量・変数変換 (`core/`)** | 5成分保存量 $Q=(\rho, \rho u, \rho v, \rho w, \rho E)$、原始変数 $q=(p, u, v, w, T)$ との相互変換、理想気体 EOS | 乱流スカラー追加時の可変長/拡張保存量対応（S6〜）、低マッハ前処理変換行列 $\Gamma$（立石 4.1.4） |
-| **分子粘性モデル (`model/`)** | `MolecularViscosity` 抽象 API と、**固定粘性 (`ConstantViscosity`)** および **サザーランド則 (`SutherlandViscosity`)** の両方を実装 | 多成分気体や温度多項式粘性モデル |
-| **非粘性流束部品 (`flux/`)** | `InviscidFlux` 抽象 API（配列一括処理）と、既存の **Roe**, **Rusanov**,（診断用 Central）の部品化 | **SHUS**, **Low-speed SHUS / SLAU**, **AUSM** 系の具体実装（クラス枠のみ用意可） |
-| **MUSCL・制限関数 (`recon/`)** | `SlopeLimiter` 抽象 API（配列一括処理）と、既存の **1次風上**, **Upwind4**, **MUSCL2 + Venkatakrishnan / 制限なし** の部品化 | **Minmod**, **Van Albada**（立石 4.1.2 Eq.4.25）, **Superbee** 等の追加リミッタ実装 |
-| **粘性流束・勾配 (`terms/`, `grad/`)** | `ViscousTerm` と最小二乗勾配・壁面法線勾配の部品化（`rans::Mesh` 上で動作） | 非直交歪み格子向け高次補正、乱流拡散項（S6〜） |
-| **外力・生成項 (`terms/`)** | `SourceTerm` 抽象 API と、任意の関数/ラムダを与えられる汎用ソース部品（MMS 等で使用） | 回転座標系（MRF）遠心・コリオリ源項部品（S8）、乱流生成・消散項（S6） |
-| **時間項・時間進行法 (`time/`)** | `TimeIntegrator` 抽象 API と、既存の **LU-SGS 陰解法**（定常疑似時間）および **SSP-RK2 陽解法** の部品化 | **TCPGS (MFGS)** 陰解法（立石 4.1.5）、非定常 Dual-Time Stepping（BDF2/BDF3）、ブロック陰解法 |
-| **検証・テスト (`tests/`)** | Blasius (`blasius`), MMS (`mms`), Euler検証等を `src/` から剥がして `tests/` 側の組み立てプログラムに移行。S1〜S5 の統合 Gate テスト整備 | S5 の未達項目（Blasius `1e-8` 定常収束・A-04a 基準見直し）の数値チューニング（※リファクタ完了後に実施） |
+各 Stage（S1〜S10）でどの機能・ベンチマークをいつ実装するかという工程計画および対象範囲の切り分けは、本書（設計・規約の正本）ではなく [docs/roadmap.md](roadmap.md) にて一元管理する。
 
 ---
 
@@ -392,10 +381,10 @@ $$
 | | `mesh/box_generator.hpp` | `mesh/box_generator.cpp` | 直交構造格子（Box）から `rans::Mesh` を生成する部品（~250行） |
 | | `mesh/flat_plate_generator.hpp` | `mesh/flat_plate_generator.cpp` | 平板境界層用ストレッチ格子（NASA $\eta$ 分布含む）から `rans::Mesh` を生成する部品（~250行） |
 | **model** | `model/molecular_viscosity.hpp` | `model/molecular_viscosity.cpp` | `MolecularViscosity` API ＋ `ConstantViscosity`（固定）＋ `SutherlandViscosity`（サザーランド則）（~200行） |
-| | `model/turbulence_model.hpp` | `model/turbulence_model.cpp` | `TurbulenceModel` API ＋ `LaminarModel`（※S6で `spalart_allmaras.{hpp,cpp}` を追加）（~150行） |
-| **recon** | `recon/slope_limiter.hpp` | `recon/slope_limiter.cpp` | `SlopeLimiter` API ＋ `NoLimiter`, `VenkatakrishnanLimiter`（※将来枠: `Minmod`, `VanAlbada`）（~250行） |
+| | `model/turbulence_model.hpp` | `model/turbulence_model.cpp` | `TurbulenceModel` API ＋ `LaminarModel`（~150行） |
+| **recon** | `recon/slope_limiter.hpp` | `recon/slope_limiter.cpp` | `SlopeLimiter` API ＋ `NoLimiter`, `VenkatakrishnanLimiter`, `VanAlbadaLimiter`（~300行） |
 | | `recon/reconstructor.hpp` | `recon/reconstructor.cpp` | `Reconstructor` API ＋ `FirstOrder`, `Upwind4`, `MusclReconstructor`（面一括補間）（~400行） |
-| **flux** | `flux/inviscid_flux.hpp` | `flux/inviscid_flux.cpp` | `InviscidFlux` API（面一括評価）＋ 共通スペクトル半径（※将来枠: `AusmFlux`, `ShusFlux` 宣言）（~150行） |
+| **flux** | `flux/inviscid_flux.hpp` | `flux/inviscid_flux.cpp` | `InviscidFlux` API（面一括評価）＋ 共通スペクトル半径（~150行） |
 | | `flux/rusanov_flux.hpp` | `flux/rusanov_flux.cpp` | `RusanovFlux`（および診断用 `CentralFlux`）の面一括ループ実装（~250行） |
 | | `flux/roe_flux.hpp` | `flux/roe_flux.cpp` | `RoeFlux`（Roe FDS + エントロピー修正）の面一括ループ実装（~300行） |
 | **grad** | `grad/gradient_evaluator.hpp` | `grad/gradient_evaluator.cpp` | `GradientEvaluator` API ＋ `LeastSquaresGradient`（セル最小二乗勾配・壁面法線勾配）（~350行） |
@@ -404,10 +393,10 @@ $$
 | | `bc/farfield_bc.hpp` | `bc/farfield_bc.cpp` | `SubsonicInflowBc`, `SubsonicOutflowBc`, `FarfieldBc`（リーマン不変量特性境界）（~300行） |
 | **terms** | `terms/inviscid_term.hpp` | `terms/inviscid_term.cpp` | `InviscidTerm`（再構成＋非粘性流束の呼び出しと残差・$\lambda_{\text{inv}}$ 蓄積）（~250行） |
 | | `terms/viscous_term.hpp` | `terms/viscous_term.cpp` | `ViscousTerm`（勾配＋粘性モデル＋粘性・熱拡散流束の計算と残差・$\lambda_{\text{visc}}$ 蓄積）（~350行） |
-| | `terms/source_term.hpp` | `terms/source_term.cpp` | `SourceTerm` API ＋ `AnalyticSourceTerm`（※S8で `mrf_source_term.{hpp,cpp}` を追加）（~150行） |
+| | `terms/source_term.hpp` | `terms/source_term.cpp` | `SourceTerm` API ＋ `AnalyticSourceTerm`（~150行） |
 | | `terms/time_term.hpp` | `terms/time_term.cpp` | `TimeTerm` API ＋ `SteadyLocalTimeTerm`（立石 式(4.80)）＋ `UniformTimeTerm`（~200行） |
 | **time** | `time/time_integrator.hpp` | `time/time_integrator.cpp` | `TimeIntegrator` API ＋ `StepControl`, `StepReport`（~150行） |
-| | `time/lusgs_integrator.hpp` | `time/lusgs_integrator.cpp` | `LusgsIntegrator`（LU-SGS 前進・後退スイープ陰解法 ※将来 `tcpgs_integrator` 追加可）（~400行） |
+| | `time/lusgs_integrator.hpp` | `time/lusgs_integrator.cpp` | `LusgsIntegrator`（LU-SGS 前進・後退スイープ陰解法）（~400行） |
 | | `time/ssprk2_integrator.hpp` | `time/ssprk2_integrator.cpp` | `SspRk2Integrator`（陽的 SSP-RK2 時間積分）（~250行） |
 | **solver** | `solver/equation_system.hpp` | `solver/equation_system.cpp` | `EquationSystem`（4つの項＋境界条件を束ねて `ResidualWorkspace` を評価）（~250行） |
 | | `solver/solver.hpp` | `solver/solver.cpp` | `Solver`（反復ループ制御、収束判定、保存則会計、進捗出力）（~300行） |

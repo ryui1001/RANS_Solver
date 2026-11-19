@@ -10,7 +10,7 @@
 | S2 | approved | 2026-11-09 | PASS |
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
-| S5 | in_progress | — | **全必須基準 PASS（`s5_pass_claimable: True`, 0 failed）・`s5-dev` 高速化統合完了・人間の Stage close 承認待ち** |
+| S5 | approved | 2026-11-19 | ACCEPTANCE PASS（`61031d8`, `s5_pass_claimable: True`, 0 failed・`s5-dev` 高速化統合済） |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
