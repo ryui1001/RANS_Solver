@@ -19,6 +19,7 @@
 #include "rans/bc/farfield_bc.hpp"
 #include "rans/bc/wall_bc.hpp"
 #include "rans/core/ideal_gas.hpp"
+#include "rans/core/parallel_for.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
 #include "rans/flux/roe_flux.hpp"
@@ -379,6 +380,117 @@ int main() {
       const Primitive pw = gas.to_primitive(fstates[static_cast<std::size_t>(c)], c);
       GATE_CHECK(pw.rho > 0.0 && pw.p > 0.0 && pw.T > 0.0);
     }
+  }
+
+  // 7. 2-pass 流束集約のピン（docs/superpowers/plans/2026-11-19-s5-performance.md Task 6 Step 5）:
+  //    (a) 全面周期メッシュ + 一様状態で、非粘性流束残差の総和が(telescoping で)0。
+  //        周期ペアの寄与が重複/欠損すると総和は O(ρuA) で外れる。
+  //    (b) 並列流束ループ内の非物理面状態が exception_ptr 経由で呼び出し元に届く
+  //        （OpenMP 領域から例外は直接送出できないため、退避→再送出の実装を検証）。
+  {
+    BoxSpec tspec;
+    tspec.nx = 128;
+    tspec.ny = 64;
+    tspec.nz = 1;
+    tspec.lx = 1.28;
+    tspec.ly = 0.64;
+    tspec.lz = 0.01;
+    tspec.periodic_axes = {true, true, true};
+    Mesh tbox = BoxMeshGenerator(tspec).build();
+    GATE_CHECK(!tbox.periodic_pairs.empty());
+    const std::size_t nf = tbox.faces.size();
+    const std::size_t nc = static_cast<std::size_t>(tbox.n_cells);
+    GATE_CHECK(tbox.n_interior_faces >= 4 * 2048);  // 実効スレッド数が 2 以上になる規模
+
+    StateField tstates(nc, gas.to_conservative(Primitive{1.2, 60.0, 0.0, 0.0, 101325.0, 300.0, 0.0}));
+    std::vector<Primitive> tprim(nc);
+    gas.to_primitive_batch(tstates, tprim);
+    std::vector<Conservative> qL(nf), qR(nf);
+    std::vector<Primitive> wL(nf), wR(nf);
+    FirstOrderReconstructor trecon;
+    trecon.reconstruct_faces(tbox, gas, tstates, tprim, qL, qR, wL, wR);
+
+    set_thread_env(6);
+    ResidualWorkspace tws;
+    tws.resize(tbox.n_cells, static_cast<long long>(nf));
+    tws.clear();
+    RoeFlux tflux;
+    tflux.compute_faces(tbox, gas, qL, qR, wL, wR, tws);
+
+    double scale = 0.0, total_mass = 0.0, total_mx = 0.0;
+    for (long long f = 0; f < tbox.n_interior_faces; ++f) {
+      const Flux5& ff = tws.face_flux[static_cast<std::size_t>(f)];
+      scale += std::fmax(std::fabs(ff.mass), std::fabs(ff.mx));
+    }
+    for (const PeriodicPair& pp : tbox.periodic_pairs) {
+      const Flux5& ff = tws.face_flux[static_cast<std::size_t>(pp.face_a)];
+      scale += std::fmax(std::fabs(ff.mass), std::fabs(ff.mx));
+    }
+    for (long long c = 0; c < tbox.n_cells; ++c) {
+      const Flux5& r = tws.residual[static_cast<std::size_t>(c)];
+      total_mass += r.mass;
+      total_mx += r.mx;
+    }
+    GATE_CHECK(scale > 0.0);
+    GATE_CHECK(std::fabs(total_mass) <= 1e-10 * scale);
+    GATE_CHECK(std::fabs(total_mx) <= 1e-10 * scale);
+
+    // (b) LowMachRoeFlux 6 スレッド vs 1 スレッド ビット一致確認
+    LowMachRoeFlux lmflux;
+    ResidualWorkspace tws_lm1, tws_lm6;
+    tws_lm1.resize(tbox.n_cells, static_cast<long long>(nf));
+    tws_lm6.resize(tbox.n_cells, static_cast<long long>(nf));
+    tws_lm1.clear();
+    tws_lm6.clear();
+    set_thread_env(1);
+    lmflux.compute_faces(tbox, gas, qL, qR, wL, wR, tws_lm1);
+    set_thread_env(6);
+    lmflux.compute_faces(tbox, gas, qL, qR, wL, wR, tws_lm6);
+    for (long long c = 0; c < tbox.n_cells; ++c) {
+      const std::size_t ic = static_cast<std::size_t>(c);
+      const Flux5 &a = tws_lm1.residual[ic], &b = tws_lm6.residual[ic];
+      GATE_CHECK(a.mass == b.mass && a.mx == b.mx && a.my == b.my &&
+                 a.mz == b.mz && a.energy == b.energy);
+    }
+
+    // (c) VanAlbadaLimiter 6 スレッド vs 1 スレッド ビット一致確認（非一様状態）
+    StateField va_states(nc);
+    for (long long c = 0; c < tbox.n_cells; ++c) {
+      const std::size_t ic = static_cast<std::size_t>(c);
+      const double xc = tbox.cell_centroid[3 * ic + 0];
+      const double yc = tbox.cell_centroid[3 * ic + 1];
+      va_states[ic] = gas.to_conservative(Primitive{
+          1.2 + 0.05 * std::sin(5.0 * xc) * std::cos(7.0 * yc),
+          60.0 + 3.0 * std::cos(4.0 * xc), 0.5, 0.0,
+          101325.0 + 200.0 * std::sin(3.0 * yc), 300.0, 0.0});
+    }
+    std::vector<Primitive> va_prim(nc), va_wL1(nf), va_wR1(nf), va_wL6(nf), va_wR6(nf);
+    gas.to_primitive_batch(va_states, va_prim);
+    std::vector<Conservative> va_qL1(nf), va_qR1(nf), va_qL6(nf), va_qR6(nf);
+    MusclReconstructor va_recon1(std::make_unique<VanAlbadaLimiter>(1.0), 1.0 / 3.0);
+    MusclReconstructor va_recon6(std::make_unique<VanAlbadaLimiter>(1.0), 1.0 / 3.0);
+    set_thread_env(1);
+    va_recon1.reconstruct_faces(tbox, gas, va_states, va_prim, va_qL1, va_qR1, va_wL1, va_wR1);
+    set_thread_env(6);
+    va_recon6.reconstruct_faces(tbox, gas, va_states, va_prim, va_qL6, va_qR6, va_wL6, va_wR6);
+    for (std::size_t f = 0; f < nf; ++f) {
+      GATE_CHECK(va_wL1[f].rho == va_wL6[f].rho && va_wR1[f].rho == va_wR6[f].rho);
+      GATE_CHECK(va_wL1[f].u == va_wL6[f].u && va_wR1[f].u == va_wR6[f].u);
+      GATE_CHECK(va_wL1[f].p == va_wL6[f].p && va_wR1[f].p == va_wR6[f].p);
+    }
+
+    // (d) 内面 1 枚の wR を非物理化して 6 スレッド領域で評価 → NonPositiveState が届く。
+    wR[static_cast<std::size_t>(tbox.n_interior_faces) - 1].rho = -1.0;
+    tws_lm6.clear();
+    bool caught = false, right_code = false;
+    try {
+      lmflux.compute_faces(tbox, gas, qL, qR, wL, wR, tws_lm6);
+    } catch (const SolverError& e) {
+      caught = true;
+      right_code = (e.code == ErrCode::NonPositiveState);
+    }
+    set_thread_env(1);
+    GATE_CHECK(caught && right_code);
   }
 
   std::cout << "s5_navier_gate: ALL PASS\n";

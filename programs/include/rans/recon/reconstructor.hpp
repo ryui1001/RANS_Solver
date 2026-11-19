@@ -16,10 +16,13 @@
 // ============================================================================
 #include <array>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/core/workspace.hpp"
+#include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/recon/slope_limiter.hpp"
 
@@ -29,26 +32,36 @@ class Reconstructor {
  public:
   virtual ~Reconstructor() = default;
 
+  // prim は呼び出し側（EquationSystem）が残差評価あたり 1 回だけ変換した
+  // セルの基本状態量。部品内では再変換しない（docs/s5_perf_design.md §5 A3）。
+  // wL_out / wR_out は再構成で既に作り終えた面の基本状態量（finish 済み・T/a 設定済み）。
+  // 流束側はこれをそのまま使い、面あたり 2 回の to_primitive を省略する
+  // （docs/s5_perf_design.md §5 A4）。境界面スロットは未使用（0 のまま）。
   virtual void reconstruct_faces(
       const Mesh& mesh, const IdealGas& gas, const StateField& states,
-      std::vector<Conservative>& qL_out,
-      std::vector<Conservative>& qR_out) = 0;
+      std::span<const Primitive> prim,
+      std::vector<Conservative>& qL_out, std::vector<Conservative>& qR_out,
+      std::vector<Primitive>& wL_out, std::vector<Primitive>& wR_out) = 0;
 };
 
 class FirstOrderReconstructor final : public Reconstructor {
  public:
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,
-                         const StateField& states,
+                         const StateField& states, std::span<const Primitive> prim,
                          std::vector<Conservative>& qL_out,
-                         std::vector<Conservative>& qR_out) override;
+                         std::vector<Conservative>& qR_out,
+                         std::vector<Primitive>& wL_out,
+                         std::vector<Primitive>& wR_out) override;
 };
 
 class Upwind4Reconstructor final : public Reconstructor {
  public:
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,
-                         const StateField& states,
+                         const StateField& states, std::span<const Primitive> prim,
                          std::vector<Conservative>& qL_out,
-                         std::vector<Conservative>& qR_out) override;
+                         std::vector<Conservative>& qR_out,
+                         std::vector<Primitive>& wL_out,
+                         std::vector<Primitive>& wR_out) override;
 
  private:
   struct FaceStencil {
@@ -61,7 +74,6 @@ class Upwind4Reconstructor final : public Reconstructor {
   long long cached_int_faces_ = -1;
   std::vector<FaceStencil> stencils_;
   std::vector<FaceStencil> periodic_stencils_;
-  std::vector<Primitive> prim_;
 };
 
 class MusclReconstructor final : public Reconstructor {
@@ -73,17 +85,13 @@ class MusclReconstructor final : public Reconstructor {
   double kappa() const { return kappa_; }
 
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,
-                         const StateField& states,
+                         const StateField& states, std::span<const Primitive> prim,
                          std::vector<Conservative>& qL_out,
-                         std::vector<Conservative>& qR_out) override;
+                         std::vector<Conservative>& qR_out,
+                         std::vector<Primitive>& wL_out,
+                         std::vector<Primitive>& wR_out) override;
 
  private:
-  struct GradStencil {
-    std::vector<long long> cells;
-    std::vector<std::array<double, 3>> offsets;
-    std::array<double, 9> inv{};
-    int rank = 0;
-  };
   void ensure_cache(const Mesh& mesh);
 
   std::unique_ptr<SlopeLimiter> limiter_;
@@ -92,8 +100,8 @@ class MusclReconstructor final : public Reconstructor {
   const Mesh* cached_mesh_ = nullptr;
   long long cached_cells_ = -1;
   long long cached_int_faces_ = -1;
-  std::vector<GradStencil> grad_stencils_;
-  std::vector<Primitive> prim_;
+  // 幾何ステンシルは共通部品 build_ls_stencils の出力（Task 5・重複実装の解消）。
+  std::vector<LsStencil> grad_stencils_;
   std::vector<double> cell_grad_;
   std::vector<double> phi_;
 };

@@ -12,9 +12,13 @@
 #include "rans/terms/time_term.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <vector>
+
+#include "rans/core/parallel_for.hpp"
 
 namespace rans {
 
@@ -29,11 +33,15 @@ double SteadyLocalTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const Idea
                                                     ResidualWorkspace& ws) const {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   if (states.size() != nc || ws.cell_diag_add.size() != nc ||
-      ws.cell_dt.size() != nc || ws.face_spec_rad.size() != mesh.faces.size()) {
+      ws.cell_dt.size() != nc || ws.cell_scratch_a.size() != nc ||
+      ws.face_spec_rad.size() != mesh.faces.size()) {
     throw SolverError(ErrCode::CountMismatch, "SteadyLocalTimeTerm workspace size mismatch");
   }
 
-  std::vector<double> max_spec(nc, 0.0);
+  // 局所最大スペクトル半径の集約は再利用バッファを使う（呼出ごとにヒープ確保しない）。
+  // clear() は scratch を初期化しないので、ここで必ず 0 で埋め直す。
+  std::fill(ws.cell_scratch_a.begin(), ws.cell_scratch_a.end(), 0.0);
+  std::vector<double>& max_spec = ws.cell_scratch_a;
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
@@ -51,22 +59,34 @@ double SteadyLocalTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const Idea
         std::fmax(max_spec[static_cast<std::size_t>(f.owner)], lam);
   }
 
+  // セル別 Δt 計算は出力がセル別に一意（cell_dt/cell_diag_add は各セル 1 回）→ 並列可。
+  // 面→セルの最大集約は従来どおり逐次（集約順の定義側）。dt_min は cell_dt の
+  // 昇順 fmin 走査で従来と同一順・同一値。例外は exception_ptr で退避して再送出。
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    try {
+      if (!std::isfinite(max_spec[c]) || !(max_spec[c] > 0.0)) {
+        throw SolverError(ErrCode::InvalidParameter,
+                          "non-positive cell spectral radius in SteadyLocalTimeTerm",
+                          "cell=" + std::to_string(c));
+      }
+      const double dt_c = cfl_ * mesh.cell_volume[c] / max_spec[c];
+      if (!std::isfinite(dt_c) || !(dt_c > 0.0)) {
+        throw SolverError(ErrCode::InvalidParameter, "non-positive local dt",
+                          "cell=" + std::to_string(c));
+      }
+      ws.cell_dt[c] = dt_c;
+      ws.cell_diag_add[c] += mesh.cell_volume[c] / dt_c;
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
+    }
+  });
+  if (eptr) std::rethrow_exception(eptr);
+
   double dt_min = std::numeric_limits<double>::infinity();
-  for (std::size_t c = 0; c < nc; ++c) {
-    if (!std::isfinite(max_spec[c]) || !(max_spec[c] > 0.0)) {
-      throw SolverError(ErrCode::InvalidParameter,
-                        "non-positive cell spectral radius in SteadyLocalTimeTerm",
-                        "cell=" + std::to_string(c));
-    }
-    const double dt_c = cfl_ * mesh.cell_volume[c] / max_spec[c];
-    if (!std::isfinite(dt_c) || !(dt_c > 0.0)) {
-      throw SolverError(ErrCode::InvalidParameter, "non-positive local dt",
-                        "cell=" + std::to_string(c));
-    }
-    ws.cell_dt[c] = dt_c;
-    ws.cell_diag_add[c] += mesh.cell_volume[c] / dt_c;
-    dt_min = std::fmin(dt_min, dt_c);
-  }
+  for (std::size_t c = 0; c < nc; ++c) dt_min = std::fmin(dt_min, ws.cell_dt[c]);
   return dt_min;
 }
 
@@ -85,13 +105,16 @@ double UniformTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const IdealGas
                                                 ResidualWorkspace& ws) const {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   if (states.size() != nc || ws.cell_diag_add.size() != nc ||
-      ws.cell_dt.size() != nc || ws.face_spec_rad.size() != mesh.faces.size()) {
+      ws.cell_dt.size() != nc || ws.cell_scratch_b.size() != nc ||
+      ws.face_spec_rad.size() != mesh.faces.size()) {
     throw SolverError(ErrCode::CountMismatch, "UniformTimeTerm workspace size mismatch");
   }
 
   double dt_global = fixed_dt_;
   if (dt_global <= 0.0) {
-    std::vector<double> sum_spec(nc, 0.0);
+    // 面スペクトル半径のセル合計。呼出ごとのヒープ確保を避け再利用バッファを使う。
+    std::fill(ws.cell_scratch_b.begin(), ws.cell_scratch_b.end(), 0.0);
+    std::vector<double>& sum_spec = ws.cell_scratch_b;
     for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
       const std::size_t idx = static_cast<std::size_t>(fi);
       const FaceGeom& f = mesh.faces[idx];

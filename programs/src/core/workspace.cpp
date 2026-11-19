@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
+#include "rans/core/parallel_for.hpp"
 #include "rans/mesh/mesh.hpp"
 
 namespace rans {
@@ -23,19 +25,113 @@ void ResidualWorkspace::resize(long long n_cells, long long n_faces) {
                       "workspace cell/face counts must be non-negative");
   }
   residual.resize(static_cast<std::size_t>(n_cells));
+  face_flux.resize(static_cast<std::size_t>(n_faces));
+  face_flux_visc.resize(static_cast<std::size_t>(n_faces));
   face_spec_rad.resize(static_cast<std::size_t>(n_faces));
   cell_diag_add.resize(static_cast<std::size_t>(n_cells));
   cell_dt.resize(static_cast<std::size_t>(n_cells));
+  cell_scratch_a.resize(static_cast<std::size_t>(n_cells));
+  cell_scratch_b.resize(static_cast<std::size_t>(n_cells));
 }
 
 void ResidualWorkspace::clear() {
   std::fill(residual.begin(), residual.end(), Flux5{});
+  // face_flux / face_flux_visc は 0 化しない: 集約（accumulate_*_to_cells）が読む
+  // 内面・周期面エントリは流束カーネルが毎回必ず書く契約（Task 6/7 2-pass 化）。
+  // 0 化は毎評価 n_faces×40B×2 の無駄な memset になるため意図的に省略している。
   std::fill(face_spec_rad.begin(), face_spec_rad.end(), 0.0);
   std::fill(cell_diag_add.begin(), cell_diag_add.end(), 0.0);
   std::fill(cell_dt.begin(), cell_dt.end(), 0.0);
+  // cell_scratch_a / cell_scratch_b は意図的に初期化しない。
+  // 使用前に該当部品が必ず埋め直す（time_term.cpp が該当）。
   boundary_flux = Flux5{};
   wall_heat_flux = 0.0;
   wall_work_flux = 0.0;
+}
+
+void ResidualWorkspace::ensure_agg_cache(const Mesh& mesh) {
+  const long long n_per = static_cast<long long>(mesh.periodic_pairs.size());
+  if (agg_.mesh == &mesh && agg_.int_faces == mesh.n_interior_faces && agg_.periodic == n_per)
+    return;
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  agg_.offsets.assign(nc + 1, 0);
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    ++agg_.offsets[static_cast<std::size_t>(f.owner) + 1];
+    ++agg_.offsets[static_cast<std::size_t>(f.neighbour) + 1];
+  }
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    ++agg_.offsets[static_cast<std::size_t>(pp.cell_a) + 1];
+    ++agg_.offsets[static_cast<std::size_t>(pp.cell_b) + 1];
+  }
+  for (std::size_t c = 0; c < nc; ++c) agg_.offsets[c + 1] += agg_.offsets[c];
+  agg_.faces.assign(agg_.offsets[nc], 0);
+  agg_.sign.assign(agg_.offsets[nc], 0);
+  std::vector<std::size_t> cursor(agg_.offsets.begin(), agg_.offsets.begin() + nc);
+
+  // 記入順 = 従来の面優先ループの訪問順（内面 fi 昇順 → 周期ペア出現順）。
+  // したがって各セルの加算列は変更前とビット単位で同一。
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    const std::size_t pa = cursor[static_cast<std::size_t>(f.owner)]++;
+    agg_.faces[pa] = fi;
+    agg_.sign[pa] = 1;
+    const std::size_t pb = cursor[static_cast<std::size_t>(f.neighbour)]++;
+    agg_.faces[pb] = fi;
+    agg_.sign[pb] = -1;
+  }
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    const std::size_t pa = cursor[static_cast<std::size_t>(pp.cell_a)]++;
+    agg_.faces[pa] = pp.face_a;
+    agg_.sign[pa] = 1;
+    const std::size_t pb = cursor[static_cast<std::size_t>(pp.cell_b)]++;
+    agg_.faces[pb] = pp.face_a;
+    agg_.sign[pb] = -1;
+  }
+  agg_.mesh = &mesh;
+  agg_.int_faces = mesh.n_interior_faces;
+  agg_.periodic = n_per;
+}
+
+void ResidualWorkspace::accumulate_interior_to_cells(const Mesh& mesh) {
+  if (static_cast<long long>(residual.size()) != mesh.n_cells ||
+      static_cast<long long>(face_flux.size()) != static_cast<long long>(mesh.faces.size())) {
+    throw SolverError(ErrCode::CountMismatch, "face flux accumulation size mismatch");
+  }
+  ensure_agg_cache(mesh);
+  // セルごとに独立して加算するため、どのスレッド数でも各セルの加算列は同一（ビット一致）。
+  parallel_for(0, mesh.n_cells, [&](long long c) {
+    const std::size_t b = agg_.offsets[static_cast<std::size_t>(c)];
+    const std::size_t e = agg_.offsets[static_cast<std::size_t>(c) + 1];
+    Flux5& r = residual[static_cast<std::size_t>(c)];
+    for (std::size_t p = b; p < e; ++p) {
+      const Flux5& f = face_flux[static_cast<std::size_t>(agg_.faces[p])];
+      if (agg_.sign[p] > 0) r += f;
+      else r -= f;
+    }
+  });
+}
+
+void ResidualWorkspace::accumulate_viscous_to_cells(const Mesh& mesh) {
+  if (static_cast<long long>(residual.size()) != mesh.n_cells ||
+      static_cast<long long>(face_flux_visc.size()) !=
+          static_cast<long long>(mesh.faces.size())) {
+    throw SolverError(ErrCode::CountMismatch, "viscous flux accumulation size mismatch");
+  }
+  ensure_agg_cache(mesh);
+  // 粘性の符号規約は非粘性と逆（owner -= fv / neighbour += fv）だけなので、
+  // 集約順（内面 face id 昇順 → 周期ペア出現順）は同一 → セル別に加算列が不変で
+  // どのスレッド数でもビット一致。
+  parallel_for(0, mesh.n_cells, [&](long long c) {
+    const std::size_t b = agg_.offsets[static_cast<std::size_t>(c)];
+    const std::size_t e = agg_.offsets[static_cast<std::size_t>(c) + 1];
+    Flux5& r = residual[static_cast<std::size_t>(c)];
+    for (std::size_t p = b; p < e; ++p) {
+      const Flux5& f = face_flux_visc[static_cast<std::size_t>(agg_.faces[p])];
+      if (agg_.sign[p] > 0) r -= f;
+      else r += f;
+    }
+  });
 }
 
 double ResidualWorkspace::l2_norm(const Mesh& mesh) const {

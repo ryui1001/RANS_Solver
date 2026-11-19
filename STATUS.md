@@ -10,7 +10,7 @@
 | S2 | approved | 2026-11-09 | PASS |
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
-| S5 | in_progress | — | **全必須基準 PASS（`s5_pass_claimable: True`, 0 failed）・人間の Stage close 承認待ち** |
+| S5 | in_progress | — | **全必須基準 PASS（`s5_pass_claimable: True`, 0 failed）・`s5-dev` 高速化統合完了・人間の Stage close 承認待ち** |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -30,7 +30,7 @@
 
 ---
 
-## S5 の現在状態（`in_progress` — 全必須項目 PASS、承認待ち）
+## S5 の現在状態（`in_progress` — 全必須項目 PASS、`s5-dev` 高速化統合済み、承認待ち）
 
 ### 実装・既定ソルバ
 - **既定 Blasius 検証構成**: `L2Roe` + `Upwind4`（一様 $x$ 格子）+ `OutflowPressure` + `Riemann` + `Newton–Krylov GMRES + Line-SGS` + 格子連続法（`grid_seq=true`）+ `bc_max <= 5e-11` ポーリッシュ。
@@ -40,12 +40,21 @@
   - `L2Roe` + `MUSCL(κ=1/3)` + `NoLimiter`（一様格子、`mcut=0` / `0.3`）: 前縁特異点由来の $2\Delta x$ 振動が `x/L=0.1` に残り `p_obs_cf = -0.45`（`d1_cf < d2_cf`）。
   - `L2Roe` + `MUSCL` + `x_cluster=2.0`（`mcut=0` / `0.3`）: `p_obs_cf = 1.252` / `0.996`（`1.5` 未達）。
 
-### 検証状況（最新確定値）
-- **CTest**: `uvx --from cmake ctest --test-dir build --output-on-failure` — **7/7 PASS**（4 Gate + 3 verification quick）。
+### 計算高速化統合（`s5-dev` マージ＋新規部品への横展開完了・2026-11-19）
+- **`s5-dev` 統合内容**: Task 1〜9 完了（既定ビット一致、GMRES 並列・Line-SGS 列並列は opt-in）、VK リミッタのセル別 CSR 並列化、LU-SGS スイープ CSR 化＋周期面判定 $O(P+B)$ 化、`parallel_for` 閾値 `4096→512`（採用 13 / 却下 3〔Task 10・Task 15・B3〕 / 中止 1〔Task 10〕）。
+- **新規部品への同等高速化適用**:
+  - `LowMachRoeFlux`: `compute_faces_impl<bool LowMach>` テンプレートにより `wL/wR` 再利用＋2-pass `parallel_for`＋例外退避＋固定順集約を適用（ループ内分岐ゼロ）。
+  - `VanAlbadaLimiter`: `VenkatakrishnanLimiter` と `LimiterCsrCache`／`ensure_limiter_csr`／`gather_neighbour_minmax` を共有し、メッシュ毎 CSR 構築（非周期境界面除外）・固定チャンク `g_min/g_max` 並列還元・メンバ作業領域再利用（毎ステップ確保ゼロ）・ビット一致を達成。
+- **並列・ビット一致実測（`perf_bench`、RANS_THREADS=1 vs 6）**:
+  - `residual 256×96`: `upwind4+l2roe` `18.90 → 13.55 ms`（**1.39×**）、`muscl_va+l2roe` `31.14 → 15.53 ms`（**2.01×**）、`muscl+roe` `26.45 → 14.32 ms`（**1.85×**）— 全件 checksum/L2 完全一致。
+  - `lusgs 128×64 (30 steps)`: `muscl_va+l2roe` `13.15 → 7.74 ms`（**1.70×**）— `residual_checksum`/`state_checksum` 17 桁完全一致。
+
+### 検証状況（統合後・最新確定値）
+- **CTest**: `uvx --from cmake ctest --test-dir build --output-on-failure` — **8/8 PASS**（Gate 4 + verification 3 + `perf_bench_smoke`）。
 - **Blasius 3格子系列（`results/S5/blasius.json`）**:
-  - `64x48`: `steps=109`, `ratio=8.18e-9`, `bc_max=4.66e-11`, `e_max_u=0.00477`, `e_max_cf=0.02131`
-  - `128x64`: `steps=73`, `ratio=9.30e-11`, `bc_max=2.11e-11`, `e_max_u=0.00281`, `e_max_cf=0.01085`
-  - `256x96`: `steps=100`, `ratio=2.33e-10`, `bc_max=1.54e-11`, `e_max_u=0.00303 <= 0.02`, `e_max_cf=0.00661 <= 0.03`
+  - `64x48`: `steps=110`, `ratio=7.866e-9`, `bc_max=2.347e-11`, `e_max_u=0.004771`, `e_max_cf=0.021305`, `wall=381.9s`（統合前 `393.6s`）
+  - `128x64`: `steps=72`, `ratio=1.055e-10`, `bc_max=2.134e-11`, `e_max_u=0.002808`, `e_max_cf=0.010846`, `wall=951.6s`（統合前 `879.2s`）
+  - `256x96`: `steps=101`, `ratio=2.263e-10`, `bc_max=1.834e-11`, `e_max_u=0.003032`, `e_max_cf=0.006613`, `wall=3374.8s`（統合前 `3769.5s`）
   - 格子収束次数: **`p_obs_u = 1.9641 >= 1.5`**, **`p_obs_cf = 1.8450 >= 1.5`**（`S5-C-06`・`S5-R-07` ともに **PASS**）。
 - **S5 受入判定（`results/S5/acceptance.json`）**: `python3 programs/tests/s5/acceptance.py --root .` — **`all_required_pass: True`**, **`s5_pass_claimable: True`**, **`failures: none`**（exit 0）。
 - **残課題**: 技術的未達項目なし。人間の Stage 5 close 承認待ち。
@@ -54,4 +63,3 @@
 
 ## 環境・運用制約
 - S10 前で停止、GPPS は S1〜S9 工程から不可視、datasets 読取専用（`datasets/`・`results/` の Git 登録禁止、force push 禁止）、S1–S4 保護。開発途中でも検証済みコードの `git push` は許可（2026-11-19改訂）。
-

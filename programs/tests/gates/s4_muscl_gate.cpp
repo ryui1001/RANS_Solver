@@ -48,8 +48,8 @@ class MusclGateSystem final : public rans::ResidualEvaluator {
   void evaluate(const rans::Mesh& mesh, const rans::IdealGas& gas,
                 const rans::StateField& states, rans::ResidualWorkspace& ws) override {
     ws.clear();
-    inv_->accumulate(mesh, gas, states, ws);
     gas.to_primitive_batch(states, prim_);
+    inv_->accumulate(mesh, gas, states, prim_, ws);
     bcs_.apply_inviscid(mesh, gas, inv_->flux(), prim_, states, ws);
     (void)time_->accumulate_rhs_and_diag(mesh, gas, states, ws);
   }
@@ -160,7 +160,9 @@ int main() {
   MusclReconstructor muscl_vk(std::make_unique<VenkatakrishnanLimiter>(1.0));
   GATE_CHECK(muscl_vk.kappa() == 0.0);
   std::vector<Conservative> qL, qR;
-  muscl_vk.reconstruct_faces(lmesh, gas, lstates, qL, qR);
+  std::vector<Primitive> lprim, wLf, wRf;
+  gas.to_primitive_batch(lstates, lprim);
+  muscl_vk.reconstruct_faces(lmesh, gas, lstates, lprim, qL, qR, wLf, wRf);
   for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
     const FaceGeom& f = lmesh.faces[static_cast<std::size_t>(fi)];
     if (f.owner == 0 || f.neighbour == lmesh.n_cells - 1) continue;  // skip boundary-adjacent cells
@@ -175,7 +177,7 @@ int main() {
   for (const double kappa_val : {1.0 / 3.0, 1.0, -1.0}) {
     MusclReconstructor muscl_k(std::make_unique<VenkatakrishnanLimiter>(1.0), kappa_val);
     GATE_CHECK(std::fabs(muscl_k.kappa() - kappa_val) < 1e-15);
-    muscl_k.reconstruct_faces(lmesh, gas, lstates, qL, qR);
+    muscl_k.reconstruct_faces(lmesh, gas, lstates, lprim, qL, qR, wLf, wRf);
     for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
       const FaceGeom& f = lmesh.faces[static_cast<std::size_t>(fi)];
       if (f.owner == 0 || f.neighbour == lmesh.n_cells - 1) continue;
@@ -192,7 +194,7 @@ int main() {
   for (const double kappa_val : {0.0, 1.0 / 3.0, 1.0, -1.0}) {
     MusclReconstructor muscl_va(std::make_unique<VanAlbadaLimiter>(1.0), kappa_val);
     GATE_CHECK(std::fabs(muscl_va.kappa() - kappa_val) < 1e-15);
-    muscl_va.reconstruct_faces(lmesh, gas, lstates, qL, qR);
+    muscl_va.reconstruct_faces(lmesh, gas, lstates, lprim, qL, qR, wLf, wRf);
     for (long long fi = 0; fi < lmesh.n_interior_faces; ++fi) {
       const FaceGeom& f = lmesh.faces[static_cast<std::size_t>(fi)];
       if (f.owner == 0 || f.neighbour == lmesh.n_cells - 1) continue;

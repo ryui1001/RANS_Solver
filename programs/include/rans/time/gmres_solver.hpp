@@ -20,6 +20,10 @@ struct GmresConfig {
   int max_iter = 360;
   double tol = 1e-3;
   int reorth_passes = 2;
+  // Task 8 (opt-in): dot を固定順序ブロック部分和（4096 要素/ブロック、昇順合成）で
+  // 並列化する。スレッド数には依らないが丸め順序が直列 1 本ループと異なるため
+  // Arnoldi の収束経路が変わりうる。既定 false = 従来とビット一致。
+  bool parallel_reductions = false;
 };
 
 struct GmresResult {
@@ -36,6 +40,12 @@ class GmresSolver {
   static double norm2(std::span<const double> a);
   static void axpy(double a, std::span<const double> x, std::vector<double>& y);
 
+  // Task 8: parallel=true のとき block dot（固定順序部分和・スレッド数非依存・
+  // 直列とは丸め順が違う）と axpy の parallel_for 版（要素独立なので直列とビット一致）を使う。
+  static double dot(std::span<const double> a, std::span<const double> b, bool parallel);
+  static double norm2(std::span<const double> a, bool parallel);
+  static void axpy(double a, std::span<const double> x, std::vector<double>& y, bool parallel);
+
   GmresResult solve(std::span<const double> b, std::vector<double>& x,
                     const LinearOp& matvec, const LinearOp& precond_apply,
                     const GmresConfig& cfg);
@@ -44,9 +54,19 @@ class GmresSolver {
   std::vector<double> ysol_;
   std::vector<double> r_;
   std::vector<double> w_;
-  std::vector<std::vector<double>> V_;
-  std::vector<std::vector<double>> H_;
+  // Arnoldi 基底とヘッセンベルク行列は平坦 1 本バッファで使い回す。
+  //   vbuf_: (m+1) * n、hbuf_: (m+1) * (m+1)  （m は restart 反復数、n は未知数数）
+  // size() が不足するときだけ再確保し、各 restart で使用範囲を 0 クリアする
+  // （前回 solve の残値が Arnoldi 直交化に混入するのを防ぐ — docs/s5_perf_design.md §5 A2）。
+  std::vector<double> vbuf_;
+  std::vector<double> hbuf_;
   std::vector<double> cs_, sn_, g_, y_;
+  std::size_t n_ = 0;   // vbuf_ 1 本分の長さ（solve 開始時に設定）
+  std::size_t ld_ = 0;  // hbuf_ の leading dimension = v 本数
+
+  void ensure_basis(std::size_t n_vecs, std::size_t n_unknowns);
+  double* v(std::size_t i) { return vbuf_.data() + i * n_; }
+  double* h(std::size_t i) { return hbuf_.data() + i * ld_; }
 };
 
 }  // namespace rans

@@ -42,7 +42,8 @@ AusmFlux::AusmFlux() {
   throw SolverError(ErrCode::InvalidParameter, "AusmFlux is not implemented yet");
 }
 void AusmFlux::compute_faces(const Mesh&, const IdealGas&, std::span<const Conservative>,
-                             std::span<const Conservative>, ResidualWorkspace&) const {
+                             std::span<const Conservative>, std::span<const Primitive>,
+                             std::span<const Primitive>, ResidualWorkspace&) const {
   throw SolverError(ErrCode::InvalidParameter, "AusmFlux is not implemented yet");
 }
 Flux5 AusmFlux::evaluate_single(const IdealGas&, const Conservative&, const Conservative&,
@@ -54,7 +55,8 @@ ShusFlux::ShusFlux() {
   throw SolverError(ErrCode::InvalidParameter, "ShusFlux is not implemented yet");
 }
 void ShusFlux::compute_faces(const Mesh&, const IdealGas&, std::span<const Conservative>,
-                             std::span<const Conservative>, ResidualWorkspace&) const {
+                             std::span<const Conservative>, std::span<const Primitive>,
+                             std::span<const Primitive>, ResidualWorkspace&) const {
   throw SolverError(ErrCode::InvalidParameter, "ShusFlux is not implemented yet");
 }
 Flux5 ShusFlux::evaluate_single(const IdealGas&, const Conservative&, const Conservative&,

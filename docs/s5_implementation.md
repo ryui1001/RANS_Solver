@@ -43,6 +43,29 @@ uv run --project programs/tools python programs/tools/plot_blasius.py results/S5
 uv run --project programs/tools python programs/tools/plot_blasius_field.py results/S5/blasius_field.json --out results/S5/blasius_field.png
 ```
 
+## 2026-11-19: `s5-dev` 高速化ブランチの `main` 統合および新規部品への横展開
+
+### 統合・追加実装内容
+- `s5-dev`（`5b54906`）を `main` へ統合し、`main` 側で新規追加していた `LowMachRoeFlux` および `VanAlbadaLimiter` へ同等の高速化を適用した。
+- **`LowMachRoeFlux`（`roe_flux.hpp` / `roe_flux.cpp`）**: `wL/wR` 再利用シグネチャ、`compute_faces_impl<bool LowMach>` による 2-pass `parallel_for`、OpenMP 例外退避（`std::exception_ptr`）、`ws.accumulate_interior_to_cells(mesh)` による固定順集約を適用（コンパイル時テンプレート分岐によりループ内分岐ゼロ）。
+- **`VanAlbadaLimiter`（`slope_limiter.hpp` / `slope_limiter.cpp`）**: `VenkatakrishnanLimiter` と共通の `LimiterCsrCache`・`ensure_limiter_csr()`・`gather_neighbour_minmax()` を使用し、非周期境界面除外の既存仕様（`kRt = 1.0`, `std::fmin` 等）を保ったまま、1 メッシュ 1 回のセル別 CSR・`eps_base_` キャッシュ、固定チャンク（`kChunk = 256`）による並列 `g_min`/`g_max` 還元、およびメンバ作業配列再利用（毎ステップ確保ゼロ）を実装した。
+- **`NewtonKrylovIntegrator`・Gate テスト**: `s5-dev` のバッファ再利用・`gmres_parallel`・`line_parallel` と `main` の `preserve_ptc_state`・CFL バックオフ改善（`max_rejects=8`、`cfl_used > 1e4` での `0.01` 倍）を両立。`s4_muscl_gate.cpp`・`s5_navier_gate.cpp` に `VanAlbadaLimiter` / `LowMachRoeFlux` の 1 vs 6 スレッド・ビット一致検査および並列例外送出検査を統合した。
+
+### 統合後の実測結果（`perf_bench`・CTest・S5 acceptance）
+- **CTest**: `8/8 PASS`（Gate 4 + verification 3 + `perf_bench_smoke`）。
+- **1 vs 6 スレッド・ビット一致・速度比較（`perf_bench`, 256×96 `residual` 50 steps × 3 / 128×64 `lusgs` 30 steps）**:
+  - `residual upwind4 + l2roe`: `18.898 ms → 13.554 ms`（**1.39×**、checksum 完全一致）
+  - `residual muscl_va + l2roe`: `31.142 ms → 15.532 ms`（**2.00×**、checksum 完全一致）
+  - `residual muscl(VK) + roe`: `26.453 ms → 14.324 ms`（**1.85×**、checksum 完全一致）
+  - `lusgs muscl_va + l2roe`: `13.148 ms → 7.741 ms`（**1.70×**、`residual_checksum=525.6552593517639`, `state_checksum=849724189.02005887` 17 桁一致）
+- **Blasius 3 格子系列（`./build/blasius_verification --series --out results/S5/blasius.json`）**:
+  - `64x48`: `steps=110`, `ratio=7.866e-9`, `bc_max=2.347e-11`, `e_max_u=0.004771`, `e_max_cf=0.021305`, `wall=381.9s`（統合前 `393.6s`）
+  - `128x64`: `steps=72`, `ratio=1.055e-10`, `bc_max=2.134e-11`, `e_max_u=0.002808`, `e_max_cf=0.010846`, `wall=951.6s`（統合前 `879.2s`）
+  - `256x96`: `steps=101`, `ratio=2.263e-10`, `bc_max=1.834e-11`, `e_max_u=0.003032`, `e_max_cf=0.006613`, `wall=3374.8s`（統合前 `3769.5s`）
+  - `p_obs_u = 1.9641`, `p_obs_cf = 1.8450`。
+- **S5 Acceptance（`python3 programs/tests/s5/acceptance.py --root .`）**: `all_required_pass: True`, `s5_pass_claimable: True`, `failures: none`（exit 0）。
+
+
 ## 2026-11-17: criteria 合格に向けた修正・検証の高速化整理
 
 ### 位置付け・背景
@@ -283,3 +306,655 @@ P-01の固定必須テスト名一覧へ後発テストを追加する保守性�
 - `S5_BLAS_GRID=0 S5_BLAS_MAXSTEPS=1000 S5_BLAS_NEWTON=1 S5_BLAS_WARM=200 S5_NEWTON_PTCFIX=200 S5_NEWTON_GMRES=120 S5_NEWTON_GMRES_MAX=120 S5_NEWTON_GMRES_TOL=1e-3 S5_NEWTON_PRECOND=2`。
 - elapsed 438.34 s（solver 出力 437.55 s）、Newton 1000 step、残差比 `7.685019e-7`、`converged=false`、abort なし。JSON とログは一時領域 `/tmp/s5-thread-eval/bench/`、正式 results は更新なし。
 - 以前の1スレッドの200 step記録（67.8 s）とは反復数が異なるため、1000 stepの厳密な高速化率は未測定。S5固有の粘性・熱伝導・Newton は S3 並列化の対象外。
+
+## 2026-11-19: 計算高速化 Task 1 — 計測基盤と基準値記録（s5-dev worktree）
+
+### 位置付け
+
+- 設計書 [s5_perf_design.md](s5_perf_design.md)、実装計画 [2026-11-19-s5-performance.md](superpowers/plans/2026-11-19-s5-performance.md) に従う Task 1。目的は「以後のすべての高速化変更の合否を機械判定できる基準」を置くことで、このコミット自体に数値変更はない。
+- 作業は別 worktree `s5-dev`（base `89ccc91`）。`main` チェックアウトでは S5 の criteria PASS 作業が並行中のため触らない。`datasets/` と CGNS バイナリは main の実体への symlink（読み取り専用）。削除操作は行っていない。
+- 現状の tree には並列化が一切無いことを grep で再確認した（`find_package(OpenMP)` / `#pragma omp` / `std::thread` ともに 0 件）。上記 11 行目の「S4 由来の並列化」はリファクタ `f66f24f` で失われており、`S3_THREADS` は効かない。この事実は設計書 §2 にも記録した。
+
+### 追加したもの
+
+- `programs/tests/verification/perf_bench.cpp`（schema `s5_perf_v1` の JSON を stdout / `--out` へ）
+  - `--mode residual` は同一状態のまま `EquationSystem::evaluate` を `--steps` 回、`lusgs` / `newton` は `Solver::run` の実時間 ÷ step 数。`newton` は `--warm` の LU-SGS の後に Newton を回し、`--gmres-max` で反復上限を絞る。
+  - 定義（以後の全タスクで変えない）: `residual_l2 = sqrt(Σ_c ΔV_c‖R_c/ΔV_c‖₂²)`（`ResidualWorkspace::l2_norm`）、`residual_checksum = Σ_c Σ_k |R_{c,k}|`、`state_checksum = Σ_c Σ_k |U_{c,k}|`。
+- `programs/tools/scripts/perf_run.py` — `taskset` でコア固定、前後 1 秒の割り当てコア使用率と loadavg を採取し、閾値（既定 5 パーセント）超なら `perf_run.contaminated: true`（exit 3）。`--bench-lock` で `results/S5/perf/.bench_lock` を取得。
+- `programs/tools/scripts/perf_ab.py` — 2 つのビルド／スレッド設定を **ABBA 交互**に走らせ、配対比の中央値で高速化率を出す。絶対時間は他セッションとの共有で揺れるため、速度の証拠はこちらの paired 値を用いる。
+- `programs/CMakeLists.txt` — `perf_bench` タゲットと `perf_bench_smoke`（`--nx 16 --ny 12 --steps 3`、LABEL `perf`）を追加。
+
+### 基準値（`taskset -c 18-23,42-47` ＝ NUMA node3・物理 6 コア）
+
+| 条件 | ms / 単位 | min–max | `residual_checksum` | `state_checksum` |
+|---|---|---|---|---|
+| `residual` 256×96（24576 cells / 98656 faces）100 steps × 5 | **29.051** | 28.922–29.454 | 1.639923799847e+01 | 2.54916895206e+09 |
+| `lusgs` 128×64（8192 cells）300 steps × 3 | **12.460** | 12.432–12.471 | 4.939080422383e+01 | 8.49676725167e+08 |
+
+- JSON は `results/S5/perf/`（Git 登録しない）。
+- **両 run とも `contaminated: true`**。node3 上で他プロセスが cpu20 / cpu22 と SMT 側を消費しており、採取使用率は before 7.5 / after 5.7 パーセント（閾値 5 パーセント）だった。数値の再現性は良い（`lusgs` の spread 0.3 パーセント）が、速度の絶対値は参考扱いとし、採用判断は `perf_ab.py` の paired 値と `checksum` 一致で行う。
+
+### ノイズフロア（同一バイナリ A = B、`residual` 128×64、100 steps × 3、4 rounds）
+
+- `speedup_median` **0.9977**、`speedup_min` 0.9629、`speedup_max` 1.0313（run 内 spread 約 5.7 パーセント）。`checksum_equal: true`。
+- 運用規則: **絶対値 3 パーセント未満の「改善」は申告しない**。改善として報告する場合は必ず非汚染の paired 比較（`speedup_min > 1`）を添える。
+
+### 検証
+
+- `ctest --test-dir build` = **8/8 pass**（Gate 4 本 + verification 3 本 + `perf_bench_smoke`）。`build/perf_bench --mode residual --nx 16 --ny 12 --steps 3` は exit 0。
+- 再現コマンド: `python3 programs/tools/scripts/perf_run.py --cores 18-23,42-47 --out results/S5/perf/<name>.json -- --mode residual --nx 256 --ny 96 --steps 100 --repeats 5`
+- 既知の pytest 失敗 3 件（`test_checksums_format.py`、`datasets/CHECKSUMS.sha256` 未存在）は main でも再現する元からの失敗で、本タスクとは無関係（ユーザー承認済み）。
+
+## 2026-11-19: 計算高速化 Task 2・3 — 確保の定常化と状態変換の一元化
+
+### 変更内容（数値はビット一致のまま）
+
+- **Task 2**（コミット `74276ae`）: 呼出ごとに行われていたヒープ確保を再利用バッファへ移した。
+  - `ResidualWorkspace` に `cell_scratch_a` / `cell_scratch_b`（`n_cells`）を追加。`resize()` で確保し `clear()` では消さない（使用前に部品が埋め直す契約）。`SteadyLocalTimeTerm` の `max_spec` と `UniformTimeTerm` の `sum_spec` をここへ移す。
+  - `VenkatakrishnanLimiter` の `q_min` / `q_max` / `eps3` を `mutable` メバへ（`k_ == 0` のときは明示的に 0 クリア）。
+  - `GmresSolver` の `V_` / `H_`（`vector<vector<double>>`）を平坦 1 本 `vbuf_`（`(m+1)*n`）/ `hbuf_` に変更。必要個数が増えたときだけ再確保し、各 restart で使用範囲を 0 クリア（Review Focus #5 の残値混入を防ぐ）。256×96 で 1 solve 約 355 MB 级の再確保が消失。
+- **Task 3**（コミット `0a87883`）: 保存量→基本状態量の変換を残差評価あたり **3 回 → 1 回** に集約。
+  - `EquationSystem::evaluate` が `prim_` を 1 回だけ作り、`std::span<const Primitive>` として `InviscidTerm` → `BoundarySet` → `ViscousTerm` へ渡す（呼出順は従来どおり）。
+  - `Reconstructor` / `InviscidTerm` / `ViscousTerm` のシグネチャに `prim` を追加し、部品内の `to_primitive_batch()` とメンバ `prim_` を除去（`n_cells` 分の `Primitive` バッファ 3 本が不要に）。`prim.size() == n_cells` の検査を追加。
+
+### 一致確認（before = 各タスク着手時のソースを /tmp に展開してビルド）
+
+4 条件（`residual 64×48` / `residual 128×64` / `lusgs 64×48` / `newton 48×36 gmres-max 80`）で
+`residual_checksum` / `state_checksum` / `residual_l2` / `matvecs_last_step` が**すべて完全一致**。
+Newton 経路は GMRES の平坦バッファ化を通すための実測（48×36・warm 20・5 step・`matvecs 81` 一致）。
+
+### 累積の速度効果（ABBA paired・`perf_ab.py`・node3 固定・baseline = Task 1 時点バイナリ）
+
+| 条件 | speedup median | min | max | checksum |
+|---|---|---|---|---|
+| `residual` 256×96（100 steps × 3、4 rounds） | **1.0377** | 1.0271 | 1.0573 | 一致 |
+| `lusgs` 128×64（200 steps × 2、4 rounds） | **1.0423** | 1.0197 | 1.0573 | 一致 |
+
+- 両条件とも 4 ラウンドすべて `speedup > 1`。ノイズフロア（§前の表: median 0.9977・min 0.9629）に対して有意。
+- JSON: `results/S5/perf/ab_task3_vs_baseline_residual_256x96.json`、`ab_task3_vs_baseline_lusgs_128x64.json`（非登録）。
+- 絶対時間: `residual` 256×96 が 29.05 → 27.7 ms/eval（この run では A=29.1 / B=27.7 相当）。
+- 効果は「無駄除去」の初期段階としては预期どおりの 4 パーセント级。本命は Task 6・7 の面/セルループ並列化と Task 10 の $Jv$ 削減。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass（Task 2・3 各自）。`pytest`（`programs/tools`）= 20 passed / 3 failed（3 件は main でも再現する既知失敗）。
+
+## 2026-11-19: 計算高速化 Task 4 — 面基本状態量の再利用（許容差タスク）
+
+### 変更内容
+
+- 再構成部品（FirstOrder / Upwind4 / MUSCL）が、面の保存量 `qL/qR` に加えて**作り終えた面の
+  基本状態量** `wL_out` / `wR_out` を返すようになった。MUSCL・Upwind4 は `finish_and_check`
+  済みの `Primitive` を保存、FirstOrder は `prim[cell]` をそのまま使う。境界面スロットは未使用。
+- `InviscidFlux::compute_faces` は `wL` / `wR` の span を受け取り、Roe / Rusanov / Central の
+  カーネルは面あたり 2 回の `gas.to_primitive(...)` を呼ばない。境界用の `evaluate_single`
+  は従来どおり内部で変換するため、**境界流束・BC 経路はビット一致のまま**。
+
+### 数値一致（before = Task 3 完了時のソースを /tmp に展開してビルド）
+
+| 条件 | 相対差（`residual_checksum` / `state_checksum` / `residual_l2`） |
+|---|---|
+| `residual` 64×48・固定状態 20 評価 | **0 / 0 / 0（ビット一致）** |
+| `residual` 128×64・固定状態 50 評価 | **0 / 0 / 0（ビット一致）** |
+| `lusgs` 64×48・100 steps | 1.5e-11 / 3.7e-16 / 5.6e-13 |
+| `newton` 48×36・warm20 5 steps | 3.9e-05 / 4.5e-10 / 6.4e-05（`matvecs 81/81`） |
+
+- 固定状態の 1 残差評価は 2 条件とも**完全一致**で、計画の目標 `<=1e-12` を超過達成した。
+- lusgs / newton の多段反復経路に残った差は、MUSCL 再構成の完成済み Primitive を流束へ渡す
+  ことで `finish -> to_conservative -> to_primitive` の往復丸めが 1 段消えたことによる ulp 差が、
+  反復と GMRES で増幅した結果である。数値離散の変更ではなく計画どおりの許容差タスクで、
+  Gate 4 本・`ctest` 8/8 pass、`aborted` なし・GMRES 反復数も同一。
+
+### 速度実測（ABBA paired・4 rounds・node3 固定）
+
+| 比較 | 条件 | speedup median | min | max |
+|---|---|---|---|---|
+| Task 4 単独（before = Task 3 時点） | `residual` 256×96 | **1.102** | 1.074 | 1.114 |
+| Task 4 単独（before = Task 3 時点） | `lusgs` 128×64 | **1.056** | 1.037 | 1.099 |
+| **累積（before = Task 1 時点 baseline）** | `residual` 256×96 | **1.145** | 1.136 | 1.148 |
+
+- 単独・累積とも 4 ラウンドすべて `speedup > 1`。ノイズフロア（median 0.998・min 0.963）に対し有意。
+- `lusgs` の paired 比較は上記の丸め差で `checksum_equal: false` になるため、速度の証拠として
+  引用しつつ、数値の一致判定は上の固定状態 2 条件（完全一致）を使う。
+- 絶対時間: `residual` 256×96 が baseline 29.05 → 25.4 ms/eval 相当。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。JSON は `results/S5/perf/task5/`、
+  `ab_task4_residual_256x96.json` / `ab_task4_lusgs_128x64.json` /
+  `ab_task4_vs_baseline_residual_256x96.json`（いずれも非登録）。
+
+## 2026-11-19: 計算高速化 Task 5 — 勾配ステンシルの重複実装解消（ビット一致）
+
+### 変更内容
+
+- 新規 `grad/ls_stencil.hpp/.cpp` に最小二乗勾配の幾何部品（`LsStencil`・
+  `sym3_pseudoinverse`・`build_ls_stencils`）を集約した。従来 2 箇所にあった
+  Jacobi 擬似逆（`gradient_evaluator.cpp` の `jacobi_sym3_pinv` と
+  `reconstructor.cpp` の `sym3_pseudoinverse`）は演算順序まで同一の転載で 1 実装に統合。
+- `LeastSquaresGradient` と `MusclReconstructor::ensure_cache` の両方が
+  `build_ls_stencils` を参照するようになった（隣接列挙順・オフセット定義
+  `d = (x_face - x_cell) + (x_other - x_other_face)`・ATA 組み立て順は既存と同一）。
+- 挙動の揃え方: 周期ペアの `cell_a == cell_b`（自己隣接）は gradient 側の既存動作どおり
+  ステンシルから除外した。MUSCL 側は従来これを ATA に含め適用時 `cells[k] == c` で
+  スキップしていたが、除外前後で ATA の寄与は厳密に 0 のため数値不変（全テストメッシュに
+  自己隣接周期ペアは存在しないことを確認済み）。ランタイムの自己隣接ガードは維持。
+
+### 数値一致（before = Task 4 完了時 HEAD を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| `residual` 64×48・128×64（固定状態） | 3 値とも**ビット一致** |
+| `lusgs` 64×48・100 steps | 3 値とも**ビット一致** |
+| `newton` 48×36・GMRES 81 matvecs 同一 | 3 値とも**ビット一致** |
+
+- 純リファクタでステンシルデータの丸めが一切変わらないため、Task 4 まで増幅差の残った
+  lusgs / newton も含め全条件完全一致となった。
+
+### 速度実測（ABBA paired・4 rounds・node3 固定）
+
+- `residual` 256×96: speedup median **1.005**（min 1.004）— ノイズフロア内で、
+  ±3% 未満のため高速化としては申告しない（退行なしの確認のみ）。
+- 本タスクの目的は maintainability（重複 197 行削除・新規 159 行）と、Task 6 以降の
+  並列化で勾配ステンシル構築を 1 箇所で修正できること。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。全変更ファイル 500 行未満（最大 reconstructor.cpp 343 行）。
+- JSON は `results/S5/perf/task5/`（before/after 8 本・`ab_task5_residual_256x96.json`、非登録）。
+
+## 2026-11-19: 計算高速化 Task 6 — 非粘性流束の 2-pass 化と OpenMP 並列化（ビット一致）
+
+### 変更内容
+
+- `core/parallel_for`（新設）: `max_threads()`（解決順 `RANS_THREADS` → `OMP_NUM_THREADS` →
+  アフィニティ内**物理コア数** → OpenMP 既定）、`effective_threads(n)`（1 スレッド最低
+  `kMinTasksPerThread=4096` 件まで減らす）、`parallel_for`（std::function 版＋ホットループ用
+  テンプレート版）。OpenMP 不在構成では逐次ループにフォールバック。
+- `RoeFlux`/`RusanovFlux`/`CentralFlux` の `compute_faces` を 2-pass 化:
+  pass 1 は面ごとの独立評価を `ws.face_flux[idx]` へ書くだけ（`parallel_for`）、
+  pass 2 は `ResidualWorkspace::accumulate_interior_to_cells()`（CSR: セル別面一覧、
+  内面 face id 昇順→周期ペア出現順）で従来と**同一の加算列**をセル別に実行。
+  周期ペアは face_a の流束のみ保存し、cell_a 加算/cell_b 減算を集約側で行う（寄与 1 度きり）。
+- 並列ループ内の `NonPositiveState` 等は `std::atomic_flag`＋`std::exception_ptr` に退避し
+  ループ後に再送出（OpenMP 領域から例外は直接送出できないため）。
+- `clear()` の `face_flux` 0 化は撤去（毎評価 n_faces×40B の無駄 memset。集約が読む面は
+  流束カーネルが必ず書く契約）。
+- `CMakeLists.txt`: `find_package(OpenMP)` → PUBLIC リンク＋`RANS_HAVE_OPENMP` 定義。
+
+### 設計判断（計画書からの変更 2 点・理由）
+
+1. **既定スレッド数**: 計画書は「既定 1」だが、集約がスレッド数非依存・ビット一致であることが
+   実証できたため OpenMP 既定へ変更。ただし論理 CPU 数（SMT 12 スレッド）を既定にすると
+   256×96 で **0.864×** の減速（SMT シスコア同居）を測定したため、既定は
+   **アフィニティマスク内の物理コア数**（sysfs `thread_siblings_list` 走査・起動時 1 回）とした。
+   単一スレッドで測りたい場合は `RANS_THREADS=1`。
+2. **小メッシュの過剰スレッド化**: 128×64 で 12 スレッド（t12 15.7ms vs t1 8.9ms）の悪化を
+   測定。`effective_threads`（4096 件/スレッド未満なら減スレッド）で対策し、以降は
+   既定動作で小メッシュ退行なしを確認。
+
+### 数値一致（before = Task 5 完了時 HEAD `0d79e45` を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| `residual` 64×48・128×64（固定状態） | 3 値とも**ビット一致** |
+| `lusgs` 64×48・100 steps | 3 値とも**ビット一致** |
+| `newton` 48×36・GMRES 81 matvecs 同一 | 3 値とも**ビット一致** |
+| `residual` 128×64・スレッド数 1/2/3/6/12 | 全チェックサム**完全一致**（スレッド数非依存） |
+| `clear()` 0 化撤去後・既定スレッド変更後 | 上記 4 条件を再確認、全ビット一致 |
+
+### 速度実測（ABBA paired・node3=18-23,42-47 ピン・external load 4–8 のため paired 運用）
+
+probe 内訳（512×192・t1・一時計測コード、撤去済み）: inviscid ≈83ms/eval
+（recon ≈54・flux ≈29）、viscous ≈13、bc ≈0.3 → Task 6 の対象は flux のみ。
+
+| 比較 | メッシュ | median | min–max |
+|---|---|---|---|
+| 既定（物理 6）vs Task 5 | 512×192 | **1.032×** | 1.028–1.044 |
+| 既定（物理 6）vs Task 5 | 256×96 | 0.983× | 0.982–1.009 |
+| t6 vs t1（同一バイナリ・GOMP 物理 6 ピン） | 512×192 | 1.044–1.094× | — |
+
+- flux 部だけの内訳では 29→20ms/eval（t6）で約 1.45×。全体が recon 優位（65%）のため
+  見かけのspeedupは上記どまり。**Task 7 以降で recon/viscous を並列化すれば効果が直る**。
+- 256×96 の −1.7% は ±3% 未満かつ face_flux staging の余剰メモリトラフィック（40B×面数
+  の書込+読出）が並列利得を上回る規模効果として説明でき、容認（タスク目的は Task 7〜10 の
+  並列化基盤）。SMT 同居 12 スレッド構成（0.864×）のみ明確な退行として回避する。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。
+- `s5_navier_gate` セクション 7 を追加（Task 6 Step 5 のピン）:
+  (a) 全面周期 128×64＋一様状態で残差総和が 1e-10×scale 以内（周期寄与の重複/欠損検出）、
+  (b) 6 スレッド領域で `wR.rho=-1` → `ErrCode::NonPositiveState` が呼び出し元へ伝播。
+- 計測 JSON: `results/S5/perf/task6/`・`ab_task6_*.json`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 7 — 粘性・勾配・再構成・時間項のループ並列化（ビット一致）
+
+### 変更内容
+
+- `ResidualWorkspace` に `face_flux_visc` と `accumulate_viscous_to_cells()` を追加
+  （Task 6 の CSR 集約キャッシュを共用し、符号規約のみ逆: owner `-=` / neighbour `+=`。
+  `clear()` では 0 化しない — 集約が読む面は粘性カーネルが必ず書く契約）。
+- `ViscousTerm::accumulate()` の内面ループを 2-pass 化し面単位 `parallel_for` 化。
+  周期ペア（件数小・集約順の定義）と境界 BC 適用は逐次保留。
+- `LeastSquaresGradient::compute_gradients` のセルループ、`MusclReconstructor` の
+  セル勾配ループと面外挿ループ（recon ≈54ms/eval の本命）、`Upwind4Reconstructor`・
+  `FirstOrderReconstructor` の面ループを `parallel_for` 化（例外は exception_ptr 退避→再送出）。
+- `SteadyLocalTimeTerm` のセル別 Δt ループを並列化。面→セル最大集約と `dt_min` の
+  昇順 fmin 走査は逐次のまま（集約順の定義側。Task 7 計画 Review Focus #3/#5 準拠）。
+- `VenkatakrishnanLimiter` の minmax／phi 更新は計画どおり逐次保留（同一セルへ複数面が
+  書き込む shared reduction のため、並列化にはセル別面一覧への変更が必要＝次工程以降）。
+
+### 数値一致（before = Task 6 完了時 HEAD `5be400b` を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| `residual` 64×48・128×64（固定状態） | 3 値とも**ビット一致** |
+| `lusgs` 64×48・100 steps | 3 値とも**ビット一致** |
+| `newton` 48×36・GMRES 81 matvecs 同一 | 3 値とも**ビット一致** |
+| `lusgs` 256×96・スレッド数 1/2/3/6（並列経路発火規模） | 全チェックサム**完全一致** |
+
+- 並列化した全ループは「出力がセル別・面別に一意」な箇所のみ。加算列は従来の
+  面優先順（内面 face id 昇順→周期ペア出現順）を CSR で再現しているため無変更。
+
+### 速度実測（ABBA paired・node3=18-23,42-47 ピン・before=Task 6 完了時バイナリ）
+
+| 比較 | メッシュ | median | min–max |
+|---|---|---|---|
+| 既定（物理 6）vs Task 6 | residual 256×96 | **1.357×** | 1.313–1.385 |
+| 既定（物理 6）vs Task 6 | lusgs 256×96 | **1.259×** | 1.195–1.278 |
+| 既定（物理 6）vs Task 6 | residual 512×192 | **1.305×** | 1.286–1.351 |
+
+- Task 1 ベースラインからの累積: residual 256×96 が 29.05→19.12 ms/eval = **1.519×**。
+- Task 6 で効果の小さかった流束 2-pass 化は、recon（65%）が並列化されたことで
+  全体効果として発現（流束 1.45××recon 並列化の合成）。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。
+- 計測 JSON: `results/S5/perf/task7/`・`ab_task7_*.json`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 8 — GMRES 線形代数の並列化（opt-in・既定 OFF）
+
+### 変更内容
+
+- `GmresConfig::parallel_reductions`（既定 false）を追加。true のとき `solve()` 内の
+  線形代数を並列化:
+  - `dot`: 固定順序ブロック部分和（4096 要素/ブロック、部分和は昇順に 1 本合成）。
+    分割・合成順は長さ n だけで決まり**スレッド数に依らない**が、丸め順序が
+    直列 1 本ループと**一致しない**（= Arnoldi の収束経路が変わりうる）。
+  - `axpy` / ベクトルスケーリング（v0 正規化・vnext 生成）/ 残差更新 `r=b-Jv` は
+    要素別に一意なので並列化しても直列とビット一致。
+- **最低長さガード** `kDotMinParallel=16384`: MGS の内側は dot ごとに OpenMP 領域を
+  作るため、小ベクトルではチーム作成が勝つ（48×36 の n=6912 で **0.615×** の退行を
+  実測）。ガード未満では直列 1 本ループ（opt-in ON でもビット一致）。
+- `NewtonKrylovConfig::gmres_parallel`（既定 false）と perf_bench の
+  `--gmres-parallel` / 環境変数 `RANS_GMRES_PARALLEL=1` を追加（ABBA 計測用）。
+
+### 数値一致（before = Task 7 完了時 HEAD `386bb3b` を /tmp に展開してビルド）
+
+| 条件 | 結果 |
+|---|---|
+| 既定 OFF（4 条件: residual 64×48・128×64 / lusgs 64×48 / newton 48×36） | 3 値とも**ビット一致** |
+| opt-in ON・ガード後 48×36（n=6912 < 16384 → 直列フォールバック） | OFF と**ビット一致** |
+| opt-in ON・128×96（n=49152 → ブロック dot 発火） | チェックサムは直列と違う（契約どおり）。**matvec 数は不変**（106=106、48×36 も 81=81）で収束経路は安定 |
+| ブロック dot 経路のスレッド数非依存（128×96 ON・t1 vs t6） | 全チェックサム**完全一致** |
+
+### 速度実測（ABBA paired・node3 ピン・同一バイナリで env 切替 OFF vs ON）
+
+| 比較 | ケース | median | min–max |
+|---|---|---|---|
+| ON / OFF | newton 128×96・gmres-max 120 | **1.244×** | 1.235–1.280 |
+| ON / OFF | newton 48×36・ガード後 | 0.989×（±3% 内＝無退行） | 0.864–0.991 |
+
+### 判定（計画 Task 8 Step 3）
+
+- GMRES 支配の大きいケース（n≥16k・GMRES イテレーション多数）で 1.24× の改善。
+- matvec 数は両ケースで不変だが、丸め順が変わる設計のため**既定は OFF を維持**
+  （opt-in のみ）。小メッシュでは中立〜不利なので、ON は GMRES 支配ケースに限定して
+  使うこと。基準の自己緩和ではなく、既定動作を従来とビット一致に固定した判断。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass（gate/blasius は既定 OFF のため経路不変）。
+- 計測 JSON: `results/S5/perf/task8/`・`ab_task8_*.json`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 9 — Line-SGS 前処理の壁法線列並列化（opt-in・既定 OFF）
+
+### 変更内容
+
+- `LineSgsPreconditioner::set_parallel_columns(bool)`（既定 false・opt-in）を追加。
+  true のとき (1) `build()` の列組立＋Block-Thomas 分解ループ（列数 nx、1 列
+  ≈ 10^5 flops の重いタスク）と (2) `streamwise_sgs=false` の `apply_raw()` の壁法線
+  列求解を列単位 `parallel_for_heavy` で並列化する。
+- **streamwise（既定）の x 方向前後進 Gauss-Seidel は列が結合するため逐次保留**
+  （計画どおり。x 方向の並列化は B3/波面または Task 10 の接線線形側で扱う）。
+- 従来 mutable メンバだった `line_work_/line_rhs_scratch_/line_sol_scratch_/
+  b_l_u_scratch_` を `.cpp` の `thread_local LineScratch`（スレッド別）へ移行。
+  共有 mutable スクラッチは列並列時のデータ競合源であり、列内の演算順序は
+  従来と完全に同じまま競合だけを除去した。
+- `parallel_for_heavy()` を `parallel_for` に追加（`kMinTasksPerThread=4096` の
+  減スレッドヒューリスティクスは 1 件が重い列求解で誤作動するため適用しない）。
+- `NewtonKrylovConfig::line_parallel`（既定 false）と perf_bench の
+  `--line-parallel` / 環境変数 `RANS_LINE_PARALLEL=1` を追加（ABBA 計測用）。
+  前処理器が `LineSgsPreconditioner` のときだけ有効化（BlockJacobi フォールバック不変）。
+
+### 数値一致（before = Task 8 完了時 HEAD `3f93f18` を /tmp に展開してビルド）
+
+Task 8（GMRES dot）と違い、**列並列は丸め順序を変えない**（列が互いに独立で
+列内 Thomas の演算順も不変）ため、opt-in ON でもビット一致を要求できた:
+
+| 条件（48×32 flat plate・Lcg 固定 rhs） | 結果 |
+|---|---|
+| streamwise ON × 列並列 OFF（逐次参照値 $P^{-1}y$ と比較） | **ビット一致** |
+| streamwise ON × 列並列 ON | **ビット一致**（build 列分解のみ並列） |
+| streamwise OFF × 列並列 OFF / ON | 参照値と**ビット一致** |
+| 列並列 ON のスレッド数非依存（t1 vs t6・streamwise ON/OFF 両方） | **ビット一致** |
+| perf_bench 既定 OFF 4 条件 vs before | 3 値とも**ビット一致**（mutable→thread_local 移行のみ） |
+| ABBA paired の `checksum_equal`（両ケース） | **true** |
+
+### 速度実測
+
+probe 単体（128×96・RANS_THREADS=6・同一バイナリで par0/par1 切替）:
+
+| ループ | OFF | ON | 比 |
+|---|---|---|---|
+| build（列組立＋Block-Thomas 分解） | 22.63 ms | 14.33 ms | **1.58×** |
+| apply（streamwise OFF: 列求解のみ） | 0.375 ms | 0.073 ms | **5.13×** |
+| apply（streamwise ON: x-GS 逐次） | 1.183 ms | 1.171 ms | 中立（設計どおり逐次） |
+
+paired ABBA（node3・同一バイナリ env 切替・`newton` モード）:
+
+| ケース | median | min–max |
+|---|---|---|
+| newton 128×96（GMRES 支配） | 1.018× | 0.992–1.028 |
+| newton 48×36 | 1.003× | 0.996–1.081 |
+
+### 判定（計画 Task 9 Step 3）
+
+- 列並列そのものは build 1.58×・apply 5.13× の実効があるが、既定の newton 配線
+  （streamwise ON）では 1 step あたり build 1 回・apply は x-GS 逐次のままのため、
+  end-to-end では ±3% 以内（中立）に留まる。**基準の誇張申告はしない**。
+- 既定 OFF を維持（既定は従来と完全同一コード経路）。streamwise apply の逐次性が
+  newton 前処理コストの主残存であり、そこは Task 10（$Jv$ 接線線形）〜 B3（波面
+  Line-SGS）の領域と判断して本 Task では計画どおり逐次保留とする。
+- 数値リスクゼロ（全条件ビット一致）なので、列並列 ON を使った運用
+  （`--line-parallel` / `RANS_LINE_PARALLEL=1`）は直ちに可能。
+
+### 検証
+
+- `ctest --test-dir build` = 8/8 pass。
+- 計測 JSON: `results/S5/perf/task9/`・`ab_task9_*.json`・
+  `results/S5/perf/task9/probe_timing_128x96.txt`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 11（プローブ駆動の追加発見）— VK リミッタのセル別 CSR 並列化（ビット一致・既定 ON）
+
+### 動機（Task 10 用のコスト分解プローブで発覚）
+
+Task 10（$Jv$ 接線線形化）の実装前に、1 残差評価（= FD matvec）の部品別実測
+（/tmp/opencode/task10_probe、perf_bench newton と同一構成 muscl/roe/κ=1/3・laminar・
+flat plate 128×96・RANS_THREADS=6・node3）を行うと、`compute_limiters`（VK）が
+**逐次ループのまま eval の 27.5%（3.29/11.98 ms）**を占めていた。流束 Roe は 17.9%
+で、B1 の当初想定（流束主体）と逆の偏りだった。
+
+### 実装
+
+- `VenkatakrishnanLimiter::compute_limiters` の (1) 近傍 min/max gather と
+  (2) 面毎 φ fmin 減約を、**追加順を直列版と完全一致させたセル別 CSR**
+  （内面昇順 → 周期ペア出現順 → 境界面昇順）に作り替え、セル単位 `parallel_for_heavy`
+  で並列化。fmin/fmax の適用順がセルごとに逐次版と同一なので**スレッド数非依存・
+  ビット一致**（Task 6/7 と同じ集約順序保全方式）。
+- CSR は 1 メッシュ 1 回構築（`ensure_cache` は pointer+n_cells+n_interior_faces
+  一致で再利用 — MusclReconstructor と同パターン）。
+- 初期化・η³ ループ（cbrt）も同ループに統合し、3 ループとも `parallel_for_heavy`
+  を使用。`parallel_for` の減スレッドヒューリスティクス（4096 件/スレッド）は
+  1728 セル級で 0 スレッド扱い→逐次となり CSR 間接化分だけ 2.7% 退行した
+  （48×36 newton で ABBA 全ラウンド 0.96–0.98× を実測して検出）。1 セルあたり
+  200–500 ns の中重量タスクは同ヒューリスティクスの想定外なので Task 9 の
+  `parallel_for_heavy`（ヒューリスティクス非適用・同じビット一致契約）へ寄せた。
+- `parallel_for_heavy` に std::function を迂回するテンプレート版を追加
+  （`parallel_for` の既存テンプレート版と同型。評価あたり 3 回の間接呼び出し回避）。
+
+### 数値一致
+
+- `ctest --test-dir build` = 8/8 pass（ゲートは記録済み固定チェックサム照合）。
+- perf_bench 4 条件（residual 64×48 / 128×64・lusgs 64×48・newton 48×36）の
+  residual/state checksum と L2 が before(HEAD `8e0f0e2`) ビルドと**ビット一致**。
+- ABBA paired 全ケース `checksum_equal = true`。
+
+### 速度実測（ABBA paired・node3・A=before / B=after・rounds 4）
+
+| ケース | median | min–max |
+|---|---|---|
+| residual 256×96 | **1.426×** | 1.391–1.521 |
+| newton 128×96 | **1.242×** | 1.225–1.246 |
+| residual 48×36 | **1.172×** | 0.930–1.224（1 ラウンドは外乱） |
+| newton 48×36 | **1.104×** | 1.005–1.189 |
+
+部品別（128×96・同一バイナリ probe・6 スレッド）: eval 合計 11.98 → 7.64 ms
+（**1.57×**）、limiter 3.29 → 0.60 ms（5.5×）、recon 全体 7.61 → 3.22 ms。
+
+### Task 10（B1）への影響（コストモデル更新）
+
+1 残差評価（128×96）の内訳は now: recon(勾配15+extrap) ≈ 2.62 ms (34%)、
+Roe 流束 ≈ 1.97 ms (26%)、limiter 0.60 ms (8%)、time_term 0.28 ms、粘性勾配 0.16 ms、
+BC 合計 ≈ 0.2 ms、プリミティブ 0.24 ms。B1 のハイブリッド $Jv$ は
+「流束 1 回 + 線形要素のみ」で理論上限 ~40% まで削れる設計だが、リミッタ並列化で
+end-to-end の主残存は recon 勾配+extrap と流束そのものに移った。
+
+### 検証・再現
+
+- probe 由来: `/tmp/opencode/task10_probe/`（非登録、breakdown_*.txt あり）。
+- 計測 JSON: `results/S5/perf/ab_task11_*.json`（非登録）。
+
+## 2026-11-19: Task 10（B1: $Jv$ 接線線形＋限定 FD）— 実装前のコストモデル再検証と保留判定
+
+計画 Task 10 Step 2（`jacobian_vector_kernel.*` 実装）に着手する前に、Task 11 で
+導入した部品別プローブ（128×96・MUSCL(κ=1/3,VK)/Roe・laminar・6 スレッド・node3）で
+FD matvec（= 1 残差評価 7.64 ms）の内訳を測った結果を設計判断に使う。
+
+### 測定点（1 eval あたり）
+
+| 部品 | ms | share | 接線化で省けるか |
+|---|---|---|---|
+| recon LS 勾配(15)+面外挿 | 2.62 | 34% | 勾配は線形写像そのもの（apply も同コスト）。外挿も線形部再計算で同コスト |
+| Roe 流束 | 1.97 | 26% | 凍結 `|Ā|` 凍結接線は d\|Ā\|ΔQ 項が落ちて FD と O(1) 乖離 → 1e-6 ゲート不可視通過のため面毎 FD 相当（≈再計算 1×）が必要。解析 Roe Jacobian（Roe 平均の微分込み）は工数・リスク大 |
+| VK リミッタ | 0.60 | 8% | prepare で凍結可。ただし φ 活性セルでは dφ/dQ·v を落とすので FD と O(1) 乖離 → 活性セルは FD fallback（=再計算）が必要で、 savings は φ≡1 領域のみ |
+| time term + prim + 粘性勾配 + 集約 + BC | 0.99 | 13% | 線形/局所なので再計算と同コスト |
+| 粘性面・mu 評価 | ≈1.4 | 18% | laminar+定数粘性では線形部のみ。Sutherland/SA では局所 FD が必要 |
+
+### 判定（正直な見積り）
+
+- FD matvec は既に 1 評価のみ（`rbase_` 再利用済み）。HybridTangent の apply が
+  1e-6 一致を満たすには勾配・流束・外挿を実質再計算することになり、理論的な節約は
+  「limiter 凍結が安全な領域」+「viscous 係数局所化」で **matvec の ~10–20%、
+  Newton step では ~10%（1.1× 前後）**にとどまる。当初設計（docs/s5_perf_design.md §5 B1、
+  「Newton step で 10〜30 倍」）は Task 6/7/11 前の逐次コストを前提としており、
+  **測定の結果、前提が成立しなくなった**。
+- 一方、リミッタ凍結や `|Ā|` 凍結のような「打切り誤差」を伴う近似 Jv は、GMRES の
+  反復数・線形探索の受け入れ判定（slope/lin_res）経由で収束経路を変えうるため、
+  基準（FD と相対 1e-6）を緩める判断は AGENTS 規則上**人間の承認対象**。
+
+### 処置
+
+- Task 10 の Step 1〜5 は**未チェックのまま保留**（計画書に保留注記）。
+- 次善として同一コストモデルで費用対効果が確認済みの B3（Line-SGS streamwise の
+  波面並列化: apply 逐次部の除去）と、opt-in 運用中の GMRES 並列（`RANS_GMRES_PARALLEL=1`・
+  128×96 newton で追加 1.30×）を優先する。
+
+## 2026-11-19: Task 10（B1: $Jv$ 接線線形＋限定 FD）— 中止確定（ユーザー承認）
+
+- **決定**: 2026-11-19、ユーザー承認により中止（不採用で閉じる）。
+- **根拠**（実装前のコストモデル再検証・`docs/s5_implementation.md` Task 10 節）:
+  FD matvec（7.64 ms）のうち 1e-6 一致を保ちながら省けるのは limiter 凍結相当の
+  ~8% のみ。勾配・外挿・Roe 流束・粘性は連鎖律でも再計算が必要で、end-to-end の
+  Newton step では ~1.1× の見込みにとどまる（当初設計の 10〜30× は前提崩壊）。
+- **基準緩和の拒否**: Roe $\lvert\bar A\rvert$ 凍結や limiter $\varphi$ 凍結は FD と
+  O(1) 乖離となり GMRES 反復数・線形探索受け入れ判定を媒介して収束経路を変えるため、
+  1e-6 基準を緩める判断は人間の承認対象。本決定では緩和しない。
+- **影響**: コード変更なし。Newton 収益は既定 1.24×（opt-in GMRES 併用 ~1.6×）を維持。
+  高速化プログラム完了。
+
+## 2026-11-19: 計算高速化 Task 13 — LU-SGS スイープグラフの CSR 化と周期面判定の O(B×P) 修正（ビット一致・既定 ON）
+
+### 動機
+
+production 既定ソルバ LU-SGS の 128×96 step=15.06ms のうち eval 6.94ms を除く
+~8ms がスイープ群（対角集約・前進・後退）の見積もりだった（B3 の前段として
+vector<vector> の定数コストを CSR で削る狙い。加算順はセル単位で不変なので
+ビット一致枠）。
+
+### 過程（回退を実測して根本原因へ至った経緯）
+
+1 回目の CSR 実装（追加順・走査ロジックは正しい・ビット一致）は ABBA で
+**かえって大幅な回退**（lusgs 256×96 median **0.704×**・128×96 0.882×・64×48 1.00×）を
+実測。perf record は perf_event_paranoid=4 で使用不可のため、`step()` 内と
+`ensure_cache()` に一時タイマを挿入して分解した（数値不変・計測後除去済み）:
+
+| フェーズ (256×96) | before | CSR 1 回目 |
+|---|---|---|
+| 対角集約 | 0.59 ms | 0.17 ms |
+| 前進スイープ | 0.91 ms | 0.87 ms |
+| 後退スイープ | 0.87 ms | 0.85 ms |
+| キャッシュ再構築 1 回 | **587 ms** | **1180 ms** |
+
+再構築が支配的であり、しかも CSR 2 パス目がコストを倍増させていた。真因は
+**周期面判定の O(B×P) 線形走査**: 境界面ごとに `periodic_pairs` 全体を舐める
+旧来ロジックで、flat plate は z 周期（`periodic_axes={F,F,T}`, nz=1）のため
+ペア数 P=n_cells、境界面 B≈2n_cells → 256×96 で 49856×24576 ≈ 1.2×10^9 回
+≒ **0.6 秒/再構築 1 回**（HEAD 時点から存在した既存の欠点。CSR は 1 パス目にも
+同じループを書いたため 2 倍化した）。`measure_lusgs` は repeat ごとに
+LusgsIntegrator を再生成するため、steps/repeat が小さいベンチで特に高くついた。
+
+### 実装
+
+- `ensure_cache` の周期面判定を**ビットマップ O(P+B)**（面 index → uint8）へ置換。
+  判定結果は従来と同一 → 追加順・加算順・結果はビット一致のまま。
+- `lower_/upper_/cell_faces_`（vector<vector>）を **CSR**（`lower_off_/lower_data_` 等・
+  2 パス構築、追加順=内面昇順→周期ペア出現順→境界面昇順で従来と完全一致）へ。
+- 走査は `for (e = off[c]; e < off[c+1]; ++e)`。per-cell の寄与順不変 →
+  スレッド数非依存・ビット一致（将来のレベル並列化の下地にもなる）。
+
+### 数値一致
+
+- `ctest --test-dir build` = 8/8 pass。
+- perf_bench 4 条件の residual/state checksum・L2 が基準 JSON と**ビット一致**。
+- ABBA paired 全ケース `checksum_equal = true`。
+
+### 速度実測（ABBA paired・node3・A=before(`9645e37`) / B=after・rounds 5・median [min–max]）
+
+| ケース | median | 備考 |
+|---|---|---|
+| lusgs 256×96 (40steps×3) | **1.869×** [1.66–2.15] | A=33.71 → B=17.85 ms/step。再構築 0.6s/repeat が消える効果が主 |
+| lusgs 128×96 (60steps×3) | **1.285×** [1.26–1.29] | A=12.18 → B=9.51 ms/step |
+| lusgs 64×48 (200steps×3) | 1.027× | 定常寄与（対角 0.4ms/step 相当）に薄まった再構築分 |
+| lusgs 48×36 (300steps×3) | 1.009× | 同上 |
+| newton 128×96 | 1.005×（中立） | Newton の hot path は Line-SGS 前処理で LU-SGS integrator を通らない（想定通り） |
+
+ステップ数あたりに収斂する定常改善は 対角集約 0.59→0.17ms・スイープ ±0（CSR
+自体は小さいが、再構築 O(nc²) 除去はソルバ生成ごと（短時間実行・restart 多発運用）に
+効く固定利得）。B3（スイープの波面並列）は前進/後退の GS 依存が本体なので
+引き続き opt-in 候補として分離して検討する。
+
+### 検証・再現
+
+- 一時タイマによる分解ログ（256×96・40steps×3）: before cache_build=612ms/回,
+  CSR 1 回目=1180ms/回, 周期ビットマップ後 ≪1ms。
+- 計測 JSON: `results/S5/perf/ab_task13_*.json`（非登録。1 回目 CSR の回退測定も
+  同名的に上書き済みだが上表に残す）。
+
+## 2026-11-19: 計算高速化 Task 14 — parallel_for 減スレッド閾値 4096→512（ビット一致・既定）
+
+### 経緯（前回の不成立実験の訂正を含む）
+
+同日先に 512 への変更を試みたが、**A/B バイナリ作成手順を誤った**（512 で
+リビルドした後の `build/perf_bench` を A にコピーしており A==B の同一バイナリ
+だった。median ≈1.00 は自己比較の結果で、この実験は無効）。今回は A を
+4096 ビルド（HEAD `8f3aeb1`）、B を 512 ビルドとして `cmp` でバイナリ相違を
+確認した上で ABBA をやり直した。
+
+### 実測（ABBA paired・node3・A=4096 / B=512・rounds 5・median [min–max]・全件 checksum_equal=true）
+
+| ケース | median | 備考 |
+|---|---|---|
+| lusgs 64×48 | **1.388×** [1.30–1.41] | 面 6080/セル 3072 が 4096 ルールで逐次扱いだった |
+| lusgs 48×36 | **1.139×** [1.13–1.14] | 同上 |
+| residual 48×36 | **1.166×** [1.16–1.19] | |
+| newton 48×36 | **1.075×** [1.07–1.09] | |
+| lusgs 128×96 | **1.071×** [1.04–1.09] | |
+| residual 256×96 | 1.002（中立） | 大メッシュは元から 6 スレッド |
+| lusgs 256×96 | 見かけ 1.228× だが A の rounds が 22.2/17.9 と二峰性 | 同一コード経路であり環境外乱。A の速い round ≈ B の速い round（17.9 vs 18.0）で中立と判定 |
+
+### 妥当性
+
+- `effective_threads` の集約順序契約（スレッド数非依存・ビット一致）は不変。
+  perf_bench 4 条件が基準 JSON とビット一致、`ctest` 8/8 pass。
+- 1 件 ~10-50ns の面/セルループでは 512 件/スレッドでも OpenMP 領域作成（数µs）は
+  amortize される（小メッシュ全ケースで正味改善を実測、退行ケースなし）。
+- 注: `parallel_for_heavy` を使う VK リミッタ・GMRES 経路は元々この閾値の影響を受けない。
+
+### 検証・再現
+
+- 計測 JSON: `results/S5/perf/ab_task14_mtt512_*.json`（非登録）。
+
+## 2026-11-19: 計算高速化 Task 15 — Roe 接線基底の面キャッシュ（実測で元なし・却下）と B3 波面並列マイクロベンチ（却下）
+
+### Task 15: Roe 接線基底 t1/t2 キャッシュ — 実装・検証済みだが速度が伸びず却下
+
+動機: probe 分解（128×96・`breakdown_128x96_task14.txt`）で `roe compute_faces` が
+2.13ms/eval（eval の 31%）。カーネルは面法線 n のみの関数である接線基底
+(t1, t2) を評価毎に再計算（分岐 + sqrt + 割り算 3 + 外積）していたため、
+1 メッシュ 1 回の面キャッシュ化で 1〜3% を見積もった。
+
+実装（`make_tangent` 抽出で演算順を旧インライン実装と一字一句同一にし、
+`RoeFlux::ensure_tangents` が内面 ∪ 周期 face_a のみ構築）はビット一致を達成:
+`ctest` 8/8、perf_bench 4 条件が基準 JSON とビット一致
+（`results/S5/perf/task9/*_tan15.json`）。
+
+ところが速度は伸びなかった:
+
+- probe 再計測: `roe compute_faces` 2.134→2.171ms。**変化なし**（同一コードの
+  `recon` 列が 2.81→2.71ms と動いており、この分解の run-to-run 噪声は ±0.1ms
+  ≈ ±4%。roe の差分は噪声内）。
+- ABBA paired（node3・A=`35dc00b` / B=キャッシュ版・rounds 5・全件
+  `checksum_equal=true`・`results/S5/perf/ab_task15_*.json`）:
+
+| ケース | median 比 | A/B 中央値の比 | 判定 |
+|---|---|---|---|
+| newton 128×96 | 1.036 [0.957–1.070] | 1579.8→1564.3 = 1.010 | 噪声内（両側バラつき大） |
+| residual 256×96 | 1.049 [0.786–1.107] | 12.70→12.57 = 1.010 | B round1 15.63 の外れ値、噪声内 |
+| lusgs 128×96 | 1.006 | 8.97→8.93 | ±3% 未満（申告対象外） |
+| residual 64×48 | **0.979 [0.977–0.987]** | 1.63→1.67 ms | **狭幅で再現性のある退行** |
+
+数値解析: sqrt+除算は FMA と別ポートでパイプライン化されており、Roe カーネルは
+5 波分解の加算・乗算スループット律速のため flop 削減は wall time に乗らない。
+代わりに 48B/面の追加ロードストリーム（`tangents_`）がメモリの寄せ書き圧を上げ、
+L2 在住の小メッシュ（64×48: 292KB）で −2% の退行として現れた。
+**±3% ルールで申告可能な改善なし + 退行 1 ケース**のため、設計書 §6 ルール 4 に
+より却下・revert（`git checkout --`、HEAD `35dc00b` へ。撤去後 ctest 8/8・
+perf_bench ビット一致再確認済み: `*_revert.json`）。
+
+示唆: Roe/recon の热点は flop 削減では動かない（スループット律速）。既定枠での
+次の実測候補は残すところ eval 2.71ms の recon 列だが、同じ失敗モード
+（定数演算の除去が wall に乗らない）のリスクが高く、次は opt-in の B3 ではなく
+実運用メッシュ（1024×192 級）での B3 再評価か Task 10 判断待ちが妥当。
+
+### B3（LU-SGS / Line-SGS スイープの波面・カラーリング並列・opt-in）— マイクロベンチで却下
+
+設計書 §5 B3 は「既定 OFF」を明記し criteria 変更も不要なので、実装前的に
+レベル同期波面の実現可能性をマイクロベンチで測った
+（`/tmp/opencode/b3_probe/wave_micro.cpp`・使い捨て・非登録。1 レベル =
+平均セル数で実メッシュの依存グラフ統計を模倣。セル作業は euler_jacobian_vec
+積立 ~40flops×4 エッジを校正、OMP_NUM_THREADS=6・node3）:
+
+| 相当メッシュ | レベル×/level | 1 レベル作業 | バリア付き並列 | vs 逐次 | バリア無し（理想） |
+|---|---|---|---|---|---|
+| 256×96（352 レベル×70 cell） | 1.099µs | ~0.8µs | 1.510µs | **0.73×** | 5.78× |
+| 128×96（224×55） | 0.849µs | ~0.5µs | 1.506µs | **0.56×** | 5.55× |
+| 1024×192 級（512×350） | 5.444µs | ~5.4µs | 2.264µs | 2.40× | 4.91× |
+
+OpenMP バリア ~1.3µs/レベルが 256×96 級までの 1 レベル作業（0.8〜1.1µs）を
+上回るため、レベル同期波面では**対象メッシュ帯で常に負**（理想値 5〜6× は
+バリア除去が前提で、レベル非同期化は bit 一致契約も壊す）。1024×192 級でだけ
+2.40× のため、実運用がその規模へ移行する場合のみ再評価する。
+B3 は**実装せず却下**（計画書の該当タスクは「実測に基づく不採用」で閉じる）。

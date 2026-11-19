@@ -12,8 +12,22 @@
 
 #include <cmath>
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
 namespace {
+// Task 9: 列求解スクラッチ。従来は LineSgsPreconditioner の mutable メンバで、
+// 列並列化するとスレッド間データ競合になるため thread_local（スレッド別）へ移行。
+// 1 列の中の演算順序は従来と完全に同じ → ON/OFF・スレッド数に関係しなくビット一致。
+struct LineScratch {
+  std::vector<M5> b, l, u;                    // 5x5 ブロック三重対角の組立（build）
+  std::vector<std::array<double, 5>> work;    // Block-Thomas 求(work)（solve）
+  std::vector<double> rhs, sol;               // streamwise スイープの列ベクトル
+};
+inline LineScratch& line_scratch() {
+  static thread_local LineScratch s;
+  return s;
+}
 
 inline void compute_off_diag_block(const Primitive& w_nb, const double no[3],
                                    double area, double lc_f, double lv_f,
@@ -106,17 +120,11 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
   if (streamwise_sgs_) {
     line_Lx_.resize(nc);
     line_Ux_.resize(nc);
-    line_rhs_scratch_.resize(uny * 5);
-    line_sol_scratch_.resize(uny * 5);
   } else {
     line_Lx_.clear();
     line_Ux_.clear();
   }
   line_ok_.assign(unx, 0);
-  line_work_.resize(uny);
-  b_scratch_.resize(uny);
-  l_scratch_.resize(uny);
-  u_scratch_.resize(uny);
 
   auto eval_edge = [&](const LineEdge& ed, M5& out_blk) {
     m5_zero(out_blk);
@@ -128,26 +136,40 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
                            lc_[fi], lv_[fi], opt_.omega, gas, out_blk);
   };
 
-  for (int i = 0; i < nx_; ++i) {
+  // Task 9: 列 i が書くのは自列範囲（line_K_/U_/Bp_inv_/Lx_/Ux_ の col_off 領域と
+  // line_ok_[i]）だけ。組立・分解は thread_local（スレッド別）scratch を使い、
+  // 列内の演算順序も従来と同一 → 列並列でもビット一致・スレッド数非依存。
+  auto build_col = [&](int i) {
+    LineScratch& sc = line_scratch();
+    if (sc.b.size() < uny) {
+      sc.b.resize(uny);
+      sc.l.resize(uny);
+      sc.u.resize(uny);
+    }
     const std::size_t col_off = static_cast<std::size_t>(i) * uny;
     for (int j = 0; j < ny_; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
       const std::size_t c = static_cast<std::size_t>(i) + unx * uj;
-      b_scratch_[uj] = bdiag_[c];
-      eval_edge(y_minus_[c], l_scratch_[uj]);
-      eval_edge(y_plus_[c], u_scratch_[uj]);
-      line_U_[col_off + uj] = u_scratch_[uj];
+      sc.b[uj] = bdiag_[c];
+      eval_edge(y_minus_[c], sc.l[uj]);
+      eval_edge(y_plus_[c], sc.u[uj]);
+      line_U_[col_off + uj] = sc.u[uj];
       if (streamwise_sgs_) {
         eval_edge(x_minus_[c], line_Lx_[col_off + uj]);
         eval_edge(x_plus_[c], line_Ux_[col_off + uj]);
       }
     }
     line_ok_[static_cast<std::size_t>(i)] =
-        factor_block_tridiagonal(ny_, b_scratch_.data(), l_scratch_.data(),
-                                 u_scratch_.data(), &line_K_[col_off],
+        factor_block_tridiagonal(ny_, sc.b.data(), sc.l.data(), sc.u.data(), &line_K_[col_off],
                                  &line_Bp_inv_[col_off])
             ? 1
             : 0;
+  };
+  if (parallel_columns_) {
+    parallel_for_heavy(0, static_cast<long long>(nx_),
+                       [&](long long i) { build_col(static_cast<int>(i)); });
+  } else {
+    for (int i = 0; i < nx_; ++i) build_col(i);
   }
 }
 
@@ -158,9 +180,11 @@ void LineSgsPreconditioner::solve_col(int i, const double* col_rhs, double* col_
   const std::size_t uny = static_cast<std::size_t>(ny_);
   const std::size_t col_off = ui * uny;
   if (line_ok_[ui]) {
+    LineScratch& sc = line_scratch();
+    if (sc.work.size() < uny) sc.work.resize(uny);
     solve_block_tridiagonal(ny_, &line_K_[col_off], &line_U_[col_off],
                             &line_Bp_inv_[col_off], col_rhs, NV, col_out,
-                            line_work_.data());
+                            sc.work.data());
   } else {
     for (int j = 0; j < ny_; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
@@ -182,22 +206,38 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
   const std::size_t uny = static_cast<std::size_t>(ny_);
 
   if (!streamwise_sgs_ || line_Lx_.size() != diag_.size() || line_Ux_.size() != diag_.size()) {
+    // Task 9: 壁法線列求解のみ（列間結合なし）→ 列単位で並列化できる。
+    // 列 i は out の自分専用の範囲だけ書き、列内 Block-Thomas の演算順も不変なので
+    // ON/OFF・スレッド数に関係なくビット一致。
     const std::size_t stride = static_cast<std::size_t>(NV) * unx;
-    for (int i = 0; i < nx_; ++i) {
-      const std::size_t ui = static_cast<std::size_t>(i);
+    auto apply_col = [&](long long il) {
+      const std::size_t ui = static_cast<std::size_t>(il);
       if (line_ok_[ui]) {
+        LineScratch& sc = line_scratch();
+        if (sc.work.size() < uny) sc.work.resize(uny);
         const std::size_t col_off = ui * uny;
         solve_block_tridiagonal(ny_, &line_K_[col_off], &line_U_[col_off],
                                 &line_Bp_inv_[col_off], &rhs[NV * ui], stride,
-                                &out[NV * ui], line_work_.data());
+                                &out[NV * ui], sc.work.data());
       } else {
         for (int j = 0; j < ny_; ++j) {
           const std::size_t c = ui + unx * static_cast<std::size_t>(j);
           m5_vec(bdiag_inv_[c], &rhs[NV * c], &out[NV * c]);
         }
       }
+    };
+    if (parallel_columns_) {
+      parallel_for_heavy(0, static_cast<long long>(nx_), apply_col);
+    } else {
+      for (int i = 0; i < nx_; ++i) apply_col(static_cast<long long>(i));
     }
     return;
+  }
+
+  LineScratch& sc = line_scratch();
+  if (sc.rhs.size() < uny * NV) {
+    sc.rhs.resize(uny * NV);
+    sc.sol.resize(uny * NV);
   }
 
   // Forward sweep (i = 0 .. nx-1): solve (D_x + L_x) x^* = rhs
@@ -208,7 +248,7 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
       const std::size_t uj = static_cast<std::size_t>(j);
       const std::size_t c = ui + unx * uj;
       const double* rj = &rhs[NV * c];
-      double* dst = &line_rhs_scratch_[NV * uj];
+      double* dst = &sc.rhs[NV * uj];
       if (i > 0) {
         double tmp[5];
         const std::size_t c_prev = (ui - 1) + unx * uj;
@@ -218,11 +258,11 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
         for (int k = 0; k < NV; ++k) dst[k] = rj[k];
       }
     }
-    solve_col(i, line_rhs_scratch_.data(), line_sol_scratch_.data());
+    solve_col(i, sc.rhs.data(), sc.sol.data());
     for (int j = 0; j < ny_; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
       const std::size_t c = ui + unx * uj;
-      for (int k = 0; k < NV; ++k) out[NV * c + k] = line_sol_scratch_[NV * uj + k];
+      for (int k = 0; k < NV; ++k) out[NV * c + k] = sc.sol[NV * uj + k];
     }
   }
 
@@ -233,13 +273,13 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
     for (int j = 0; j < ny_; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
       const std::size_t c_next = (ui + 1) + unx * uj;
-      m5_vec(line_Ux_[col_off + uj], &out[NV * c_next], &line_rhs_scratch_[NV * uj]);
+      m5_vec(line_Ux_[col_off + uj], &out[NV * c_next], &sc.rhs[NV * uj]);
     }
-    solve_col(i, line_rhs_scratch_.data(), line_sol_scratch_.data());
+    solve_col(i, sc.rhs.data(), sc.sol.data());
     for (int j = 0; j < ny_; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
       const std::size_t c = ui + unx * uj;
-      for (int k = 0; k < NV; ++k) out[NV * c + k] -= line_sol_scratch_[NV * uj + k];
+      for (int k = 0; k < NV; ++k) out[NV * c + k] -= sc.sol[NV * uj + k];
     }
   }
 }

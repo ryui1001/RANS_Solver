@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
 namespace {
 
@@ -25,6 +27,17 @@ inline void givens_rotation(double a, double b, double* cs, double* sn) {
   }
 }
 
+// Task 8: dot の固定順序ブロック部分和パラメータ（docs/s5_perf_design.md §5 A6）。
+// 1 ブロック 4096 要素（32KB）で並列に部分和を作り、昇順に 1 本足し上げる。
+// 合成順がブロック数で決まりスレッド数に依らないため結果は決定的だが、
+// 直列 1 本ループとは丸め順序が異なる（収束経路が変わりうる → opt-in 理由）。
+constexpr std::size_t kDotBlock = 4096;
+constexpr std::size_t kDotMaxBlocks = 1024;  // スタック部分和バッファ上限（8KB）
+// MGS 内側で dot あたり 1 回 OpenMP 領域を作るため、この長さ未満ではチーム作成が
+// 計算を上回る（48x36 で 0.615x の退行を実測）。未満なら直列 1 本ループのまま
+// （opt-in ON でもビット一致）とし、ガード境界は n だけで決まるので決定的。
+constexpr std::size_t kDotMinParallel = 16384;
+
 }  // namespace
 
 double GmresSolver::dot(std::span<const double> a, std::span<const double> b) {
@@ -33,19 +46,86 @@ double GmresSolver::dot(std::span<const double> a, std::span<const double> b) {
   return s;
 }
 
+// Task 8: 固定順序ブロック部分和の dot。チャンク数・境界は n だけで決まり（スレッド数
+// に依らない）、部分和は昇順で 1 本足し上げる → 何スレッドでもビット一致。
+// 丸め順序が直列 1 本ループと違うため、parallel_reductions=true のときだけ使う。
+double GmresSolver::dot(std::span<const double> a, std::span<const double> b, bool parallel) {
+  if (!parallel || a.size() < kDotMinParallel) return dot(a, b);
+  const std::size_t n = a.size();
+  std::size_t nb = (n + kDotBlock - 1) / kDotBlock;
+  if (nb == 0) return 0.0;
+  if (nb > kDotMaxBlocks) nb = kDotMaxBlocks;
+  const std::size_t chunk = (n + nb - 1) / nb;  // 依存: n のみ
+  double part[kDotMaxBlocks];
+#ifdef RANS_HAVE_OPENMP
+  int nt = max_threads();
+  if (nt > static_cast<int>(nb)) nt = static_cast<int>(nb);
+  if (nt > 1) {
+#pragma omp parallel for schedule(static) num_threads(nt)
+    for (long long c = 0; c < static_cast<long long>(nb); ++c) {
+      const std::size_t lo = static_cast<std::size_t>(c) * chunk;
+      const std::size_t hi = std::min(n, lo + chunk);
+      double s = 0.0;
+      for (std::size_t i = lo; i < hi; ++i) s += a[i] * b[i];
+      part[c] = s;
+    }
+  } else
+#endif
+  {
+    for (std::size_t c = 0; c < nb; ++c) {
+      const std::size_t lo = c * chunk;
+      const std::size_t hi = std::min(n, lo + chunk);
+      double s = 0.0;
+      for (std::size_t i = lo; i < hi; ++i) s += a[i] * b[i];
+      part[c] = s;
+    }
+  }
+  double s = 0.0;
+  for (std::size_t c = 0; c < nb; ++c) s += part[c];
+  return s;
+}
+
 double GmresSolver::norm2(std::span<const double> a) {
   return std::sqrt(dot(a, a));
+}
+
+double GmresSolver::norm2(std::span<const double> a, bool parallel) {
+  return std::sqrt(dot(a, a, parallel));
 }
 
 void GmresSolver::axpy(double a, std::span<const double> x, std::vector<double>& y) {
   for (std::size_t i = 0; i < x.size(); ++i) y[i] += a * x[i];
 }
 
+// Task 8: 要素別書き込みのみなので並列化しても直列とビット一致（スレッド数非依存）。
+// dot と同じサイズガード: n が小さいと OpenMP 領域オーバヘッドが上回る
+// （48×36・n=8640 で axpy のみ並列化が 0.81× 退行を実測 → ガード対象に含める）。
+void GmresSolver::axpy(double a, std::span<const double> x, std::vector<double>& y,
+                       bool parallel) {
+  if (!parallel || x.size() < kDotMinParallel) return axpy(a, x, y);
+  parallel_for(0, static_cast<long long>(x.size()), [&](long long i) {
+    const std::size_t ui = static_cast<std::size_t>(i);
+    y[ui] += a * x[ui];
+  });
+}
+
+void GmresSolver::ensure_basis(std::size_t n_vecs, std::size_t n_unknowns) {
+  n_ = n_unknowns;
+  ld_ = n_vecs;
+  // 再確保が必要なのは必要な範囲が初めて、または拡大したときだけ。
+  if (vbuf_.size() < n_vecs * n_unknowns) vbuf_.assign(n_vecs * n_unknowns, 0.0);
+  if (hbuf_.size() < n_vecs * n_vecs) hbuf_.assign(n_vecs * n_vecs, 0.0);
+  // 使い回しでも前回 solve の残値を Arnoldi 直交化に混ぜないため、使用範囲を必ず 0 クリアする。
+  std::fill(vbuf_.begin(), vbuf_.begin() + static_cast<std::ptrdiff_t>(n_vecs * n_unknowns), 0.0);
+  std::fill(hbuf_.begin(), hbuf_.begin() + static_cast<std::ptrdiff_t>(n_vecs * n_vecs), 0.0);
+}
+
 GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x,
                                const LinearOp& matvec, const LinearOp& precond_apply,
                                const GmresConfig& cfg) {
   const std::size_t n = b.size();
-  const double beta0 = norm2(b);
+  const bool par = cfg.parallel_reductions;  // Task 8: opt-in（既定 false = 従来とビット一致）
+  const double beta0 = norm2(b, par);
   x.assign(n, 0.0);
   GmresResult res_out{0, beta0, beta0};
   if (beta0 == 0.0) return res_out;
@@ -60,10 +140,16 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
 
   while (res_out.matvecs < max_iter && beta > cfg.tol * beta0) {
     const int m = std::min(restart, max_iter - res_out.matvecs);
-    V_.assign(static_cast<std::size_t>(m) + 1, std::vector<double>(n, 0.0));
-    for (std::size_t i = 0; i < n; ++i) V_[0][i] = r_[i] / beta;
+    ensure_basis(static_cast<std::size_t>(m) + 1, n);
+    if (par && n >= kDotMinParallel) {
+      parallel_for(0, static_cast<long long>(n), [&](long long i) {
+        const std::size_t ui = static_cast<std::size_t>(i);
+        v(0)[ui] = r_[ui] / beta;
+      });
+    } else {
+      for (std::size_t i = 0; i < n; ++i) v(0)[i] = r_[i] / beta;
+    }
 
-    H_.assign(static_cast<std::size_t>(m) + 1, std::vector<double>(static_cast<std::size_t>(m) + 1, 0.0));
     cs_.assign(static_cast<std::size_t>(m) + 1, 0.0);
     sn_.assign(static_cast<std::size_t>(m) + 1, 0.0);
     g_.assign(static_cast<std::size_t>(m) + 2, 0.0);
@@ -72,40 +158,48 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
     int k = 0;
     double res = beta;
     while (k < m && res > cfg.tol * beta0) {
-      matvec(V_[static_cast<std::size_t>(k)], w_);
+      matvec(std::span<const double>(v(static_cast<std::size_t>(k)), n), w_);
       ++res_out.matvecs;
 
       for (int pass = 0; pass < reorth; ++pass) {
         for (int i = 0; i <= k; ++i) {
-          const double hi = dot(w_, V_[static_cast<std::size_t>(i)]);
-          axpy(-hi, V_[static_cast<std::size_t>(i)], w_);
-          H_[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)] += hi;
+          const std::size_t ui = static_cast<std::size_t>(i);
+          const double hi = dot(w_, std::span<const double>(v(ui), n), par);
+          axpy(-hi, std::span<const double>(v(ui), n), w_, par);
+          h(ui)[static_cast<std::size_t>(k)] += hi;
         }
       }
 
-      const double hn = norm2(w_);
-      H_[static_cast<std::size_t>(k) + 1][static_cast<std::size_t>(k)] = hn;
+      const double hn = norm2(w_, par);
+      h(static_cast<std::size_t>(k) + 1)[static_cast<std::size_t>(k)] = hn;
       if (hn > 0.0) {
         const double inv_hn = 1.0 / hn;
-        auto& vnext = V_[static_cast<std::size_t>(k) + 1];
-        for (std::size_t i = 0; i < n; ++i) vnext[i] = w_[i] * inv_hn;
+        double* vnext = v(static_cast<std::size_t>(k) + 1);
+        if (par && n >= kDotMinParallel) {
+          parallel_for(0, static_cast<long long>(n), [&](long long i) {
+            const std::size_t ui = static_cast<std::size_t>(i);
+            vnext[ui] = w_[ui] * inv_hn;
+          });
+        } else {
+          for (std::size_t i = 0; i < n; ++i) vnext[i] = w_[i] * inv_hn;
+        }
       }
 
       for (int i = 0; i < k; ++i) {
         const std::size_t ui = static_cast<std::size_t>(i);
         const std::size_t uk = static_cast<std::size_t>(k);
-        const double t = cs_[ui] * H_[ui][uk] + sn_[ui] * H_[ui + 1][uk];
-        H_[ui + 1][uk] = -sn_[ui] * H_[ui][uk] + cs_[ui] * H_[ui + 1][uk];
-        H_[ui][uk] = t;
+        const double t = cs_[ui] * h(ui)[uk] + sn_[ui] * h(ui + 1)[uk];
+        h(ui + 1)[uk] = -sn_[ui] * h(ui)[uk] + cs_[ui] * h(ui + 1)[uk];
+        h(ui)[uk] = t;
       }
 
       const std::size_t uk = static_cast<std::size_t>(k);
       double c = 0.0, s = 0.0;
-      givens_rotation(H_[uk][uk], H_[uk + 1][uk], &c, &s);
+      givens_rotation(h(uk)[uk], h(uk + 1)[uk], &c, &s);
       cs_[uk] = c;
       sn_[uk] = s;
-      H_[uk][uk] = c * H_[uk][uk] + s * H_[uk + 1][uk];
-      H_[uk + 1][uk] = 0.0;
+      h(uk)[uk] = c * h(uk)[uk] + s * h(uk + 1)[uk];
+      h(uk + 1)[uk] = 0.0;
       g_[uk + 1] = -s * g_[uk];
       g_[uk] = c * g_[uk];
       res = std::fabs(g_[uk + 1]);
@@ -117,17 +211,25 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
       const std::size_t ui = static_cast<std::size_t>(i);
       double s = g_[ui];
       for (int j = i + 1; j < k; ++j) {
-        s -= H_[ui][static_cast<std::size_t>(j)] * y_[static_cast<std::size_t>(j)];
+        s -= h(ui)[static_cast<std::size_t>(j)] * y_[static_cast<std::size_t>(j)];
       }
-      y_[ui] = s / H_[ui][ui];
+      y_[ui] = s / h(ui)[ui];
     }
     for (int i = 0; i < k; ++i) {
-      axpy(y_[static_cast<std::size_t>(i)], V_[static_cast<std::size_t>(i)], ysol_);
+      axpy(y_[static_cast<std::size_t>(i)],
+           std::span<const double>(v(static_cast<std::size_t>(i)), n), ysol_, par);
     }
 
     matvec(ysol_, r_);
-    for (std::size_t i = 0; i < n; ++i) r_[i] = b[i] - r_[i];
-    beta = norm2(r_);
+    if (par && n >= kDotMinParallel) {
+      parallel_for(0, static_cast<long long>(n), [&](long long i) {
+        const std::size_t ui = static_cast<std::size_t>(i);
+        r_[ui] = b[ui] - r_[ui];
+      });
+    } else {
+      for (std::size_t i = 0; i < n; ++i) r_[i] = b[i] - r_[i];
+    }
+    beta = norm2(r_, par);
     ++res_out.matvecs;
   }
 

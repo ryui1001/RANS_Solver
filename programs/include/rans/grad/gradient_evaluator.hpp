@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "rans/core/state.hpp"
+#include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/mesh.hpp"
 
 namespace rans {
@@ -38,14 +39,9 @@ class LeastSquaresGradient final : public GradientEvaluator {
       std::vector<double>& grad_w, std::vector<double>& grad_T) const override;
 
  private:
-  struct Stencil {
-    std::vector<long long> neighbours;
-    std::vector<std::array<double, 3>> offsets;
-    std::array<double, 9> inv{};
-    int rank = 0;
-  };
   long long n_cells_ = 0;
-  std::vector<Stencil> stencils_;
+  // 幾何ステンシルは共通部品 build_ls_stencils の出力（docs/s5_perf_design.md §6 Task 5）。
+  std::vector<LsStencil> stencils_;
 };
 
 }  // namespace rans

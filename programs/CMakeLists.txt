@@ -30,6 +30,7 @@ add_library(rans_solver_lib STATIC
   src/core/state.cpp
   src/core/ideal_gas.cpp
   src/core/workspace.cpp
+  src/core/parallel_for.cpp
   src/mesh/mesh.cpp
   src/mesh/cgns_reader.cpp
   src/mesh/box_generator.cpp
@@ -43,6 +44,7 @@ add_library(rans_solver_lib STATIC
   src/bc/wall_bc.cpp
   src/bc/farfield_bc.cpp
   src/grad/gradient_evaluator.cpp
+  src/grad/ls_stencil.cpp
   src/model/molecular_viscosity.cpp
   src/model/turbulence_model.cpp
   src/terms/inviscid_term.cpp
@@ -62,6 +64,13 @@ add_library(rans_solver_lib STATIC
   src/solver/grid_sequencing.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
+
+# OpenMP があれば parallel_for が使用する（無くても逐路で動作）。
+find_package(OpenMP)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(rans_solver_lib PUBLIC OpenMP::OpenMP_CXX)
+  target_compile_definitions(rans_solver_lib PUBLIC RANS_HAVE_OPENMP)
+endif()
 
 # ---------------------------------------------------------------------------
 # Factory Main Drivers (main/)
@@ -94,9 +103,18 @@ add_executable(blasius_verification
   tests/verification/blasius_report.cpp)
 target_link_libraries(blasius_verification PRIVATE rans_solver_lib)
 
+add_executable(perf_bench
+  tests/verification/perf_bench.cpp
+  tests/verification/blasius_report.cpp)
+target_link_libraries(perf_bench PRIVATE rans_solver_lib)
+
 add_test(NAME euler_verification_quick COMMAND euler_verification --quick)
 set_tests_properties(euler_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME navier_mms_verification_quick COMMAND navier_mms_verification --quick)
 set_tests_properties(navier_mms_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME blasius_verification_quick COMMAND blasius_verification --quick)
 set_tests_properties(blasius_verification_quick PROPERTIES LABELS "verification")
+
+add_test(NAME perf_bench_smoke
+  COMMAND perf_bench --mode residual --nx 16 --ny 12 --steps 3 --repeats 1)
+set_tests_properties(perf_bench_smoke PROPERTIES LABELS "perf")
