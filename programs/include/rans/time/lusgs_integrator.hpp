@@ -40,9 +40,15 @@ class LusgsIntegrator final : public TimeIntegrator {
   const Mesh* cached_mesh_ = nullptr;
   long long cached_cells_ = -1;
   long long cached_int_faces_ = -1;
-  std::vector<std::vector<SweepEdge>> lower_;
-  std::vector<std::vector<SweepEdge>> upper_;
-  std::vector<std::vector<long long>> cell_faces_;
+  // スイープグラフは CSR（オフセット+連続データ）。追加順は従来の
+  // vector<vector> 版と同一（内面昇順 → 周期ペア → 境界面）で、セル別の
+  // 加算順が変わらないため結果はビット一致・ポインタ追従を除去。
+  std::vector<std::size_t> lower_off_;
+  std::vector<std::size_t> upper_off_;
+  std::vector<std::size_t> faces_off_;
+  std::vector<SweepEdge> lower_data_;
+  std::vector<SweepEdge> upper_data_;
+  std::vector<long long> faces_data_;
 
   std::vector<Primitive> prim_;
   std::vector<double> diag_;

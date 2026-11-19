@@ -10,6 +10,7 @@
 #include "rans/time/lusgs_integrator.hpp"
 
 #include <cmath>
+#include <cstdint>
 
 namespace rans {
 namespace {
@@ -52,46 +53,92 @@ void LusgsIntegrator::ensure_cache(const Mesh& mesh) {
     return;
   }
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
-  lower_.assign(nc, {});
-  upper_.assign(nc, {});
-  cell_faces_.assign(nc, {});
 
-  auto add_pair = [&](long long a, long long b, long long fa, long long fb,
-                      const double s_a_to_b[3]) {
-    SweepEdge ea{b, fa, {s_a_to_b[0], s_a_to_b[1], s_a_to_b[2]}};
-    SweepEdge eb{a, fb, {-s_a_to_b[0], -s_a_to_b[1], -s_a_to_b[2]}};
+  // 周期面の判定をビットマップ化（O(P + B)）。従来は各境界面が periodic_pairs
+  // 全体を線形走査しており O(B×P)、flat plate 256x96（境界面 49856 × ペア
+  // 24576）でキャッシュ再構築 1 回あたり約 0.6 秒を費やしていた（実測）。
+  // 判定結果は従来と同一なので追加順・スイープ結果はビット一致。
+  std::vector<std::uint8_t> periodic_face(mesh.faces.size(), 0);
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    periodic_face[static_cast<std::size_t>(pp.face_a)] = 1;
+    periodic_face[static_cast<std::size_t>(pp.face_b)] = 1;
+  }
+
+  // 1 パス目: 件数集計（追加順は従来の vector<vector> 実装と同一:
+  // 内面昇順 → 周期ペア出現順 → 境界面昇順。セル別の加算順不変 → ビット一致）
+  lower_off_.assign(nc + 1, 0);
+  upper_off_.assign(nc + 1, 0);
+  faces_off_.assign(nc + 1, 0);
+  auto count_pair = [&](long long a, long long b) {
     if (b < a) {
-      lower_[static_cast<std::size_t>(a)].push_back(ea);
-      upper_[static_cast<std::size_t>(b)].push_back(eb);
+      ++lower_off_[static_cast<std::size_t>(a) + 1];
+      ++upper_off_[static_cast<std::size_t>(b) + 1];
     } else if (b > a) {
-      upper_[static_cast<std::size_t>(a)].push_back(ea);
-      lower_[static_cast<std::size_t>(b)].push_back(eb);
+      ++upper_off_[static_cast<std::size_t>(a) + 1];
+      ++lower_off_[static_cast<std::size_t>(b) + 1];
     }
   };
-
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    cell_faces_[static_cast<std::size_t>(f.owner)].push_back(fi);
-    cell_faces_[static_cast<std::size_t>(f.neighbour)].push_back(fi);
-    add_pair(f.owner, f.neighbour, fi, fi, f.area_vec);
+    ++faces_off_[static_cast<std::size_t>(f.owner) + 1];
+    ++faces_off_[static_cast<std::size_t>(f.neighbour) + 1];
+    count_pair(f.owner, f.neighbour);
   }
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    cell_faces_[static_cast<std::size_t>(pp.cell_a)].push_back(pp.face_a);
-    cell_faces_[static_cast<std::size_t>(pp.cell_b)].push_back(pp.face_b);
-    const FaceGeom& fa = mesh.faces[static_cast<std::size_t>(pp.face_a)];
-    add_pair(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b, fa.area_vec);
+    ++faces_off_[static_cast<std::size_t>(pp.cell_a) + 1];
+    ++faces_off_[static_cast<std::size_t>(pp.cell_b) + 1];
+    count_pair(pp.cell_a, pp.cell_b);
   }
-  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    bool is_periodic = false;
-    for (const PeriodicPair& pp : mesh.periodic_pairs) {
-      if (pp.face_a == fi || pp.face_b == fi) {
-        is_periodic = true;
-        break;
-      }
+  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size());
+       ++fi) {
+    if (!periodic_face[static_cast<std::size_t>(fi)]) {
+      ++faces_off_[static_cast<std::size_t>(mesh.faces[static_cast<std::size_t>(fi)].owner) + 1];
     }
-    if (!is_periodic) {
-      cell_faces_[static_cast<std::size_t>(f.owner)].push_back(fi);
+  }
+  for (std::size_t c = 0; c < nc; ++c) {
+    lower_off_[c + 1] += lower_off_[c];
+    upper_off_[c + 1] += upper_off_[c];
+    faces_off_[c + 1] += faces_off_[c];
+  }
+  lower_data_.assign(lower_off_[nc], SweepEdge{});
+  upper_data_.assign(upper_off_[nc], SweepEdge{});
+  faces_data_.assign(faces_off_[nc], -1);
+
+  // 2 パス目: 同一ループ順で埋める（元実装の push_back 順と完全一致）。
+  std::vector<std::size_t> l_cur = lower_off_;
+  std::vector<std::size_t> u_cur = upper_off_;
+  std::vector<std::size_t> f_cur = faces_off_;
+  auto fill_pair = [&](long long a, long long b, long long fa, long long fb,
+                       const double s_a_to_b[3]) {
+    SweepEdge ea{b, fa, {s_a_to_b[0], s_a_to_b[1], s_a_to_b[2]}};
+    SweepEdge eb{a, fb, {-s_a_to_b[0], -s_a_to_b[1], -s_a_to_b[2]}};
+    const std::size_t ia = static_cast<std::size_t>(a);
+    const std::size_t ib = static_cast<std::size_t>(b);
+    if (b < a) {
+      lower_data_[l_cur[ia]++] = ea;
+      upper_data_[u_cur[ib]++] = eb;
+    } else if (b > a) {
+      upper_data_[u_cur[ia]++] = ea;
+      lower_data_[l_cur[ib]++] = eb;
+    }
+  };
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    faces_data_[f_cur[static_cast<std::size_t>(f.owner)]++] = fi;
+    faces_data_[f_cur[static_cast<std::size_t>(f.neighbour)]++] = fi;
+    fill_pair(f.owner, f.neighbour, fi, fi, f.area_vec);
+  }
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    faces_data_[f_cur[static_cast<std::size_t>(pp.cell_a)]++] = pp.face_a;
+    faces_data_[f_cur[static_cast<std::size_t>(pp.cell_b)]++] = pp.face_b;
+    const FaceGeom& fa = mesh.faces[static_cast<std::size_t>(pp.face_a)];
+    fill_pair(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b, fa.area_vec);
+  }
+  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size());
+       ++fi) {
+    if (!periodic_face[static_cast<std::size_t>(fi)]) {
+      faces_data_[f_cur[static_cast<std::size_t>(mesh.faces[static_cast<std::size_t>(fi)].owner)]
+                  ++] = fi;
     }
   }
 
@@ -137,8 +184,8 @@ StepStatus LusgsIntegrator::step(const Mesh& mesh, const IdealGas& gas,
 
   for (std::size_t c = 0; c < nc; ++c) {
     double sum_lam = 0.0;
-    for (long long fi : cell_faces_[c]) {
-      sum_lam += ws.face_spec_rad[static_cast<std::size_t>(fi)];
+    for (std::size_t e = faces_off_[c]; e < faces_off_[c + 1]; ++e) {
+      sum_lam += ws.face_spec_rad[static_cast<std::size_t>(faces_data_[e])];
     }
     diag_[c] = ws.cell_diag_add[c] + 0.5 * omega_ * sum_lam;
     if (!std::isfinite(diag_[c]) || !(diag_[c] > 0.0)) {
@@ -153,7 +200,8 @@ StepStatus LusgsIntegrator::step(const Mesh& mesh, const IdealGas& gas,
   for (std::size_t c = 0; c < nc; ++c) {
     const Flux5& r = ws.residual[c];
     Flux5 rhs{-r.mass, -r.mx, -r.my, -r.mz, -r.energy};
-    for (const SweepEdge& e : lower_[c]) {
+    for (std::size_t ei = lower_off_[c]; ei < lower_off_[c + 1]; ++ei) {
+      const SweepEdge& e = lower_data_[ei];
       const std::size_t nb = static_cast<std::size_t>(e.neighbour);
       const double lam = omega_ * ws.face_spec_rad[static_cast<std::size_t>(e.face)];
       const Flux5& dqn = dq_star_[nb];
@@ -173,7 +221,8 @@ StepStatus LusgsIntegrator::step(const Mesh& mesh, const IdealGas& gas,
   for (long long ci = mesh.n_cells - 1; ci >= 0; --ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
     Flux5 rhs{};
-    for (const SweepEdge& e : upper_[c]) {
+    for (std::size_t ei = upper_off_[c]; ei < upper_off_[c + 1]; ++ei) {
+      const SweepEdge& e = upper_data_[ei];
       const std::size_t nb = static_cast<std::size_t>(e.neighbour);
       const double lam = omega_ * ws.face_spec_rad[static_cast<std::size_t>(e.face)];
       const Flux5& dqn = dq_[nb];

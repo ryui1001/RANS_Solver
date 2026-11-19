@@ -43,7 +43,9 @@
 
 ### 計算高速化プログラム（2026-11-19・計画: `docs/superpowers/plans/2026-11-19-s5-performance.md`）
 - Task 1〜9 完了（既定ビット一致または opt-in）。追加実装: VK リミッタのセル別 CSR
-  並列化（`fbbe03a`・ビット一致）、GMRES 並列経路のサイズガード（`c9dea68`・opt-in 修正）。
+  並列化（`fbbe03a`・ビット一致）、GMRES 並列経路のサイズガード（`c9dea68`・opt-in 修正）、
+  LU-SGS スイープ CSR 化＋周期面判定 O(B×P)→O(P+B) 修正（ビット一致。再構築 1 回
+  約 0.6 秒→ほぼゼロ、lusgs 256×96 ベンチ median **1.87×**・128×96 1.29×）。
 - 実測累積（node3・ABBA paired median・`results/S5/perf/`）:
   - `residual` 256×96: 元基準比 **約 2.17×**（Task 7 時点 1.519× × Task 11 1.426×。既定＝ビット一致）。
   - `newton` 128×96: 既定 **1.24×**（ビット一致）／`RANS_GMRES_PARALLEL=1` 併用 **約 1.6×**

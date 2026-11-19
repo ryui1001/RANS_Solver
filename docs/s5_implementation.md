@@ -715,3 +715,71 @@ FD matvec（= 1 残差評価 7.64 ms）の内訳を測った結果を設計判�
 - 次善として同一コストモデルで費用対効果が確認済みの B3（Line-SGS streamwise の
   波面並列化: apply 逐次部の除去）と、opt-in 運用中の GMRES 並列（`RANS_GMRES_PARALLEL=1`・
   128×96 newton で追加 1.30×）を優先する。
+
+## 2026-11-19: 計算高速化 Task 13 — LU-SGS スイープグラフの CSR 化と周期面判定の O(B×P) 修正（ビット一致・既定 ON）
+
+### 動機
+
+production 既定ソルバ LU-SGS の 128×96 step=15.06ms のうち eval 6.94ms を除く
+~8ms がスイープ群（対角集約・前進・後退）の見積もりだった（B3 の前段として
+vector<vector> の定数コストを CSR で削る狙い。加算順はセル単位で不変なので
+ビット一致枠）。
+
+### 過程（回退を実測して根本原因へ至った経緯）
+
+1 回目の CSR 実装（追加順・走査ロジックは正しい・ビット一致）は ABBA で
+**かえって大幅な回退**（lusgs 256×96 median **0.704×**・128×96 0.882×・64×48 1.00×）を
+実測。perf record は perf_event_paranoid=4 で使用不可のため、`step()` 内と
+`ensure_cache()` に一時タイマを挿入して分解した（数値不変・計測後除去済み）:
+
+| フェーズ (256×96) | before | CSR 1 回目 |
+|---|---|---|
+| 対角集約 | 0.59 ms | 0.17 ms |
+| 前進スイープ | 0.91 ms | 0.87 ms |
+| 後退スイープ | 0.87 ms | 0.85 ms |
+| キャッシュ再構築 1 回 | **587 ms** | **1180 ms** |
+
+再構築が支配的であり、しかも CSR 2 パス目がコストを倍増させていた。真因は
+**周期面判定の O(B×P) 線形走査**: 境界面ごとに `periodic_pairs` 全体を舐める
+旧来ロジックで、flat plate は z 周期（`periodic_axes={F,F,T}`, nz=1）のため
+ペア数 P=n_cells、境界面 B≈2n_cells → 256×96 で 49856×24576 ≈ 1.2×10^9 回
+≒ **0.6 秒/再構築 1 回**（HEAD 時点から存在した既存の欠点。CSR は 1 パス目にも
+同じループを書いたため 2 倍化した）。`measure_lusgs` は repeat ごとに
+LusgsIntegrator を再生成するため、steps/repeat が小さいベンチで特に高くついた。
+
+### 実装
+
+- `ensure_cache` の周期面判定を**ビットマップ O(P+B)**（面 index → uint8）へ置換。
+  判定結果は従来と同一 → 追加順・加算順・結果はビット一致のまま。
+- `lower_/upper_/cell_faces_`（vector<vector>）を **CSR**（`lower_off_/lower_data_` 等・
+  2 パス構築、追加順=内面昇順→周期ペア出現順→境界面昇順で従来と完全一致）へ。
+- 走査は `for (e = off[c]; e < off[c+1]; ++e)`。per-cell の寄与順不変 →
+  スレッド数非依存・ビット一致（将来のレベル並列化の下地にもなる）。
+
+### 数値一致
+
+- `ctest --test-dir build` = 8/8 pass。
+- perf_bench 4 条件の residual/state checksum・L2 が基準 JSON と**ビット一致**。
+- ABBA paired 全ケース `checksum_equal = true`。
+
+### 速度実測（ABBA paired・node3・A=before(`9645e37`) / B=after・rounds 5・median [min–max]）
+
+| ケース | median | 備考 |
+|---|---|---|
+| lusgs 256×96 (40steps×3) | **1.869×** [1.66–2.15] | A=33.71 → B=17.85 ms/step。再構築 0.6s/repeat が消える効果が主 |
+| lusgs 128×96 (60steps×3) | **1.285×** [1.26–1.29] | A=12.18 → B=9.51 ms/step |
+| lusgs 64×48 (200steps×3) | 1.027× | 定常寄与（対角 0.4ms/step 相当）に薄まった再構築分 |
+| lusgs 48×36 (300steps×3) | 1.009× | 同上 |
+| newton 128×96 | 1.005×（中立） | Newton の hot path は Line-SGS 前処理で LU-SGS integrator を通らない（想定通り） |
+
+ステップ数あたりに収斂する定常改善は 対角集約 0.59→0.17ms・スイープ ±0（CSR
+自体は小さいが、再構築 O(nc²) 除去はソルバ生成ごと（短時間実行・restart 多発運用）に
+効く固定利得）。B3（スイープの波面並列）は前進/後退の GS 依存が本体なので
+引き続き opt-in 候補として分離して検討する。
+
+### 検証・再現
+
+- 一時タイマによる分解ログ（256×96・40steps×3）: before cache_build=612ms/回,
+  CSR 1 回目=1180ms/回, 周期ビットマップ後 ≪1ms。
+- 計測 JSON: `results/S5/perf/ab_task13_*.json`（非登録。1 回目 CSR の回退測定も
+  同名的に上書き済みだが上表に残す）。
