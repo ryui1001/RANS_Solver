@@ -68,8 +68,8 @@ struct Options {
   double kappa = 1.0 / 3.0;
   double cfl = 8.0;
   int gmres_max = 120;
-  bool gmres_parallel = false;
-  bool line_parallel = false;
+  bool gmres_parallel = true;  // 既定 ON（2026-11-19 数値 PASS 優先）。env=0 で無効化可
+  bool line_parallel = true;   // 同上（RANS_LINE_PARALLEL=0 で無効化可）
   std::string out;
 };
 
@@ -301,8 +301,8 @@ Measurement measure_newton(const Case& k, const Options& o) {
     NewtonKrylovConfig nk;
     nk.gmres.restart = o.gmres_max;
     nk.gmres.max_iter = o.gmres_max;
-    nk.gmres_parallel = o.gmres_parallel || env_or("RANS_GMRES_PARALLEL", "") == "1";
-    nk.line_parallel = o.line_parallel || env_or("RANS_LINE_PARALLEL", "") == "1";
+    nk.gmres_parallel = o.gmres_parallel && env_or("RANS_GMRES_PARALLEL", "") != "0";
+    nk.line_parallel = o.line_parallel && env_or("RANS_LINE_PARALLEL", "") != "0";
     auto integrator = std::make_unique<NewtonKrylovIntegrator>(nk);
     NewtonKrylovIntegrator* probe = integrator.get();
     Solver solver(k.mesh, k.gas, make_equation_system(k.mesh, k.c, o, o.cfl),
@@ -361,7 +361,7 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   os << "  \"kappa\": " << json_num(o.kappa) << ",\n";
   os << "  \"cfl\": " << json_num(o.cfl) << ",\n";
   os << "  \"gmres_max\": " << o.gmres_max << ",\n";
-  os << "  \"gmres_parallel\": " << (o.gmres_parallel || env_or("RANS_GMRES_PARALLEL", "") == "1"
+  os << "  \"gmres_parallel\": " << (o.gmres_parallel && env_or("RANS_GMRES_PARALLEL", "") != "0"
                                             ? "true"
                                             : "false")
      << ",\n";

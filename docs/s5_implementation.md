@@ -958,3 +958,26 @@ OpenMP バリア ~1.3µs/レベルが 256×96 級までの 1 レベル作業（0
 バリア除去が前提で、レベル非同期化は bit 一致契約も壊す）。1024×192 級でだけ
 2.40× のため、実運用がその規模へ移行する場合のみ再評価する。
 B3 は**実装せず却下**（計画書の該当タスクは「実測に基づく不採用」で閉じる）。
+
+## 2026-11-19 (main 統合後): 数値 PASS 優先方針への転換と GMRES/Line-SGS 並列の既定 ON
+
+main 統合（`b788fe0`）に伴いビット一致契約を解除（Gate の相対許容差 1e-12 級で
+数値 PASS を担保する方針へ）。既存 opt-in 2 件を既定 ON に反転:
+
+- `NewtonKrylovConfig::gmres_parallel`（GMRES dot/axpy 並列）既定 true。
+  丸め順が変わり Arnoldi 収束経路が軽微に変化するため、収束パスは従来と
+  非一致（checksum 一致は要求しない。Gate 8/8 pass で判定）。
+  無効化スイッチ: `RANS_GMRES_PARALLEL=0` / `RANS_LINE_PARALLEL=0`。
+- `line_parallel`（Line-SGS 列単位の build/block-Thomas apply 並列）既定 true。
+  （列内演算順不変なのでこれは従来とビット一致のまま。）
+- perf_bench の env 意味を「=1 で ON」→「既定 ON・=0 で OFF」に変更。
+
+実測（ABBA・node3・rounds 3・A=既定 OFF バイナリ / B=既定 ON）:
+
+| ケース | median | A(off) → B(on) |
+|---|---|---|
+| newton 128×96 | **1.369×** [1.26–1.41] | 1632 → 1164 ms/step |
+| newton 48×36 | 1.002（中立） | 187 → 186 ms/step（n=8640 < ガード 16384 で従来どおり逐次） |
+
+検証（1 回のみ）: `ctest` 8/8 pass（s5_navier_gate・blasius_verification_quick 含む）。
+計測 JSON: `results/S5/perf/ab_p1_newton{128,48}.json`（非登録）。
