@@ -307,6 +307,13 @@ Expected: 全 `task6_t*.json` の `residual_checksum` と `state_checksum` が**
 
 ### Task 10: $J v$ を接線線形＋限定 FD に置き換える（**B 案・新ファイル・既定 OFF**）
 
+> **2026-11-19 保留**: Task 11 の部品別実測で前提が無効化された（1e-6 一致を保つ
+> 実装でも matvec の ~10–20% 節約見込み。当初 10〜30× 前提は逐次コード基準）。
+> 実施/中止は人間の判断対象。根拠と数値は `docs/s5_implementation.md` 2026-11-19
+> Task 10 節。なお計画外の実測で Task 11（VK リミッタ並列・ビット一致 `fbbe03a`）と
+> GMRES 並列ガード修正（`c9dea68`）をコミット済み: residual 256×96 1.426×・
+> newton 128×96 既定 1.242×（opt-in GMRES 併用で追加 1.295×）。
+
 **Files:**
 - Create: `programs/include/rans/time/jacobian_vector_kernel.hpp`、`programs/src/time/jacobian_vector_kernel.cpp`
 - Modify: `programs/include/rans/time/newton_krylov_integrator.hpp`（`enum class JvMode { FiniteDifference, HybridTangent }; JvMode jv_mode = JvMode::FiniteDifference;`）

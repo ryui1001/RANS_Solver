@@ -680,3 +680,38 @@ end-to-end の主残存は recon 勾配+extrap と流束そのものに移った
 
 - probe 由来: `/tmp/opencode/task10_probe/`（非登録、breakdown_*.txt あり）。
 - 計測 JSON: `results/S5/perf/ab_task11_*.json`（非登録）。
+
+## 2026-11-19: Task 10（B1: $Jv$ 接線線形＋限定 FD）— 実装前のコストモデル再検証と保留判定
+
+計画 Task 10 Step 2（`jacobian_vector_kernel.*` 実装）に着手する前に、Task 11 で
+導入した部品別プローブ（128×96・MUSCL(κ=1/3,VK)/Roe・laminar・6 スレッド・node3）で
+FD matvec（= 1 残差評価 7.64 ms）の内訳を測った結果を設計判断に使う。
+
+### 測定点（1 eval あたり）
+
+| 部品 | ms | share | 接線化で省けるか |
+|---|---|---|---|
+| recon LS 勾配(15)+面外挿 | 2.62 | 34% | 勾配は線形写像そのもの（apply も同コスト）。外挿も線形部再計算で同コスト |
+| Roe 流束 | 1.97 | 26% | 凍結 `|Ā|` 凍結接線は d\|Ā\|ΔQ 項が落ちて FD と O(1) 乖離 → 1e-6 ゲート不可視通過のため面毎 FD 相当（≈再計算 1×）が必要。解析 Roe Jacobian（Roe 平均の微分込み）は工数・リスク大 |
+| VK リミッタ | 0.60 | 8% | prepare で凍結可。ただし φ 活性セルでは dφ/dQ·v を落とすので FD と O(1) 乖離 → 活性セルは FD fallback（=再計算）が必要で、 savings は φ≡1 領域のみ |
+| time term + prim + 粘性勾配 + 集約 + BC | 0.99 | 13% | 線形/局所なので再計算と同コスト |
+| 粘性面・mu 評価 | ≈1.4 | 18% | laminar+定数粘性では線形部のみ。Sutherland/SA では局所 FD が必要 |
+
+### 判定（正直な見積り）
+
+- FD matvec は既に 1 評価のみ（`rbase_` 再利用済み）。HybridTangent の apply が
+  1e-6 一致を満たすには勾配・流束・外挿を実質再計算することになり、理論的な節約は
+  「limiter 凍結が安全な領域」+「viscous 係数局所化」で **matvec の ~10–20%、
+  Newton step では ~10%（1.1× 前後）**にとどまる。当初設計（docs/s5_perf_design.md §5 B1、
+  「Newton step で 10〜30 倍」）は Task 6/7/11 前の逐次コストを前提としており、
+  **測定の結果、前提が成立しなくなった**。
+- 一方、リミッタ凍結や `|Ā|` 凍結のような「打切り誤差」を伴う近似 Jv は、GMRES の
+  反復数・線形探索の受け入れ判定（slope/lin_res）経由で収束経路を変えうるため、
+  基準（FD と相対 1e-6）を緩める判断は AGENTS 規則上**人間の承認対象**。
+
+### 処置
+
+- Task 10 の Step 1〜5 は**未チェックのまま保留**（計画書に保留注記）。
+- 次善として同一コストモデルで費用対効果が確認済みの B3（Line-SGS streamwise の
+  波面並列化: apply 逐次部の除去）と、opt-in 運用中の GMRES 並列（`RANS_GMRES_PARALLEL=1`・
+  128×96 newton で追加 1.30×）を優先する。

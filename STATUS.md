@@ -41,6 +41,19 @@
 
 - S4 の面流束・残差組立の並列化を導入済み。`S3_THREADS` 既定 1。S5 固有の粘性・熱伝導・Newton 計算は対象外。
 
+### 計算高速化プログラム（2026-11-19・計画: `docs/superpowers/plans/2026-11-19-s5-performance.md`）
+- Task 1〜9 完了（既定ビット一致または opt-in）。追加実装: VK リミッタのセル別 CSR
+  並列化（`fbbe03a`・ビット一致）、GMRES 並列経路のサイズガード（`c9dea68`・opt-in 修正）。
+- 実測累積（node3・ABBA paired median・`results/S5/perf/`）:
+  - `residual` 256×96: 元基準比 **約 2.17×**（Task 7 時点 1.519× × Task 11 1.426×。既定＝ビット一致）。
+  - `newton` 128×96: 既定 **1.24×**（ビット一致）／`RANS_GMRES_PARALLEL=1` 併用 **約 1.6×**
+    （dot 丸め順が直列と違うため opt-in 維持・収束経路は軽微に変化しうる）。
+- **Task 10（B 案: Jv 接線線形＋限定 FD）は実装前に保留**。測ったコストモデルでは
+  FD matvec=1 評価 7.64ms のうち接線化で本当に省けるのは limiter 相当 ~8% にとどまり、
+  1e-6 一致基準を満たす実装（面毎 FD Jacobian + 連鎖律）でも end-to-end 約 1.1× の見込み。
+  実装工数・収束経路リスクとの見合いで**実施/中止は人間の判断対象**（詳細:
+  `docs/s5_implementation.md` 2026-11-19 Task 10 節）。次候補は B3（波面 Line-SGS）。
+
 ### 検証状況と残課題
 - 正式記録のベースライン（`results/S5/blasius.json`）: 100k steps、残差比 `0.0503 / 0.0520 / 0.0490`、`converged = false`（`incomplete_step_cap`）。
 - 20物理コアの隔離診断: 64×48、warm 200 + Newton 1000 step、実時間 438.34 秒、収束せず。S5全体の正式判定や results は更新していない。詳細は `docs/s5_implementation.md`。
