@@ -1101,12 +1101,39 @@ CFL 8/格子連続法。JSON は `results/S5/ausm/` 配下・未登録）:
 | AUSM⁺ᵘᵖ（MUSCL+VA・CFL 8） | 収束 115step/1800s | 中止 step38 | 中止 step11 | 粗格子のみ収束するが bc_max 1.05e-7（境界収支基準 5e-11 は未達） |
 | AUSM⁺ᵘᵖ（Upwind4・CFL 2） | 中止 step18 | 中止 step18 | 中止 step46 | CFL を下げても回避できず（最良で残差比 1.7e-3 まで） |
 
-切り分け: 同一ソルバ（Newton–KGMRES–LineSGS）+ Upwind4 は平板 box（perf_bench 48×36）で
-AUSM・L2Roe とも正常（190.7 / 186.2 ms/step・非中止）→ **Blasius の運転点（M≈0.115 の
-亜音速境界条件付き外流）固有**。機序の候補は `Mp ∝ 1/f_a`（M≈0.115 で f_a≈0.22）による
-境界面の圧力ゆらぎ増幅で、Gate 実測 1 のエンベロープと整合する。AUSM⁺ᵘᵖ の中間マッハ域の
-既知の弱点系（SU2 が参照マッハ入りの up² 変種を持つ）と同一の方向性だが、line search
-中止に至る内部過程の根本究明は行っていない（採用判断時に未調査事項として残す）。
+切り分け（2026-11-20 追試・64×48・300 step・Upwind4・CFL 8・診断オプション
+`--ausm-mcoaf`/`--ausm-kp`/`--mach-scale` はコミット `2f5c8e7`）:
+
+| 実行 | 結果 |
+| --- | --- |
+| AUSM 既定（Kp=1/4・M_coaf=0.01・M=0.100） | 中止 step 17 |
+| ＋ M_coaf=0.03 | 中止 step 17・既定と step/残差比までビット一致 |
+| ＋ M_coaf=0.10 | 中止 step 13 |
+| ＋ マッハ 3 倍（M=0.30） | **収束** 123 step・ratio 3.70e-10 |
+| ＋ マッハ 0.5 倍（M=0.05） | 中止 step 14 |
+| L2Roe M=0.05（対照） | 収束 130 step・7.63e-9 |
+| ＋ Kp=1/8（M=0.10） | **収束** 220 step・7.82e-10・2379 s・cf 最大 2.167% |
+| ＋ Kp=1/16（M=0.10） | **収束** 116 step・8.03e-9・360 s・cf 最大 2.169% |
+| ＋ Kp=1/32（M=0.10） | **収束** 114 step・8.24e-9・364 s・cf 最大 2.161% |
+
+（l2roe 参考基準: 64×48 で 110 step・364 s・cf 最大 2.13%）
+
+機序は **Mp = −2Kp·max(1−σM̄²,0)Δp/(f_a(ρ_L+ρ_R)C²) の圧力-速度連成強度**と確定した。
+(1) M_coaf=0.03 が既定とビット一致 = 中止時点まで M̄<0.03 の面が存在せず、当初候補の
+「境界層 u→0 面での f_a クリップ増幅」は否定（中止は初期過渡で、M_coaf=0.1 ではむしろ
+一歩早い step 13）。(2) 失敗はバルクの運転マッハ M≤0.1 に固有で、Mp の M 依存は 1/f_a
+のみ（5.3@M=0.1 → 2.0@M=0.3）。M=0.3 は同一構成で収束し、L2Roe は M=0.05 でも無傷
+（圧力跳び項が M̄² で消える設計）。(3) Kp を 1/2・1/4 に下げると M=0.1 で収束し、cf 精度は
+2.16〜2.17% と l2roe（2.13%）と同水準のまま（定常解では Mp の寄与が小さく、不安定性の
+主因だけが取り除かれる）。Kp=1/8 は 220 step・2379 s と剛性の名残を示すのに対して、
+1/16・1/32 は 360 s 台で l2roe と同歩調。(4) 同一ソルバ+Upwind4 が平板 box
+（perf_bench 48×36・190.7/186.2 ms/step・非中止）で無傷だったことは、亜音速開境界を
+伴う外流運転点でのみ顕在化することを意味する。明示系のエンベロープ CFL ≲ 5·f_a
+（実測性質 1・3）や、散逸の多い MUSCL+VK なら粗格子で収束する分岐も同一の機序と整合する。
+Newton 線探しが壊れる内部過程（どの面のどの制約が最初の不可行を作るか）は計装しておらず、
+残る未調査事項として記録する。SU2 が参照マッハ入り up² 変種を持ち、低マッハ整合を
+カットオフマッハ不要の SLAU 系へ移す動向（実測性質 3）は同じ論点で、当実装の既定係数の
+ままでは M≈0.1 外流と両立しないことを実証的に裏付ける。
 
 ### 性能参考
 
@@ -1133,9 +1160,17 @@ matvec 93・非中止）= L2Roe と同等。JSON `results/S5/ausm/perf_ausm128.j
 taskset -c 18-23,42-47 ./build/perf_bench --mode newton --nx 128 --ny 96 --warm 20 --steps 5 \
   --gmres-max 120 --repeats 2 --flux ausm --recon muscl_va \
   --out results/S5/ausm/perf_ausm128.json                       # 969 ms/step
+./build/blasius_verification --no-field --steps 300 --flux ausm --ausm-kp 0.125 \
+  --out results/S5/ausm/diag_ausm_kp0.125.json      # Mp 半減で M=0.1 収束（機序確定の決め手）
+./build/blasius_verification --no-field --steps 300 --flux ausm --mach-scale 3 \
+  --out results/S5/ausm/diag_ausm_m3.json           # M=0.3 収束（運転点対照）
+./build/blasius_verification --no-field --steps 300 --flux ausm --ausm-mcoaf 0.03 \
+  --out results/S5/ausm/diag_ausm_mcoaf003.json     # 既定とビット一致（クリップ仮説否定）
 ```
 
 結論（参考・合否なし）: Gate の定義特性・2 次精度・保存性・コストはいずれも実用域だが、
-**本番 Blasius 構成（M≈0.115・Upwind4・CFL 8）では全格子で Newton line search 中止となり、
-当前段階では本番流束として採用不可**。本番既定は l2roe 維持。採用するか否か・
-究明するか否かは人間の判断とする。
+**本番 Blasius 構成（M=0.100・Upwind4・CFL 8）では既定係数のままでは全格子で Newton
+line search 中止**（機序は Mp∝Kp/f_a の圧力-速度連成強度と実証。Kp=1/16 で 64×48 は
+回避可能だが、3 格子 acceptance・bc 収支基準の未検証と Gate 係数前提の変化を伴う）。
+当前段階では本番流束として採用不可とし、本番既定は l2roe 維持。
+採用するか否か・変種（up²/SLAU 系）や係数再調整を究明するか否かは人間の判断とする。
