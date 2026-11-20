@@ -18,13 +18,15 @@
 //    - docs/superpowers/specs/2026-11-20-shus-slau-flux-design.md（式・決め打ちの正本）
 //    - SU2 CUpwSLAU_Flow::ComputeMassAndPressureFluxes（ローカルコピー L720-784）
 //    - Shima & Kitamura, AIAA J. 47(2), 2009（原文未取得時は SU2 コピー準拠・spec リスク項）
-//    - 2026-11-20 突合確認: 原文 PDF（AIAA J 49(8), 2011・doi:10.2514/1.J050905）は
-//      有料で未取得。SLAU 開発者自身の再掲（Kitamura & Shima, "Towards shock-stable and
-//      accurate hypersonic heating computations: A new pressure flux for AUSM-family
-//      schemes", J. Comput. Phys. 245, 62-83, 2013 — SLAU 質量流束の再掲は Eq.(2.3i)）は
-//      Δp 項を ½ の内側（χ/2c1/2・SU2 と一致）。½ 外側 χ/aF の spec 式は
-//      arXiv:2502.02570 Eq.(3.4) と一致する既知変種（preprint PDF:
-//      https://researchmap.jp/read0149739/published_papers/4866806/attachment_file.pdf）
+//    - 2026-11-20 突合確認・2026-11-21 B案（人間承認）で実装切替: SLAU 質量流束の Δp 散逸項は
+//      開発者自身の公開文献すべて（Kitamura & Shima, "Towards shock-stable and accurate
+//      hypersonic heating computations: A new pressure flux for AUSM-family schemes",
+//      J. Comput. Phys. 245, 62-83, 2013 — SLAU 質量流束の再掲は Eq.(2.3i)・
+//      Kitamura et al., ECCOMAS CFD 2010 Eq.(4c)・Commun. Comput. Phys. 10(1), 2011
+//      Eq.(2.9c)）および SU2 L760 と一致する ½ 内側（実効 χ/2aF）。本実装もこの開発者系
+//      係数へ切替済み。旧採用の ½ 外側 χ/aF は散逸係数 2 倍の既知変種で、arXiv:2502.02570
+//      Eq.(3.4)（第 3 者）とのみ一致。Shima-Kitamura 原文 PDF（AIAA J 49(8), 2011・
+//      doi:10.2514/1.J050905）は有料で未取得のまま（突合詳細は docs/s5_implementation.md）
 // ============================================================================
 #include "rans/flux/slau_flux.hpp"
 
@@ -98,15 +100,14 @@ inline Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL,
   const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnL);
   const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnR);
 
-  // 質量流束関数。SU2 L760 とは Δp 項の括弧位置が意図的な相違: SU2 は −(χ/aF)Δp を
-  // ½ の内側に取り係数 χ/2aF。承認済み spec は χ/aF 項を ½ の外側に置くためここでは
-  // spec 式を採用（Δp 散逸係数は SU2 コードの 2 倍の既知変種）。2026-11-20 突合で
-  // SLAU 開発者自身の再掲式 Kitamura & Shima, J. Comput. Phys. 245, 62-83 (2013)
-  // Eq.(2.3i) も ½ の内側（χ/2c1/2・SU2 と一致）と確認。½ 外側 χ/aF 形は
-  // arXiv:2502.02570 Eq.(3.4) と一致（詳細は slau_flux.hpp ③ と docs/s5_implementation.md）。
+  // 質量流束関数。SU2 L760 と逐語一致: Δp 散逸項は −½(χ/aF)Δp（½ の内側・実効係数
+  // χ/2aF）。SLAU 開発者自身の再掲式（Kitamura & Shima, J. Comput. Phys. 245, 62-83
+  // (2013) Eq.(2.3i) など・詳細は slau_flux.hpp ③ と docs/s5_implementation.md）とも
+  // 一致する開発者系係数。2026-11-21 B案人間承認: 承認済み spec 旧式だった ½ 外側
+  // χ/aF（散逸係数 2 倍の既知変種・arXiv:2502.02570 Eq.(3.4) と一致）から本式へ切替。
   // 第 2 項の符号は (p_R−p_L)・χ=1（静止）で FVS 型圧力拡散。
   const double mdot = 0.5 * (wL.rho * (vnL + VnL_h) + wR.rho * (vnR - VnR_h)) -
-                      (chi / aF) * (wR.p - wL.p);
+                      0.5 * (chi / aF) * (wR.p - wL.p);
 
   // 圧力関数（SU2 L764-781）。Dissipation_ij は slau_low_diss=false で厳密 1（L774-777）、
   // 第 3 項は slau2=false 枝（L781）。SLAU2 枝（L782・ρcU 形）は spec 非目標で対象外。

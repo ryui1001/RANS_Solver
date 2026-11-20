@@ -555,13 +555,14 @@ int main() {
 
     // (SLAU 3) 静止接触（spec Gate 3a/3b・Task 4 追加・SHUS (2d) 相当の閉形式比較）:
     //      v=0・pR>pL・ρL≠ρR → M̄o = min(1, 0/aF) = 0・χ = (1−0)² = 1.0 厳密 →
-    //      mdot = −(χ/aF)(pR−pL)·S = −(pR−pL)/aF·S（1e-12・符号は高圧→低圧）。
+    //      mdot = −½(χ/aF)(pR−pL)·S = −(pR−pL)/(2aF)·S（1e-12・符号は高圧→低圧）。
+    //      2026-11-21 B案人間承認により期待値を開発者式係数 χ/2aF へ切替（spec 同時改訂）。
     //      面圧 = (pL+pR)/2・ビット級: 第 2 項 ½(β⁺(0)−β⁻(0))(pL−pR) = 0 厳密、第 3 項は
     //      (1−χ) = (1−1) = 0 厳密で補正項ゼロ経由 → 第 1 項 ½(pL+pR) に一致（spec Gate 3a）。
     //      入力値は SHUS (2d) と同一（wl/wr ミラー）だが、SLAU の aF=½(cL+cR) は SHUS の
     //      c̄=√(γ(pL+pR)/(ρL+ρR)) と定義が異なり質量流束の数値は約 4% ずれる
     //      （両流束の本質的な数値差・バグではない。突合対象は各自の閉形式との一致）。
-    //      replica は kernel（slau_flux.cpp L69-100）と同一式順・往復後値（(SLAU 8) と同一の流儀）。
+    //      replica は kernel（slau_flux.cpp の slau_kernel と同一式順）の往復後値（(SLAU 8) と同一の流儀）。
     {
       const Primitive wl{0.125, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0};
       const Primitive wr{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0};  // pR > pL・ρL ≠ ρR・v=0
@@ -579,7 +580,8 @@ int main() {
       // f_rho = −max(min(0,0),−1)·min(max(0,0),1) = −0・VnMag = 0 → V̂_L = V̂_R = 0
       const double VnMag = (kl.rho * 0.0 + kr.rho * 0.0) / (kl.rho + kr.rho);
       const double m_exp =
-          0.5 * (kl.rho * (0.0 + VnMag) + kr.rho * (0.0 - VnMag)) - (chi / aF) * (kr.p - kl.p);
+          0.5 * (kl.rho * (0.0 + VnMag) + kr.rho * (0.0 - VnMag)) -
+          0.5 * (chi / aF) * (kr.p - kl.p);
       GATE_CHECK(chi == 1.0);   // 前提: 静止で χ 厳密 1（Δp 散逸項がフル係数で効く条件）
       GATE_CHECK(f.mass < 0.0);  // pR > pL → −n 方向（高圧→低圧）
       GATE_CHECK(std::fabs(f.mass - m_exp) <= 1e-12 * std::fabs(m_exp));
@@ -590,7 +592,7 @@ int main() {
     }
 
     // (SLAU 8) χ 極限: 局所**全速度** rms が音速以上なら M̄o=min(1,·) が厳密 1 に張り
-    // χ=(1−1)²=0.0 厳密（SU2 L748-749）。mdot の Δp 散逸項 (χ/aF)(p_R−p_L) は機械ゼロの
+    // χ=(1−1)²=0.0 厳密（SU2 L748-749）。mdot の Δp 散逸項 ½(χ/aF)(p_R−p_L) は機械ゼロの
     // 乗算で消える。ゲート側 replica（kernel と同一順序・SU2 L742-760）の移流部 m_adv から
     // χ を復元し 1e-16 を要求（brief Step 4(a)）。|Δp|=1.3986 を大きく取るのは復元式の
     // mdot 丸みノイズ（≈ulp・aF/|Δp|）が許容内に収まるため。
@@ -621,10 +623,11 @@ int main() {
 
       GATE_CHECK(rms >= aF);        // 前提: 局所全速度 ≥ aF（M̄o=1 に張る入力）
       GATE_CHECK(chi_hand == 0.0);  // spec Gate 8: M̄o≥1 で χ 厳密 0
-      // mdot − m_adv = −(χ/aF)(p_R−p_L) → χ 復元。Δp 項が残存（χ がゼロ化していない）していれば
+      // mdot − m_adv = −½(χ/aF)(p_R−p_L) → χ 復元（B案係数 χ/2aF に伴い復元に 2 を掛ける）。
+      // Δp 項が残存（χ がゼロ化していない）していれば
       // χ_hand に近い値が返る構成で、0 が返ること＝項が機械ゼロで消えている証明になる
       // （項自体の存在は下記の対比で担保）。
-      const double chi_rec = (m_adv - f.mass) * aF / (kr.p - kl.p);
+      const double chi_rec = 2.0 * (m_adv - f.mass) * aF / (kr.p - kl.p);
       std::cout << "s2_s3_euler_gate (SlauFlux chi limit): chi_hand=" << chi_hand
                 << " chi_recovered=" << chi_rec << " m=" << f.mass << "\n";
       GATE_CHECK(std::fabs(chi_rec) <= 1e-16);
@@ -646,7 +649,7 @@ int main() {
       const double VnMag2 = (kl2.rho * std::fabs(kl2.u) + kr2.rho * std::fabs(kr2.u)) / (kl2.rho + kr2.rho);
       const double m_exp2 =
           0.5 * (kl2.rho * (kl2.u + VnMag2) + kr2.rho * (kr2.u - VnMag2)) -
-          (chi2 / aF) * (kr2.p - kl2.p);  // f_rho2=−0（左右正）→ V̂_L=V̂_R=VnMag2
+          0.5 * (chi2 / aF) * (kr2.p - kl2.p);  // f_rho2=−0（左右正）→ V̂_L=V̂_R=VnMag2
       GATE_CHECK(f_rho2 == 0.0 && chi2 > 0.0);
       GATE_CHECK(std::fabs(f2.mass - m_exp2) <= 1e-14 * std::fabs(m_exp2));
       std::cout << "s2_s3_euler_gate (SlauFlux chi>0 counterpart): chi=" << chi2
@@ -1059,7 +1062,7 @@ int main() {
       // 規格化スケールの単位対応: 質量流束 ρ̄c̄ΔM・運動量流束 ρ̄c̄²ΔM・エネルギー流束 ρ̄c̄ΔM・h̄。
       // RMS 対象面: 内面 + 周期面 face_a（cell_a==cell_b の周期自己ペア面は零ジャンプで
       // 差の情報がないため除く）。
-      // 読み方: 独立 2 実装が対流主項を共有し、圧力散逸（SHUS: |M̄±1| 形・SLAU: χ/aF）の
+      // 読み方: 独立 2 実装が対流主項を共有し、圧力散逸（SHUS: |M̄±1| 形・SLAU: χ/2aF）の
       // 差のみが相対摂動として現れることの証跡。合否判定はない（各流束の合否は上の p_obs 断言）。
       {
         StateField ac_fin;

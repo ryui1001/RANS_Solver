@@ -29,7 +29,7 @@
 
 1. **負密度・負圧・非有限状態** → Roe と同じ `SolverError(ErrCode::NonPositiveState)` を送出し、スレッド内は `exception_ptr` 退避 → ループ後再送出（Task 1・Task 3 の §1 一覧追加で既存検査が両流束に走る）
 2. **完全静止（v=0・Δp=0）の除算安全** → SHUS は `c̄=√(γ(p⁺+p⁻)/(ρ⁺+ρ⁻))>0` ガード、SLAU は `aF>0` ガードで、いずれも質量流束 0・圧力流束のみ（Task 1・Task 3）
-3. **静止接触は「圧力拡散型で非ゼロ」が期待挙動**（AUSM の連成項とは別物）→ SHUS 質量流束 == −Δp/c̄·S、SLAU == −(χ/aF)Δp·S、面圧とも (p_L+p_R)/2 に 1e-12（Task 2・Task 4）
+3. **静止接触は「圧力拡散型で非ゼロ」が期待挙動**（AUSM の連成項とは別物）→ SHUS 質量流束 == −Δp/c̄·S、SLAU == −(χ/aF)Δp·S、面圧とも (p_L+p_R)/2 に 1e-12（Task 2・Task 4）。**2026-11-21 B案改訂注記**: SLAU の期待値は −χ/(2aF)Δp·S（開発者式係数・spec 同時改訂済み）
 4. **音速・極限一致** → SHUS: `|M±|` 超音速で β± が厳密 (1,0)/(0,1)・`|M̄±1|` 形が音速跨ぎで連続。SLAU: `M̄o≥1` で `χ` 厳密 0（Δp 散逸項が機械ゼロの乗算で消える）（Task 1・Task 3）
 5. **独立 2 実装の相互突合** → 同一一様入力で両流束 == 物理流束（機械精度。spec 相互突合 (i)）。滑らか場の面流束差は規格化 RMS 参考出力（Task 1/3 の §1 一覧 + Task 4）
 
@@ -216,7 +216,7 @@ git commit -m "feat(flux): SlauFlux 実装（Shima-Kitamura 2009・SU2 ausm_slau
 
 - [ ] **Step 1: SLAU 静止接触閉形式を追加**
 
-`v=0・pR>pL`: mdot == `−(χ/aF)(pR−pL)·area` で `χ=1`（静止 Mo=0）→ `−(pR−pL)/aF·area`（1e-12）、面圧 == `(pL+pR)/2`（補正項ゼロ経由）。
+`v=0・pR>pL`: mdot == `−½(χ/aF)(pR−pL)·area` で `χ=1`（静止 Mo=0）→ `−(pR−pL)/(2aF)·area`（1e-12）、面圧 == `(pL+pR)/2`（補正項ゼロ経由）。**2026-11-21 B案改訂注記**: 当初実施は係数 χ/aF（½ 外側）で実行済み。開発者式 χ/2aF への切替で期待値・kernel を同時変更（spec 参照）。
 
 Run: `ctest --test-dir build -R s2_s3_euler_gate` / Expected: PASS
 
