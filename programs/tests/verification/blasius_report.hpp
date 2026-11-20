@@ -69,6 +69,9 @@ struct BlasiusGridResult {
   double wall_eta_interface = 0.0;
   double y_plus_estimate = 0.0;
   long long steps = 0;
+  // GMRES 観測（restart スキャン・性能記録専用。数値経路への影響なし）。
+  int gmres_restart = 0;      // 実行時の有効値（既定 360）
+  long long matvecs_total = 0;  // run+polish 累計 GMRES matvec
   long long abort_step = -1;
   std::string abort_detail;
   double walltime = 0.0;

@@ -175,7 +175,8 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
                                double recon_kappa, FarfieldMode ff_mode, InflowMode in_mode,
                                const std::string& solver_mode, double cfl, double x_cluster,
                                long long max_steps, long long warm_steps,
-                               const GridSeed* coarse_seed, GridSeed* out_seed) {
+                               const GridSeed* coarse_seed, GridSeed* out_seed,
+                               int gmres_restart = 0) {
   BlasiusGridResult r;
   r.nx = nx;
   r.ny = ny;
@@ -239,7 +240,15 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
     }
     auto [neq, nv] = make_eq();
     NewtonKrylovConfig nk;
-    Solver nsolver(mesh, gas, std::move(neq), std::make_unique<NewtonKrylovIntegrator>(nk));
+    if (gmres_restart > 0) {
+      // restart スキャン用の診断上書き（本番実行は 0 のまま・既定 360）。
+      nk.gmres.restart = gmres_restart;
+      nk.gmres.max_iter = gmres_restart;
+    }
+    r.gmres_restart = nk.gmres.restart;
+    auto nk_int = std::make_unique<NewtonKrylovIntegrator>(nk);
+    NewtonKrylovIntegrator* probe = nk_int.get();  // nsolver が所有・スコープ内有効
+    Solver nsolver(mesh, gas, std::move(neq), std::move(nk_int));
     rep = nsolver.run(states, {.max_steps = max_steps, .residual_tol = 1e-8, .report_every = 1});
     final_ws = nsolver.workspace();
     if (rep.converged) {
@@ -256,6 +265,7 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
         final_ws = nsolver.workspace();
       }
     }
+    r.matvecs_total = probe->total_gmres_matvecs();  // 本走+polish 累計（begin_run は本走のみ）
     wall_measures = nv->wall_measures();
   } else {
     r.solver = "implicit_lu_sgs";
@@ -357,6 +367,7 @@ int main(int argc, char** argv) {
   double cfl = 8.0;
   long long steps = 200;
   long long warm = 200;
+  int gmres_restart = 0;  // GMRES restart/max_iter 上書き（0=既定 360 のまま・スキャン用診断オプション）
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -384,6 +395,7 @@ int main(int argc, char** argv) {
     else if (arg == "--cfl" && i + 1 < argc) cfl = std::stod(argv[++i]);
     else if (arg == "--steps" && i + 1 < argc) steps = std::stoll(argv[++i]);
     else if (arg == "--warm" && i + 1 < argc) warm = std::stoll(argv[++i]);
+    else if (arg == "--gmres-restart" && i + 1 < argc) gmres_restart = std::stoi(argv[++i]);
     else if (arg == "--out" && i + 1 < argc) out_path = argv[++i];
     else {
       std::cerr << "unknown/incomplete option: " << arg << "\n";
@@ -418,7 +430,7 @@ int main(int argc, char** argv) {
           visc_mode, recon_mode,
           limiter_mode, recon_kappa, ff_mode, in_mode, solver_mode, cfl, x_cluster, steps, w,
           (grid_seq && has_seed) ? &seed : nullptr,
-          grid_seq ? &next_seed : nullptr);
+          grid_seq ? &next_seed : nullptr, gmres_restart);
       std::cerr << "Blasius " << gr.nx << "x" << gr.ny << " solver=" << gr.solver
                 << " steps=" << gr.steps << " ratio=" << gr.residual_ratio
                 << " bc_max=" << std::fmax(gr.bc_mass, std::fmax(gr.bc_momentum, gr.bc_energy))
@@ -461,7 +473,7 @@ int main(int argc, char** argv) {
   single.push_back(run_one_grid(
       nx, ny, c, gas, flux_mode, mach_cut, ausm_mcoaf, ausm_kp, visc_mode, recon_mode, limiter_mode,
       recon_kappa, ff_mode, in_mode, solver_mode, cfl, x_cluster, steps, warm, nullptr,
-      emit_field ? &single_seed : nullptr));
+      emit_field ? &single_seed : nullptr, gmres_restart));
   const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, single);
   const BlasiusGridResult& r = single[0];
   std::ostringstream js;

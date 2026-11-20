@@ -330,6 +330,7 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
 
     const GmresResult gres = gmres_.solve(b_, dx_, matvec, papply, gcfg);
     last_gmres_matvecs_ = gres.matvecs;
+    total_gmres_matvecs_ += gres.matvecs;
     for (std::size_t c = 0; c < nc; ++c) {
       for (int k = 0; k < kNV; ++k) {
         dx_[kNV * c + static_cast<std::size_t>(k)] *= scale[k];

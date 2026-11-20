@@ -71,7 +71,7 @@ struct Options {
   double kappa = 1.0 / 3.0;
   double cfl = 8.0;
   int gmres_max = 120;
-  double resid_tol = 1e-30;  // 収束打ち切り（既定は実質無効＝全 steps 走行。扫描では 1e-8）
+  double resid_tol = 1e-30;  // 収束打ち切り（既定は実質無効＝全 steps 走行。スキャンでは 1e-8）
   bool gmres_parallel = true;  // 既定 ON（2026-11-19 数値 PASS 優先）。env=0 で無効化可
   bool line_parallel = true;   // 同上（RANS_LINE_PARALLEL=0 で無効化可）
   std::string out;
@@ -248,7 +248,7 @@ struct Measurement {
   long long steps_done = 0;
   long long warm_steps_done = 0;
   int matvecs_last_step = 0;
-  long long matvecs_total = 0;       // run 累計 GMRES matvec（扫描判定用）
+  long long matvecs_total = 0;       // run 累計 GMRES matvec（スキャン判定用）
   double initial_residual_l2 = 0.0;  // ratio = final/initial 算出用
   bool converged = false;
   bool aborted = false;

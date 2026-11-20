@@ -424,6 +424,7 @@ std::string build_blasius_acceptance_json(
     s << "{\"nx\":" << r.nx << ",\"ny\":" << r.ny << ",\"n_cells\":" << r.n_cells
       << ",\"solver\":\"" << json_escape(r.solver) << "\",\"initial_state\":\"" << json_escape(r.initial_state) << "\""
       << ",\"steps\":" << r.steps << ",\"walltime\":" << r.walltime
+     << ",\"gmres_restart\":" << r.gmres_restart << ",\"matvecs_total\":" << r.matvecs_total
       << ",\"residual0\":" << r.residual0 << ",\"residual_final\":" << r.residual_final
       << ",\"residual_ratio\":" << r.residual_ratio << ",\"converged\":" << B(r.converged)
       << ",\"aborted\":" << B(r.aborted) << ",\"y_plus_estimate\":" << r.y_plus_estimate
