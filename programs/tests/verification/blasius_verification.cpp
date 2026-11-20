@@ -26,6 +26,7 @@
 #include "rans/bc/wall_bc.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
@@ -51,6 +52,7 @@ using namespace rans;
 using namespace rans::verif;
 
 std::unique_ptr<InviscidFlux> make_flux(const std::string& mode, double mach_cut = 0.0) {
+  // mach_cut は l2roe 専用パラメータ（roe/ausm では無視。ausm は AusmParams 既定係数）
   if (mode == "roe") return std::make_unique<RoeFlux>();
   if (mode == "l2roe") {
     RoeParams p;
@@ -58,6 +60,7 @@ std::unique_ptr<InviscidFlux> make_flux(const std::string& mode, double mach_cut
     return std::make_unique<LowMachRoeFlux>(p);
   }
   if (mode == "rusanov") return std::make_unique<RusanovFlux>();
+  if (mode == "ausm") return std::make_unique<AusmFlux>();
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
 }
 

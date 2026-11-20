@@ -22,6 +22,7 @@
 #include "rans/bc/wall_bc.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
@@ -68,7 +69,7 @@ int main(int argc, char** argv) {
     else if (arg == "--out") out_path = next("--out");
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
-                   "[--flux roe|rusanov] [--recon upwind4|muscl2|first] "
+                   "[--flux roe|rusanov|ausm] [--recon upwind4|muscl2|first] "
                    "[--cfl 8.0] [--steps 200] [--nx 32] [--ny 24] [--out path]\n";
       return 0;
     } else {
@@ -119,6 +120,8 @@ int main(int argc, char** argv) {
     flux = std::make_unique<RoeFlux>();
   } else if (flux_mode == "rusanov") {
     flux = std::make_unique<RusanovFlux>();
+  } else if (flux_mode == "ausm") {
+    flux = std::make_unique<AusmFlux>();  // Liou 2006 AUSM+-up（既定係数 Kp=1/4, Ku=3/4, M_coaf=1e-2）
   } else {
     std::cerr << "invalid --flux: " << flux_mode << "\n";
     return 2;

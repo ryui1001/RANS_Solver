@@ -35,6 +35,7 @@
 #include "rans/core/parallel_for.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
+#include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
@@ -153,6 +154,7 @@ std::unique_ptr<InviscidFlux> make_flux(const std::string& mode) {
   if (mode == "roe") return std::make_unique<RoeFlux>();
   if (mode == "l2roe") return std::make_unique<LowMachRoeFlux>();
   if (mode == "rusanov") return std::make_unique<RusanovFlux>();
+  if (mode == "ausm") return std::make_unique<AusmFlux>();
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
 }
 
