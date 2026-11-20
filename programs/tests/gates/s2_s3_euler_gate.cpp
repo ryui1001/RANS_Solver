@@ -434,6 +434,90 @@ int main() {
       GATE_CHECK(p_obs_a >= 1.9);
     }
 
+    // (6b) M=0.1 右行単純音波（Upwind4・音響 CFL 0.025・1/4 周期）: 流束感応量の空間 2 次精度。
+    //      (6) のエントロピー波は面状態があらゆる流束を同一の素朴 upwind 移流へ帰着させ
+    //      AUSM を識別できない（最終レビュー Important-2）。本ケースは p・u・ρ が位相一致で
+    //      P± の圧力分割と Mp・Pu 連成項が実際に効く。真解は右行単純波の特性線解
+    //      （c=c0+(γ-1)u/2、追走速度 c0+(γ+1)u/2。無衝撃条件 (γ+1)πU・T = 0.19 < 1）で、
+    //      線形理論と比較すると非線形歪み ~Mλ が次数測定を汚染するため用いない。
+    //      dt は音響 CFL 0.025（実測で決めた安定側の dt 選択・合格基準は非変更）:
+    //      AUSM+Upwind4 は CFL 0.05 で e64 が e32 を超え nx≥128 で発散（M=0.02 は全解像度で
+    //      発散）、同条件で Roe/L2Roe は正常なので Mp∝1/f_a に起因する AUSM 固有の追加制約
+    //      （Gate(7) 実測のエンベロープ CFL ≲ 5·f_a・u→0 の面で f_a = M_coaf(2−M_coaf) ≈
+    //      0.02 → 上限 ≈ 0.1 と同系列）。CFL 0.025 では 3 流束とも 32→128 まで安定で
+    //      p_obs 1.96〜1.99。MUSCL+VK では極値の制限関数減次で全流束 1.75〜1.9 にとどまる
+    //      （流束非依存のハーネス特性）ため、本検査は本番既定の Upwind4 を用いる。
+    {
+      auto l2_ausm_ac_err = [&](int nx) {
+        BoxSpec aspec;
+        aspec.nx = nx;
+        aspec.ny = 1;
+        aspec.nz = 1;
+        aspec.lx = 1.0;
+        aspec.ly = 0.1;
+        aspec.lz = 0.1;
+        aspec.periodic_axes = {true, true, true};
+        Mesh amesh = BoxMeshGenerator(aspec).build();
+        const double gm = gas.gamma();
+        const double U = 0.1 * a0;  // 速度振幅（M=0.1）
+        const double t_end = 0.25 / a0;
+        const double dx = 1.0 / static_cast<double>(nx);
+        const long long nsteps = static_cast<long long>(std::llround(t_end / (0.025 * dx / a0)));
+        const double dt = t_end / static_cast<double>(nsteps);
+        auto state_at = [&](double x0) {
+          const double u = U * std::sin(2.0 * M_PI * x0);
+          const double c = a0 + 0.5 * (gm - 1.0) * u;
+          const double rho = rho0 * std::pow(c / a0, 2.0 / (gm - 1.0));
+          const double p = p0 * std::pow(c / a0, 2.0 * gm / (gm - 1.0));
+          return gas.to_conservative(Primitive{rho, u, 0.0, 0.0, p, 0.0, 0.0});
+        };
+        const double off = 0.5 * (gm + 1.0) * U * t_end;  // 特性速度偏移の最大量
+        auto foot = [&](double x) {  // x = x0 + (c0+(γ+1)u(x0)/2)T を単調二分法で解く
+          double lo = x - a0 * t_end - off, hi = x - a0 * t_end + off;  // g(lo)≤0≤g(hi)・g 単調増加
+          for (int it = 0; it < 60; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            const double s = a0 + 0.5 * (gm + 1.0) * U * std::sin(2.0 * M_PI * mid);
+            if (mid + s * t_end - x < 0.0) lo = mid; else hi = mid;
+          }
+          return 0.5 * (lo + hi);
+        };
+        StateField ast(static_cast<std::size_t>(amesh.n_cells));
+        for (long long c = 0; c < amesh.n_cells; ++c) {
+          ast[static_cast<std::size_t>(c)] = state_at(amesh.cell_centroid[3 * static_cast<std::size_t>(c)]);
+        }
+        BoundarySet abcs;
+        abcs.validate_against_mesh(amesh);
+        EulerGateSystem asys(
+            std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
+                                           std::make_unique<AusmFlux>()),
+            std::move(abcs), std::make_unique<UniformTimeTerm>(0.025, dt));
+        ResidualWorkspace aws;
+        aws.resize(amesh.n_cells, static_cast<long long>(amesh.faces.size()));
+        for (long long s = 0; s < nsteps; ++s) {
+          StepStatus st = rk2.step(amesh, gas, asys, ast, aws);
+          GATE_CHECK(!st.aborted);
+        }
+        double err2 = 0.0;
+        for (long long c = 0; c < amesh.n_cells; ++c) {
+          const double x = amesh.cell_centroid[3 * static_cast<std::size_t>(c)];
+          const double ex = gas.to_primitive(state_at(foot(x))).rho;
+          const double d = ast[static_cast<std::size_t>(c)].rho - ex;
+          err2 += d * d;
+        }
+        return std::sqrt(err2 / static_cast<double>(amesh.n_cells));
+      };
+      const double e32ac = l2_ausm_ac_err(32);
+      const double e64ac = l2_ausm_ac_err(64);
+      const double e128ac = l2_ausm_ac_err(128);
+      const double p_obs_ac = std::log2(e32ac / e64ac);
+      const double p_obs_ac2 = std::log2(e64ac / e128ac);
+      std::cout << "s2_s3_euler_gate (AusmFlux acoustic M=0.1 Upwind4): e32=" << e32ac
+                << " e64=" << e64ac << " e128=" << e128ac << " p_obs=" << p_obs_ac
+                << " p_obs_128=" << p_obs_ac2 << "\n";
+      GATE_CHECK(p_obs_ac >= 1.9);
+      GATE_CHECK(p_obs_ac2 >= 1.9);
+    }
+
     // (7) 低マッハ健全性: M=1e-3 滑らか音波 100 step・非中止・全有限・‖p−p∞‖∞ ≤ 2×初期振幅。
     //     注（AUSM⁺ᵘᵖ の実測性質・docs/s5_implementation.md 記録）: 圧力拡散項 Mp ∝ 1/f_a は
     //     明示 SSP-RK2 で音響 CFL 並みの dt にすると格子規模モードが成長（成長率 ∝ dt/f_a、

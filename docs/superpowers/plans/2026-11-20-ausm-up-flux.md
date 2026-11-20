@@ -116,7 +116,7 @@ M_o = sqrt(min(1, max(M̄², M_coaf²)));  f_a = M_o(2 − M_o)
 θ(M) = max(0, 1 − floor(|M|))                                          // |M|<1 で 1、それ以外 0
 Ma⁺(M) = ½(1+sgn M)(1−θ)M + θ[¼(1+M)² + ⅛(M²−1)²]
 P⁺(M)  = ½(1+sgn M)(1−θ) + θ[¼(1+M)²(2−M) + α_c(M²−1)²M]
-Ma⁻(M) = −½(1−sgn M)(1−θ)M + θ[−¼(1−M)² + ⅛(M²−1)²]                   // = −Ma⁺(−M)
+Ma⁻(M) = −½(1−sgn M)(1−θ)M + θ[−¼(1−M)² − ⅛(M²−1)²]                   // = −Ma⁺(−M)（2026-11-20 符号訂正: 旧記述 +⅛ は反射対称性と非整合だった。実装・台帳 Ruling は当初から −Ma⁺(−M) 定義で正しい）
 P⁻(M)  = ½(1−sgn M)(1−θ) + θ[¼(1−M)²(2+M) − α_c(M²−1)²M]              // = P⁺(−M)
 Ṁ = Ma⁺(M_L) + Ma⁻(M_R) − 2Kp·max(1−σM̄², 0)(p_R−p_L)/(f_a(ρ_L+ρ_R)C²)
 ṁ = C · (Ṁ>0 ? ρ_L : ρ_R) · Ṁ · area
@@ -193,7 +193,8 @@ Run: `ctest --test-dir build -R s2_s3_euler_gate --output-on-failure` → Expect
 git add programs/tests/gates/s2_s3_euler_gate.cpp
 git commit -m "test(gates): AUSM+-up 定義特性・2次精度・低マッハ健全性を Gate 化
 
-- 静止接触質量流束ゼロ、超音速極限の連成項ゼロ、Sod 保存、M=0.1 p_obs>=1.9、
+- 2a 完全静止一様の質量流束厳密ゼロ / 2b 一様速度平衡 ṁ=ρvS / 2c 静止接触の圧力拡散閉形式
+  （2b・2c は人間承認済みの基準訂正版）、超音速極限の連成項ゼロ、Sod 保存、M=0.1 p_obs>=1.9、
   M=1e-3 音波の非発散。接触線解像度は参考出力（合否なし）。"
 ```
 
