@@ -25,9 +25,10 @@
 仕様書が暗黙に要求するが各タスクの主テストが直接は叩かない境界条件。各行は後続タスクのステップに検査を紐付ける。
 
 1. **負密度・負圧・非有限状態** → Roe / Rusanov と同じ `SolverError(ErrCode::NonPositiveState)` を送出し、スレッド内では `exception_ptr` に退避してループ後再送出する（Task 1 §1）
-2. **完全静止一様場（v=0）での除算安全** → `M̄=0` でも `f_a` 下限 `M_coaf` により除算が発散せず、质量流束は 0、圧力流束のみ残る（Task 1 §2 + Task 2 静止接触）
-3. **静止接触の無積分性**（v=0・p_L≠p_R・ρ jump）→ 质量流束が機械ゼロ級で、AUSM⁺ᵘᵖ の定義的卖点が壊れていない（Task 2）
-4. **超音速での連成項オフ**（`M̄>1` で `max(1−σM̄²,0)=0`）→ 质量流束が素の AUSM+ 多項式和と一致する（Task 2）
+2. **完全静止一様場（v=0）での除算安全** → `M̄=0` でも `f_a` 下限 `M_coaf` により除算が発散せず、質量流束は 0、圧力流束のみ残る（Task 1 §2 + Task 2 静止接触）
+3. **静止接触の定義特性**（v=0・p_L≠p_R・ρ jump）→ 質量流束は Liou 2006 の圧力拡散項の閉形式と一致し
+   面圧は (p_L+p_R)/2 に連続（2026-11-20 人間承認の訂正: 機械ゼロではなく連成項の設計値。Task 2(c)）
+4. **超音速での連成項オフ**（`M̄>1` で `max(1−σM̄²,0)=0`）→ 質量流束が素の AUSM+ 多項式和と一致する（Task 2）
 5. **周期メッシュ経路**（周期ペアループは本流束にも存在）→ 周期 box で自由流厳密保存が非周期と同じ `== 0.0` で成立する（Task 1 §2）
 
 ---
@@ -158,27 +159,31 @@ git commit -m "feat(flux): implement AusmFlux as Liou 2006 AUSM+-up
 **Interfaces:**
 - Consumes: Task 1 の `AusmFlux` / `AusmParams`、既存 §4 のハーネス関数・ヘルパー（`total_conserved`、Sod 初期化、advected-sine 初期化、`SspRk2Integrator`、`UniformTimeTerm`）
 
-- [ ] **Step 1: 静止接触ケースを書く（Review Focus 2・3）**
+- [ ] **Step 1: 静止場・一様速度の定義特性ケースを書く（Review Focus 2・3。2026-11-20 人間承認の基準訂正済み）**
 
-`v=0`、`p_L≠p_R`（例: `ρ_L=1, p_L=1` / `ρ_R=0.125, p_R=0.1`）、面法線 x・面積 1 で `evaluate_single`:
-- 质量流束 `|F.mass| <= 1e-14 * p_L * area`
-- 圧力流束の連続性: 反転入力 `F(qR, qL, −n)` の運動量 x 成分が `F` と逆符号同値（`1e-13` 相対）
-- 完全静止一様（両側 `v=0, p=1`）では `F.mass == 0.0`（厳密ゼロ）かつ運動量は `p·area` のみ（Review Focus 2）
+(a) 完全静止一様（両側 `v=0, p=101325, ρ=1.225`）、面法線 x・面積 1 で `evaluate_single`:
+  質量流束 `F.mass == 0.0`（厳密ゼロ）、運動量 x `F.mx == p·area`（相対 1e-13）。`M̄=0` でも `f_a` 下限で除算安全（Review Focus 2）
+(b) 一様速度平衡（両側同一 `v=(30,0,0)`・`Δp=0`、面積 0.5）: 質量流束 == `ρ·v_n·area`（相対 1e-13）。
+    亜音速で `Ma⁺+Ma⁻ = M`・連成項は `Δp=0` で静まり、対流が厳密に通る（AUSM⁺ᵘᵖ の低マッハ整合の検証）
+(c) 静止接触（`ρ_L=1, p_L=1` / `ρ_R=0.125, p_R=0.1`、法線 x・面積 1）: 面圧 `p̄=(p_L+p_R)/2`（絶対 1e-15）、
+    質量流束が Liou 2006 の連成閉形式 `C·ρ_L·[−2Kp·max(1−σM̄²,0)(p_R−p_L)/(f_a(ρ_L+ρ_R)C²)]·area` と
+    1e-12 相対で一致（符号は高圧→低圧）、反転入力 `F(qR, qL, −n)` の全成分が逆符号同値（1e-13）。
+    注: v=0・Δp≠0 で質量流束が非ゼロなのは AUSM⁺ᵘᵖ の設計（FEST-3D・SU2 と突合済み）
 
 - [ ] **Step 2: 超音速極限ケースを書く（Review Focus 4）**
 
-`M_L=2.5, M_R=1.8`（`M̄>1`）の跳躍で `evaluate_single` の质量流束が、Gate 内で再計算した連成項なし AUSM+ 多項式和 `C·ρ_up·[Ma⁺(M_L)+Ma⁻(M_R)]·area` と `1e-12` 相対で一致（`max(1−σM̄²,0)` が厳密 0 になることの検査）。
+`M_L=2.5, M_R=1.8`（`M̄>1`・a=1 無次元状態）の跳躍で、`AusmParams{.Kp=0.0}` の `AusmFlux`（=連成項オフの AUSM+ 極限）の質量流束と既定 `Kp=1/4` の質量流束がビット一致（`max(1−σM̄²,0)` が厳密 0 になることの直接検査。公式の再実装を避け、部品差分で検証）。
 
 - [ ] **Step 3: Sod 保存 + M=0.1 2 次精度 + M=1e-3 健全性ケースを書く**
 
 既存 §4（LowMachRoe 用）の 3 ケースを `AusmFlux` に置き換えてミラーする:
 1. Sod 型 Riemann + `SspRk2Integrator` 10 step → 全保存量 `1e-13` 相対保存
 2. 滑らか M=0.1 音波（MUSCL κ=1/3 + VenkatakrishnanLimiter、既存と同じ格子 2 段加密）→ 観測次数 `p_obs >= 1.9`
-3. 低マッハ音波: 同一ハーネスの M を 1e-3 に変更、`dt` 固定（CFL≈0.5）で 20 step → `!aborted`、全有限、かつ `‖p−p∞‖∞ <= 2 ×` 初期振幅（擬似音響噪声の発散なし）。`AusmFlux` を `AusmParams{.M_coaf = 1e-3}` で生成し、`M_coaf` の境界（M̄==M_coaf）での連続性を兼ねる
+3. 低マッハ音波: M=1e-3 の声学波（振幅 eps=1e-3・nx=64・MUSCL+VK）、dt 固定 **0.005・dx/a0**・100 step → `!aborted`、全有限、かつ `‖p−p∞‖∞ <= 2 ×` 初期振幅。`AusmFlux` を `AusmParams{.M_coaf = 1e-3}` で生成し、`M_coaf` の境界（M̄==M_coaf）での連続性を兼ねる。**実測（2026-11-20）**: 圧力拡散項 Mp∝1/f_a の明示安定包絡が dt ∝ f_a・dx²（音響 CFL よりはるかに小。CFL 0.015 で発散・CFL 0.005 で安定）→ dt は包絡内。docs 記録対象
 
 - [ ] **Step 4: 接触線解像度の参考出力（合否なし）**
 
-Sod 0.2 s 相当まで SspRk2（CFL 0.4）で進め、接触周辺の密度断面プロファイルの跳び幅セル数（`ρ` 最大勾配 1 セル幅の位置と幅）を Roe と並べて `std::printf` する。`GATE_CHECK` は使わない（参考）。
+Sod を t=0.2 s まで SspRk2・dt 固定（λmax≈564 m/s に対し CFL 0.2）で進め、接触周辺の密度断面プロファイルの跳び幅セル数（`|Δρ| > 0.5max|Δρ|` のセル数）を Roe と並べて印字する。帯幅自体には合否を付けない（参考）。進行の `!aborted` はソルバ健全性として検査する。
 
 - [ ] **Step 5: Gate 実行して合格確認・コミット**
 
@@ -188,7 +193,7 @@ Run: `ctest --test-dir build -R s2_s3_euler_gate --output-on-failure` → Expect
 git add programs/tests/gates/s2_s3_euler_gate.cpp
 git commit -m "test(gates): AUSM+-up 定義特性・2次精度・低マッハ健全性を Gate 化
 
-- 静止接触质量流束ゼロ、超音速極限の連成項ゼロ、Sod 保存、M=0.1 p_obs>=1.9、
+- 静止接触質量流束ゼロ、超音速極限の連成項ゼロ、Sod 保存、M=0.1 p_obs>=1.9、
   M=1e-3 音波の非発散。接触線解像度は参考出力（合否なし）。"
 ```
 

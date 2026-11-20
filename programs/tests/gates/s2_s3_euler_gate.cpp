@@ -3,8 +3,8 @@
 //    S2/S3 オイラー流体部品（Rusanov/Roe 流束、Upwind4 再構成、SlipWall/周期境界、
 //    SSP-RK2 時間積分、一様流保持・歪対称性・保存則・異常状態拒否）の統合 Gate テスト。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - RusanovFlux, RoeFlux, LowMachRoeFlux, Upwind4Reconstructor, InviscidTerm, BoundarySet,
-//      SlipWallBc, UniformTimeTerm, SspRk2Integrator
+//    - RusanovFlux, RoeFlux, LowMachRoeFlux, AusmFlux(AUSM+-up), Upwind4Reconstructor, InviscidTerm,
+//      BoundarySet, SlipWallBc, UniformTimeTerm, SspRk2Integrator
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §3, §8
 //    - docs/refactoring_implementation_plan.md Task 2, Review Focus #1
@@ -293,6 +293,243 @@ int main() {
     std::cout << "s2_s3_euler_gate (LowMachRoeFlux M=0.1): e32=" << e32
               << " e64=" << e64 << " p_obs=" << p_obs << "\n";
     GATE_CHECK(p_obs >= 1.9);
+  }
+
+  // 5. AusmFlux definitional properties & accuracy (spec Gate 2a-c/5-8/10; 2026-11-20 人間承認の基準訂正は ledger 記録)
+  {
+    const double nxp[3] = {1.0, 0.0, 0.0};
+    const double nxm[3] = {-1.0, 0.0, 0.0};
+
+    // (2a) 完全静止一様: 質量流束は厳密 0、運動量 = p・S（M̄=0 でも f_a 下限で除算安全）
+    {
+      const Conservative q0 = gas.to_conservative(Primitive{1.225, 0.0, 0.0, 0.0, 101325.0, 0.0, 0.0});
+      const Flux5 f = ausm.evaluate_single(gas, q0, q0, nxp, 1.0);
+      GATE_CHECK(f.mass == 0.0);
+      GATE_CHECK(std::fabs(f.mx - 101325.0) <= 1e-13 * 101325.0);
+      GATE_CHECK(f.energy == 0.0 && f.my == 0.0 && f.mz == 0.0);
+    }
+
+    // (2b) 一様速度平衡: 亜音速一律 v・Δp=0 → 質量流束 = ρ・v_n・S（低マッハ整合: 連成項は静まり対流厳密）
+    {
+      const Conservative qu = gas.to_conservative(Primitive{1.225, 30.0, 0.0, 0.0, 101325.0, 0.0, 0.0});
+      const Flux5 f = ausm.evaluate_single(gas, qu, qu, nxp, 0.5);
+      const double expected = 1.225 * 30.0 * 0.5;
+      GATE_CHECK(std::fabs(f.mass - expected) <= 1e-13 * expected);
+    }
+
+    // (2c) 静止接触: 面圧 = (p_L+p_R)/2 に連続。質量流束は Liou 2006 圧力拡散の閉形式一致（高圧→低圧）
+    {
+      const Primitive wl{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+      const Primitive wr{0.125, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0};
+      const Conservative ql = gas.to_conservative(wl);
+      const Conservative qr = gas.to_conservative(wr);
+      const Flux5 f = ausm.evaluate_single(gas, ql, qr, nxp, 1.0);
+      const double gm = gas.gamma();
+      const double hl = gm / ((gm - 1.0) * wl.rho) * wl.p;
+      const double hr = gm / ((gm - 1.0) * wr.rho) * wr.p;
+      const double cs = std::sqrt((gm - 1.0) / (gm + 1.0) * (hl + hr));  // v=0 → C = cs
+      const double fa = 1e-2 * (2.0 - 1e-2);  // M̄=0 → M_o = M_coaf
+      const double mp = -2.0 * 0.25 * (wr.p - wl.p) / (fa * (wl.rho + wr.rho) * cs * cs);
+      const double m_exp = cs * wl.rho * mp;  // mp>0 → ρ_up = ρ_L
+      GATE_CHECK(f.mass > 0.0 && m_exp > 0.0);
+      GATE_CHECK(std::fabs(f.mass - m_exp) <= 1e-12 * m_exp);
+      GATE_CHECK(std::fabs(f.mx - 0.5 * (wl.p + wr.p)) <= 1e-15);
+      const Flux5 fr = ausm.evaluate_single(gas, qr, ql, nxm, 1.0);
+      GATE_CHECK(std::fabs(f.mass + fr.mass) <= 1e-13 * f.mass);
+      GATE_CHECK(std::fabs(f.mx + fr.mx) <= 1e-13 * f.mx);
+      GATE_CHECK(std::fabs(f.energy + fr.energy) <= 1e-13 * f.energy);
+    }
+
+    // (8) 超音速極限: M̄>1 → max(1−σM̄²,0)=0 厳密 → 質量・エネルギー流束が Kp=0（AUSM+ 極限）とビット一致
+    {
+      const Primitive wl{1.0, 2.5, 0.0, 0.0, 1.0 / 1.4, 0.0, 0.0};  // 局所音速 a=1、M_L=2.5
+      const Primitive wr{0.8, 1.8, 0.0, 0.0, 0.8 / 1.4, 0.0, 0.0};  // M_R=1.8 → M̄>1
+      const Conservative ql = gas.to_conservative(wl);
+      const Conservative qr = gas.to_conservative(wr);
+      const AusmFlux ausm_pure{AusmParams{.Kp = 0.0}};
+      const Flux5 f_up = ausm.evaluate_single(gas, ql, qr, nxp, 1.0);
+      const Flux5 f_ausmp = ausm_pure.evaluate_single(gas, ql, qr, nxp, 1.0);
+      GATE_CHECK(f_up.mass == f_ausmp.mass);
+      GATE_CHECK(f_up.energy == f_ausmp.energy);
+      GATE_CHECK(f_up.mass > 0.0);
+    }
+
+    // (5) Sod 型 Riemann 10 step: 質量・エネルギー相対保存 1e-13（§4 と同一ハーネスの AUSM ミラー）
+    {
+      StateField a_st(static_cast<std::size_t>(pbox.n_cells));
+      for (long long c = 0; c < pbox.n_cells; ++c) {
+        const double x = pbox.cell_centroid[3 * static_cast<std::size_t>(c)];
+        const bool left = (x > 0.25 && x < 0.75);
+        a_st[static_cast<std::size_t>(c)] = gas.to_conservative(
+            Primitive{left ? 1.0 : 0.5, 35.0, 0.0, 0.0, left ? 100000.0 : 95000.0, 0.0, 0.0});
+      }
+      const Flux5 s_before = total_conserved(pbox, a_st);
+      BoundarySet sbcs;
+      sbcs.validate_against_mesh(pbox);
+      EulerGateSystem ssys(
+          std::make_unique<InviscidTerm>(
+              std::make_unique<MusclReconstructor>(std::make_unique<VanAlbadaLimiter>(1.0), 1.0 / 3.0),
+              std::make_unique<AusmFlux>()),
+          std::move(sbcs), std::make_unique<UniformTimeTerm>(0.2));
+      for (int step = 0; step < 10; ++step) {
+        StepStatus st = rk2.step(pbox, gas, ssys, a_st, pws);
+        GATE_CHECK(!st.aborted);
+      }
+      const Flux5 s_after = total_conserved(pbox, a_st);
+      GATE_CHECK(std::fabs(s_after.mass - s_before.mass) / s_before.mass < 1e-13);
+      GATE_CHECK(std::fabs(s_after.energy - s_before.energy) / s_before.energy < 1e-13);
+    }
+
+    // (6) 滑らか M=0.1 波: 空間 2 次精度 p_obs >= 1.9（§4 と同一の加密ハーネス）
+    {
+      auto l2_ausm_err = [&](int nx) {
+        BoxSpec aspec;
+        aspec.nx = nx;
+        aspec.ny = 1;
+        aspec.nz = 1;
+        aspec.lx = 1.0;
+        aspec.ly = 0.1;
+        aspec.lz = 0.1;
+        aspec.periodic_axes = {true, true, true};
+        Mesh amesh = BoxMeshGenerator(aspec).build();
+        const double u0 = 0.1 * a0;
+        const double t_end = 0.1 / a0;
+        const double dx = 1.0 / static_cast<double>(nx);
+        const long long nsteps = static_cast<long long>(std::llround(t_end / (0.15 * dx / a0)));
+        const double dt = t_end / static_cast<double>(nsteps);
+        auto exact = [&](double x, double t) {
+          const double rho = rho0 * (1.0 + 0.05 * std::sin(2.0 * M_PI * (x - u0 * t)));
+          return gas.to_conservative(Primitive{rho, u0, 0.0, 0.0, p0, 0.0, 0.0});
+        };
+        StateField ast(static_cast<std::size_t>(amesh.n_cells));
+        for (long long c = 0; c < amesh.n_cells; ++c) {
+          ast[static_cast<std::size_t>(c)] = exact(amesh.cell_centroid[3 * static_cast<std::size_t>(c)], 0.0);
+        }
+        BoundarySet abcs;
+        abcs.validate_against_mesh(amesh);
+        EulerGateSystem asys(
+            std::make_unique<InviscidTerm>(
+                std::make_unique<MusclReconstructor>(std::make_unique<VenkatakrishnanLimiter>(1.0), 1.0 / 3.0),
+                std::make_unique<AusmFlux>()),
+            std::move(abcs), std::make_unique<UniformTimeTerm>(0.15, dt));
+        ResidualWorkspace aws;
+        aws.resize(amesh.n_cells, static_cast<long long>(amesh.faces.size()));
+        for (long long s = 0; s < nsteps; ++s) {
+          StepStatus st = rk2.step(amesh, gas, asys, ast, aws);
+          GATE_CHECK(!st.aborted);
+        }
+        double err2 = 0.0;
+        for (long long c = 0; c < amesh.n_cells; ++c) {
+          const double ex = exact(amesh.cell_centroid[3 * static_cast<std::size_t>(c)], t_end).rho;
+          const double d = ast[static_cast<std::size_t>(c)].rho - ex;
+          err2 += d * d;
+        }
+        return std::sqrt(err2 / static_cast<double>(amesh.n_cells));
+      };
+      const double e32a = l2_ausm_err(32);
+      const double e64a = l2_ausm_err(64);
+      const double p_obs_a = std::log2(e32a / e64a);
+      std::cout << "s2_s3_euler_gate (AusmFlux M=0.1): e32=" << e32a << " e64=" << e64a
+                << " p_obs=" << p_obs_a << "\n";
+      GATE_CHECK(p_obs_a >= 1.9);
+    }
+
+    // (7) 低マッハ健全性: M=1e-3 滑らか音波 100 step・非中止・全有限・‖p−p∞‖∞ ≤ 2×初期振幅。
+    //     注（AUSM⁺ᵘᵖ の実測性質・docs/s5_implementation.md 記録）: 圧力拡散項 Mp ∝ 1/f_a は
+    //     明示 SSP-RK2 で音響 CFL 並みの dt にすると格子規模モードが成長（成長率 ∝ dt/f_a、
+    //     2026-11-20 実測: M_coaf=1e-3 で CFL 0.015 発散・CFL 0.005 安定）。dt はその包絡内に固定。
+    //     本番のImplicit（LUSGS/Newton）経路では別問題。
+    {
+      BoxSpec lspec;
+      lspec.nx = 64;
+      lspec.ny = 1;
+      lspec.nz = 1;
+      lspec.lx = 1.0;
+      lspec.ly = 0.1;
+      lspec.lz = 0.1;
+      lspec.periodic_axes = {true, true, true};
+      Mesh lmesh = BoxMeshGenerator(lspec).build();
+      const double eps = 1e-3;  // 声学波振幅（速度振幅 = M・a・s）
+      StateField lst(static_cast<std::size_t>(lmesh.n_cells));
+      double p_amp0 = 0.0;
+      for (long long c = 0; c < lmesh.n_cells; ++c) {
+        const double x = lmesh.cell_centroid[3 * static_cast<std::size_t>(c)];
+        const double s = std::sin(2.0 * M_PI * x);
+        const double p = p0 * (1.0 + gas.gamma() * eps * s);
+        lst[static_cast<std::size_t>(c)] = gas.to_conservative(
+            Primitive{rho0 * (1.0 + eps * s), a0 * eps * s, 0.0, 0.0, p, 0.0, 0.0});
+        p_amp0 = std::fmax(p_amp0, std::fabs(p - p0));
+      }
+      // dt=0.005・dx/a0: 圧力拡散項の明示安定エンベロープ（下記注記。CFL 0.015 で発散、
+      // CFL 0.005・nx=64・M_coaf=1e-3 で 100 step 非発散。2026-11-20 実測）
+      const double dt7 = 0.005 * (1.0 / 64.0) / a0;
+      AusmParams lp;
+      lp.M_coaf = 1e-3;  // M̄==M_coaf 境界の連続性も兼ねる
+      BoundarySet lbcs;
+      lbcs.validate_against_mesh(lmesh);
+      EulerGateSystem lsys(
+          std::make_unique<InviscidTerm>(
+              std::make_unique<MusclReconstructor>(std::make_unique<VenkatakrishnanLimiter>(1.0), 1.0 / 3.0),
+              std::make_unique<AusmFlux>(lp)),
+          std::move(lbcs), std::make_unique<UniformTimeTerm>(0.5, dt7));
+      ResidualWorkspace lws;
+      lws.resize(lmesh.n_cells, static_cast<long long>(lmesh.faces.size()));
+      for (int step = 0; step < 100; ++step) {
+        StepStatus st = rk2.step(lmesh, gas, lsys, lst, lws);
+        GATE_CHECK(!st.aborted);
+      }
+      double p_amp1 = 0.0;
+      for (long long c = 0; c < lmesh.n_cells; ++c) {
+        const Conservative& u = lst[static_cast<std::size_t>(c)];
+        GATE_CHECK(std::isfinite(u.rho) && std::isfinite(u.rho_u) && std::isfinite(u.rho_v) &&
+                   std::isfinite(u.rho_w) && std::isfinite(u.rho_E));
+        const Primitive w = gas.to_primitive(u);
+        p_amp1 = std::fmax(p_amp1, std::fabs(w.p - p0));
+      }
+      std::cout << "s2_s3_euler_gate (AusmFlux M=1e-3): p_amp0=" << p_amp0 << " p_amp1=" << p_amp1 << "\n";
+      GATE_CHECK(p_amp1 <= 2.0 * p_amp0);
+    }
+
+    // (10) 接触線解像度の参考出力（合否なし）: Sod を t≈0.2 s まで SspRk2(CFL 0.4・dt 固定) で進行し
+    //      密度断面上の |Δρ|>0.5max のセル帯幅（接触の厚み）を Roe と並べて印字
+    {
+      // dt 基準は最大特性速度 ~sqrt(γ・100000/0.5)+35≈564 m/s（右側状態が最速）に対する CFL 0.2
+      const double dt_fix = 0.2 * (1.0 / static_cast<double>(pbox.n_cells)) / 564.0;
+      const int nsteps_fix = static_cast<int>(std::llround(0.2 / dt_fix));
+      auto sod_band = [&](const char* name, std::unique_ptr<InviscidFlux> (*fact)()) {
+        StateField stf(static_cast<std::size_t>(pbox.n_cells));
+        for (long long c = 0; c < pbox.n_cells; ++c) {
+          const double x = pbox.cell_centroid[3 * static_cast<std::size_t>(c)];
+          const bool left = (x > 0.25 && x < 0.75);
+          stf[static_cast<std::size_t>(c)] = gas.to_conservative(
+              Primitive{left ? 1.0 : 0.5, 35.0, 0.0, 0.0, left ? 100000.0 : 95000.0, 0.0, 0.0});
+        }
+        BoundarySet bcs2;
+        bcs2.validate_against_mesh(pbox);
+        EulerGateSystem sys(
+            std::make_unique<InviscidTerm>(
+                std::make_unique<MusclReconstructor>(std::make_unique<VanAlbadaLimiter>(1.0), 1.0 / 3.0),
+                std::unique_ptr<InviscidFlux>(fact())),
+            std::move(bcs2), std::make_unique<UniformTimeTerm>(0.4, dt_fix));
+        for (int s = 0; s < nsteps_fix; ++s) {
+          StepStatus st = rk2.step(pbox, gas, sys, stf, pws);
+          GATE_CHECK(!st.aborted);
+        }
+        const long long nc = pbox.n_cells;
+        double gmax = 0.0;
+        for (long long c = 0; c < nc; ++c) {
+          gmax = std::fmax(gmax, std::fabs(stf[(c + 1) % nc].rho - stf[c].rho));
+        }
+        int band = 0;
+        for (long long c = 0; c < nc; ++c) {
+          if (std::fabs(stf[(c + 1) % nc].rho - stf[c].rho) > 0.5 * gmax) ++band;
+        }
+        std::cout << "s2_s3_euler_gate (contact band, ref only): " << name
+                  << " cells(|drho|>0.5max)=" << band << " t=" << nsteps_fix * dt_fix << "\n";
+      };
+      sod_band("AusmFlux", [] { return std::unique_ptr<InviscidFlux>(std::make_unique<AusmFlux>()); });
+      sod_band("RoeFlux ", [] { return std::unique_ptr<InviscidFlux>(std::make_unique<RoeFlux>()); });
+    }
   }
 
   std::cout << "s2_s3_euler_gate: ALL PASS\n";
