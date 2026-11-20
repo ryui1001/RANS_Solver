@@ -51,8 +51,10 @@ namespace {
 using namespace rans;
 using namespace rans::verif;
 
-std::unique_ptr<InviscidFlux> make_flux(const std::string& mode, double mach_cut = 0.0) {
-  // mach_cut は l2roe 専用パラメータ（roe/ausm では無視。ausm は AusmParams 既定係数）
+std::unique_ptr<InviscidFlux> make_flux(const std::string& mode, double mach_cut = 0.0,
+                                        double ausm_mcoaf = 0.0, double ausm_kp = 0.0) {
+  // mach_cut は l2roe 専用パラメータ（roe/ausm では無視。ausm_mcoaf/ausm_kp は ausm 専用の
+  // 上書きで 0 は既定値のまま。低マッハ連成項の切り分け診断用）
   if (mode == "roe") return std::make_unique<RoeFlux>();
   if (mode == "l2roe") {
     RoeParams p;
@@ -60,7 +62,15 @@ std::unique_ptr<InviscidFlux> make_flux(const std::string& mode, double mach_cut
     return std::make_unique<LowMachRoeFlux>(p);
   }
   if (mode == "rusanov") return std::make_unique<RusanovFlux>();
-  if (mode == "ausm") return std::make_unique<AusmFlux>();
+  if (mode == "ausm") {
+    if (ausm_mcoaf > 0.0 || ausm_kp > 0.0) {
+      AusmParams ap;
+      if (ausm_mcoaf > 0.0) ap.M_coaf = ausm_mcoaf;
+      if (ausm_kp > 0.0) ap.Kp = ausm_kp;
+      return std::make_unique<AusmFlux>(ap);
+    }
+    return std::make_unique<AusmFlux>();
+  }
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
 }
 
@@ -105,6 +115,8 @@ std::unique_ptr<Reconstructor> make_recon(const std::string& mode,
 double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas,
                               const std::string& flux_mode,
                               double mach_cut,
+                              double ausm_mcoaf,
+                              double ausm_kp,
                               const std::string& recon_mode,
                               const std::string& limiter_mode,
                               double recon_kappa,
@@ -122,7 +134,7 @@ double measure_freestream_rel(const BlasiusCond& c, const IdealGas& gas,
   bcs.add("symmetry", std::make_unique<SlipWallBc>());
   EquationSystem eq(
       std::make_unique<InviscidTerm>(make_recon(recon_mode, limiter_mode, recon_kappa),
-                                     make_flux(flux_mode, mach_cut)),
+                                     make_flux(flux_mode, mach_cut, ausm_mcoaf, ausm_kp)),
       std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(m),
                                     std::make_unique<ConstantViscosity>(c.mu),
                                     std::make_unique<LaminarModel>()),
@@ -152,7 +164,8 @@ struct GridSeed {
 };
 
 BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const IdealGas& gas,
-                               const std::string& flux_mode, double mach_cut,
+                               const std::string& flux_mode, double mach_cut, double ausm_mcoaf,
+                               double ausm_kp,
                                const std::string& visc_mode,
                                const std::string& recon_mode, const std::string& limiter_mode,
                                double recon_kappa, FarfieldMode ff_mode, InflowMode in_mode,
@@ -202,7 +215,7 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
     const ViscousTerm* vptr = visc.get();
     EquationSystem eq(
         std::make_unique<InviscidTerm>(make_recon(recon_mode, limiter_mode, recon_kappa),
-                                       make_flux(flux_mode, mach_cut)),
+                                       make_flux(flux_mode, mach_cut, ausm_mcoaf, ausm_kp)),
         std::move(visc), nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(cfl));
     return {std::move(eq), vptr};
   };
@@ -326,6 +339,9 @@ int main(int argc, char** argv) {
   std::string inflow_mode_str = "riemann";
   double recon_kappa = 1.0 / 3.0;
   double mach_cut = 0.0;
+  double ausm_mcoaf = 0.0;  // ausm 専用 M_coaf 上書き（0=既定 1e-2。診断用）
+  double ausm_kp = 0.0;     // ausm 専用 Kp 上書き（0=既定 1/4。診断用）
+  double mach_scale = 1.0;  // 対照マッハ掃引用の U・M 倍率（診断用・cf 参照は失効）
   double x_cluster = 0.0;
   std::string solver_mode = "newton";
   std::string dataset_dir;
@@ -345,6 +361,9 @@ int main(int argc, char** argv) {
     else if (arg == "--viscosity" && i + 1 < argc) visc_mode = argv[++i];
     else if (arg == "--flux" && i + 1 < argc) flux_mode = argv[++i];
     else if (arg == "--mcut" && i + 1 < argc) mach_cut = std::stod(argv[++i]);
+    else if (arg == "--ausm-mcoaf" && i + 1 < argc) ausm_mcoaf = std::stod(argv[++i]);
+    else if (arg == "--ausm-kp" && i + 1 < argc) ausm_kp = std::stod(argv[++i]);
+    else if (arg == "--mach-scale" && i + 1 < argc) mach_scale = std::stod(argv[++i]);
     else if (arg == "--x-cluster" && i + 1 < argc) x_cluster = std::stod(argv[++i]);
     else if (arg == "--recon" && i + 1 < argc) recon_mode = argv[++i];
     else if (arg == "--limiter" && i + 1 < argc) limiter_mode = argv[++i];
@@ -373,6 +392,10 @@ int main(int argc, char** argv) {
   c.rho = c.p / (c.R * c.T);
   c.mu = c.rho * c.nu;
   c.kappa = c.mu * gas.cp() / c.Pr;
+  if (mach_scale != 1.0) {  // 診断用: 一様条件の M のみ変更（Re_L・格子高さも従属に変化）
+    c.U *= mach_scale;
+    c.M *= mach_scale;
+  }
   c.ReL = c.U * c.L / c.nu;
 
   if (acceptance_mode) {
@@ -384,7 +407,8 @@ int main(int argc, char** argv) {
       GridSeed next_seed;
       const long long w = (gi == 0 || !has_seed) ? warm : 0;
       BlasiusGridResult gr = run_one_grid(
-          series[gi][0], series[gi][1], c, gas, flux_mode, mach_cut, visc_mode, recon_mode,
+          series[gi][0], series[gi][1], c, gas, flux_mode, mach_cut, ausm_mcoaf, ausm_kp,
+          visc_mode, recon_mode,
           limiter_mode, recon_kappa, ff_mode, in_mode, solver_mode, cfl, x_cluster, steps, w,
           (grid_seq && has_seed) ? &seed : nullptr,
           grid_seq ? &next_seed : nullptr);
@@ -405,8 +429,8 @@ int main(int argc, char** argv) {
       grids.push_back(std::move(gr));
     }
     const double fs_rel =
-        measure_freestream_rel(c, gas, flux_mode, mach_cut, recon_mode, limiter_mode,
-                               recon_kappa, ff_mode, in_mode);
+        measure_freestream_rel(c, gas, flux_mode, mach_cut, ausm_mcoaf, ausm_kp, recon_mode,
+                               limiter_mode, recon_kappa, ff_mode, in_mode);
     std::string scheme_cap = "Rusanov";
     if (flux_mode == "roe") scheme_cap = "Roe";
     else if (flux_mode == "l2roe") scheme_cap = "L2Roe";
@@ -426,8 +450,8 @@ int main(int argc, char** argv) {
   std::vector<BlasiusGridResult> single;
   GridSeed single_seed;
   single.push_back(run_one_grid(
-      nx, ny, c, gas, flux_mode, mach_cut, visc_mode, recon_mode, limiter_mode, recon_kappa,
-      ff_mode, in_mode, solver_mode, cfl, x_cluster, steps, warm, nullptr,
+      nx, ny, c, gas, flux_mode, mach_cut, ausm_mcoaf, ausm_kp, visc_mode, recon_mode, limiter_mode,
+      recon_kappa, ff_mode, in_mode, solver_mode, cfl, x_cluster, steps, warm, nullptr,
       emit_field ? &single_seed : nullptr));
   const BlasiusRefMeta meta = evaluate_blasius_references(c, dataset_dir, single);
   const BlasiusGridResult& r = single[0];
