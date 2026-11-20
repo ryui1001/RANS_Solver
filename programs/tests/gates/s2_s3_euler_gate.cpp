@@ -4,7 +4,7 @@
 //    SSP-RK2 時間積分、一様流保持・歪対称性・保存則・異常状態拒否）の統合 Gate テスト。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - RusanovFlux, RoeFlux, LowMachRoeFlux, AusmFlux(AUSM+-up), ShusFlux(SHUS),
-//      Upwind4Reconstructor, InviscidTerm,
+//      SlauFlux(SLAU), Upwind4Reconstructor, InviscidTerm,
 //      BoundarySet, SlipWallBc, UniformTimeTerm, SspRk2Integrator
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §3, §8
@@ -24,6 +24,7 @@
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
 #include "rans/flux/shus_flux.hpp"
+#include "rans/flux/slau_flux.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/recon/slope_limiter.hpp"
@@ -92,6 +93,7 @@ int main() {
   LowMachRoeFlux l2roe;
   AusmFlux ausm;
   ShusFlux shus;
+  SlauFlux slau;
 
   // 1. Flux skew-symmetry F(qL, qR, n) == -F(qR, qL, -n) & non-positive rejection
   const Primitive wL{1.2, 40.0, -15.0, 8.0, 101325.0, 0.0, 0.0};
@@ -106,7 +108,8 @@ int main() {
                                 static_cast<const InviscidFlux*>(&roe),
                                 static_cast<const InviscidFlux*>(&l2roe),
                                 static_cast<const InviscidFlux*>(&ausm),
-                                static_cast<const InviscidFlux*>(&shus)}) {
+                                static_cast<const InviscidFlux*>(&shus),
+                                static_cast<const InviscidFlux*>(&slau)}) {
     const Flux5 fp = f->evaluate_single(gas, qL, qR, n_pos, area);
     const Flux5 fm = f->evaluate_single(gas, qR, qL, n_neg, area);
     GATE_CHECK(std::fabs(fp.mass + fm.mass) <= 1e-13 * std::fmax(1.0, std::fabs(fp.mass)));
@@ -124,13 +127,14 @@ int main() {
     GATE_CHECK(caught);
   }
 
-  // AUSM/SHUS: 負圧入力は NonPositiveState を送出（負密度は上のループで既存検査・Review Focus 1）
+  // AUSM/SHUS/SLAU: 負圧入力は NonPositiveState を送出（負密度は上のループで既存検査・Review Focus 1）
   {
     const Conservative qP = gas.to_conservative(Primitive{1.0, 0.0, 0.0, 0.0, 101325.0, 0.0, 0.0});
     const Conservative qN{1.0, 0.0, 0.0, 0.0, -1.0};  // v=0・ρE<0 → p=(γ-1)ρE<0（to_conservative は p 検証で通らない）
     const double nx[3] = {1.0, 0.0, 0.0};
     for (const InviscidFlux* f : {static_cast<const InviscidFlux*>(&ausm),
-                                  static_cast<const InviscidFlux*>(&shus)}) {
+                                  static_cast<const InviscidFlux*>(&shus),
+                                  static_cast<const InviscidFlux*>(&slau)}) {
       bool caught = false;
       try {
         (void)f->evaluate_single(gas, qP, qN, nx, 1.0);
@@ -166,7 +170,7 @@ int main() {
   ResidualWorkspace ws;
   ws.resize(box.n_cells, static_cast<long long>(box.faces.size()));
 
-  for (int scheme = 0; scheme < 5; ++scheme) {
+  for (int scheme = 0; scheme < 6; ++scheme) {
     BoundarySet bcs;
     bcs.add("ymin", std::make_unique<SlipWallBc>());
     bcs.add("ymax", std::make_unique<SlipWallBc>());
@@ -176,7 +180,8 @@ int main() {
     else if (scheme == 1) flux_ptr = std::make_unique<RoeFlux>();
     else if (scheme == 2) flux_ptr = std::make_unique<LowMachRoeFlux>();
     else if (scheme == 3) flux_ptr = std::make_unique<AusmFlux>();  // scheme 3: 周期面あり box（周期ペア経路込みで厳密 0）
-    else flux_ptr = std::make_unique<ShusFlux>();  // scheme 4: SHUS（同一周期 box・spec Gate 4 訂正により周期 box のみ）
+    else if (scheme == 4) flux_ptr = std::make_unique<ShusFlux>();  // scheme 4: SHUS（同一周期 box・spec Gate 4 訂正により周期 box のみ）
+    else flux_ptr = std::make_unique<SlauFlux>();  // scheme 5: SLAU（同一周期 box・mdot の逆対称が厳密成り立つため厳密 0）
     EulerGateSystem sys(
         std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(), std::move(flux_ptr)),
         std::move(bcs), std::make_unique<UniformTimeTerm>(0.5));
@@ -480,6 +485,147 @@ int main() {
                 << " diff=" << d1 << ", " << d2 << " bound=" << 1.2 * 0.01 * grad << "\n";
       GATE_CHECK(std::fabs(d1) <= 1.2 * 0.01 * grad);
       GATE_CHECK(std::fabs(d2) <= 1.2 * 0.01 * grad);
+    }
+
+    // ==== SLAU 節（Task 3・spec Gate 8「M̄o≥1 で χ 厳密 0」/ Gate 10「補正項ゼロ」/ β± 2 実装式一致）====
+    // 注: kernel（evaluate_single 内）が見る原始変数は qL/qR = to_conservative(w) →
+    // to_primitive の往復後値（γ−1=0.4 が非厳密な 2 進数なので p に ~ulp(p) の往復丸みに乗る）。
+    // ゲート側 replica は**同一の往復後値**を参照し、kernel と式順まで揃えて丸みを一致させる
+    // （1e-16 水準のビット級判定は往復ノイズを差し引いてからでないと成立しないため）。
+
+    // (SLAU 8) χ 極限: 局所**全速度** rms が音速以上なら M̄o=min(1,·) が厳密 1 に張り
+    // χ=(1−1)²=0.0 厳密（SU2 L748-749）。mdot の Δp 散逸項 (χ/aF)(p_R−p_L) は機械ゼロの
+    // 乗算で消える。ゲート側 replica（kernel と同一順序・SU2 L742-760）の移流部 m_adv から
+    // χ を復元し 1e-16 を要求（brief Step 4(a)）。|Δp|=1.3986 を大きく取るのは復元式の
+    // mdot 丸みノイズ（≈ulp・aF/|Δp|）が許容内に収まるため。
+    {
+      const Primitive wl{1.0, 2.0, 0.0, 0.0, 1.4, 0.0, 0.0};     // c_L = sqrt(γp/ρ) ≈ 1.4
+      const Primitive wr{0.8, 1.6, 0.0, 0.0, 0.0014, 0.0, 0.0};  // 同方向超音速・Δp≠0
+      const Conservative ql = gas.to_conservative(wl);
+      const Conservative qr = gas.to_conservative(wr);
+      const Flux5 f = slau.evaluate_single(gas, ql, qr, nxp, 1.0);
+      const Primitive kl = gas.to_primitive(ql);  // kernel が見る往復後値
+      const Primitive kr = gas.to_primitive(qr);
+
+      const double cL = std::sqrt(gas.gamma() * kl.p / kl.rho);
+      const double cR = std::sqrt(gas.gamma() * kr.p / kr.rho);
+      const double aF = 0.5 * (cL + cR);
+      const double mL = kl.u / aF;
+      const double mR = kr.u / aF;
+      const double rms = std::sqrt(0.5 * (kl.u * kl.u + kr.u * kr.u));
+      const double Mo = std::min(1.0, rms / aF);
+      const double chi_hand = (1.0 - Mo) * (1.0 - Mo);
+      const double f_rho = -std::max(std::min(mL, 0.0), -1.0) * std::min(std::max(mR, 0.0), 1.0);
+      const double VnMag = (kl.rho * std::fabs(kl.u) + kr.rho * std::fabs(kr.u)) / (kl.rho + kr.rho);
+      const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(kl.u);
+      const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(kr.u);
+      const double m_adv = 0.5 * (kl.rho * (kl.u + VnL_h) + kr.rho * (kr.u - VnR_h));  // Δp 項なし
+      // nxp=(1,0,0) なので kernel の内積 vn・v2 は浮動小数で kl.u・kl.u² と厳密一致
+      // （×1.0・+0.0・平方和で丸み発生ゼロ）。よって replica は u・u² を直接使う。
+
+      GATE_CHECK(rms >= aF);        // 前提: 局所全速度 ≥ aF（M̄o=1 に張る入力）
+      GATE_CHECK(chi_hand == 0.0);  // spec Gate 8: M̄o≥1 で χ 厳密 0
+      // mdot − m_adv = −(χ/aF)(p_R−p_L) → χ 復元。Δp 項が残存（χ がゼロ化していない）していれば
+      // χ_hand に近い値が返る構成で、0 が返ること＝項が機械ゼロで消えている証明になる
+      // （項自体の存在は下記の対比で担保）。
+      const double chi_rec = (m_adv - f.mass) * aF / (kr.p - kl.p);
+      std::cout << "s2_s3_euler_gate (SlauFlux chi limit): chi_hand=" << chi_hand
+                << " chi_recovered=" << chi_rec << " m=" << f.mass << "\n";
+      GATE_CHECK(std::fabs(chi_rec) <= 1e-16);
+
+      // 対比（項の存在証明・空振り防止）: 同一入力の亜音速版では χ≈0.56>0 で
+      // Δp 散逸項が核に存在し、手算 χ 付き閉形式と 1e-14 で一致することを見る。
+      const Primitive wl2{1.0, 0.2, 0.0, 0.0, 1.4, 0.0, 0.0};
+      const Primitive wr2{0.8, 0.16, 0.0, 0.0, 0.0014, 0.0, 0.0};
+      const Conservative ql2 = gas.to_conservative(wl2);
+      const Conservative qr2 = gas.to_conservative(wr2);
+      const Flux5 f2 = slau.evaluate_single(gas, ql2, qr2, nxp, 1.0);
+      const Primitive kl2 = gas.to_primitive(ql2);
+      const Primitive kr2 = gas.to_primitive(qr2);
+      const double mL2 = kl2.u / aF;  // aF は (ρ,p) のみ依存で往復後値も同一 → 流用可
+      const double mR2 = kr2.u / aF;
+      const double Mo2 = std::min(1.0, std::sqrt(0.5 * (kl2.u * kl2.u + kr2.u * kr2.u)) / aF);
+      const double chi2 = (1.0 - Mo2) * (1.0 - Mo2);
+      const double f_rho2 = -std::max(std::min(mL2, 0.0), -1.0) * std::min(std::max(mR2, 0.0), 1.0);
+      const double VnMag2 = (kl2.rho * std::fabs(kl2.u) + kr2.rho * std::fabs(kr2.u)) / (kl2.rho + kr2.rho);
+      const double m_exp2 =
+          0.5 * (kl2.rho * (kl2.u + VnMag2) + kr2.rho * (kr2.u - VnMag2)) -
+          (chi2 / aF) * (kr2.p - kl2.p);  // f_rho2=−0（左右正）→ V̂_L=V̂_R=VnMag2
+      GATE_CHECK(f_rho2 == 0.0 && chi2 > 0.0);
+      GATE_CHECK(std::fabs(f2.mass - m_exp2) <= 1e-14 * std::fabs(m_exp2));
+      std::cout << "s2_s3_euler_gate (SlauFlux chi>0 counterpart): chi=" << chi2
+                << " m=" << f2.mass << " m_exp=" << m_exp2 << "\n";
+    }
+
+    // (SLAU 10) 補正項ゼロ: 完全静止一様（v=0・Δp=0）は χ=(1−0)²=1.0・
+    // β⁺(0)+β⁻(0)−1 = 0.5+0.5−1.0 = 0.0 が**厳密**成立（β±(0)=½・SU2 L766-772）し、
+    // 面圧の 2・3 項目が機械ゼロ → 面圧 == (pL+pR)/2 == p、質量流束厳密 0.0。
+    // 演算はべき乗 2 のみ（½・同値和）なので、p の往復丸みを含めても kernel の見る p と
+    // ビット級一致を要求して成立する（Task 3 実測）。
+    // 滑らか一様亜音速（v≠0・χ≈0.83≠1）では補正項 (1−χ)(β⁺(m)+β⁻(m)−1)·p は
+    // 恒等式 β⁺(m)+β⁻(m)≡1（多項式の展開で定数 1・SLAU が自由流保存する理由そのもの）で
+    // 丸みノイズのみ → 面圧差を 1e-13（p 相対）で検査。ゲート側に β 関数は複製しない
+    // （コントローラー裁定: 第 3 の複製を避け、面圧の閉形式比較を通じた間接確認の形を採る）。
+    {
+      const Conservative q0 = gas.to_conservative(Primitive{1.225, 0.0, 0.0, 0.0, 101325.0, 0.0, 0.0});
+      const Primitive k0 = gas.to_primitive(q0);  // p は往復で ~ulp(101325) を伴う → 同値と比較
+      const Flux5 f = slau.evaluate_single(gas, q0, q0, nxp, 1.0);
+      GATE_CHECK(f.mass == 0.0);
+      GATE_CHECK(f.mx == k0.p);  // 面圧 = (pL+pR)/2・運動量流束 = p・S（S=1）のビット一致
+      GATE_CHECK(f.energy == 0.0 && f.my == 0.0 && f.mz == 0.0);
+
+      const Primitive wu{1.225, 30.0, 0.0, 0.0, 101325.0, 0.0, 0.0};
+      const Conservative qu = gas.to_conservative(wu);
+      const Primitive ku = gas.to_primitive(qu);
+      const Flux5 fu = slau.evaluate_single(gas, qu, qu, nxp, 1.0);
+      const double m_exp = ku.rho * ku.u;  // f_rho=0・V̂=|Vn| → ½ρ[(v+|v|)+(v−|v|)] = ρv
+      GATE_CHECK(std::fabs(fu.mass - m_exp) <= 1e-13 * m_exp);
+      const double p_face = fu.mx - fu.mass * ku.u;  // u_up=ku.u・area=1 → 面圧抽出
+      std::cout << "s2_s3_euler_gate (SlauFlux uniform subsonic correction term): m="
+                << fu.mass << " p_face-p=" << (p_face - ku.p) << "\n";
+      GATE_CHECK(std::fabs(p_face - ku.p) <= 1e-13 * ku.p);
+    }
+
+    // (SLAU/c) β± の 2 実装式一致（brief Step 4(c)・間接確認形を採択。第 3 の関数複製はしない）:
+    // β が既知値になる 4 点で、独立 2 カーネル（SlauFlux / ShusFlux）の面圧が
+    // 同一入力・同一期待値と一致することを見る。
+    //   静止（m=0）: (β⁺,β⁻)=(½,½) → 面圧=(pL+pR)/2（SHUS 側は (2d) で単独検査済み・ここでは突合）
+    //   同一方向超音速: (1,0)/(0,1) → 面圧 = pL/pR の完全風上（SHUS 8a と同一入力・規格化）
+    //   混合符号（互い違い超音速）: (1,1) → 面圧 = pL+pR（SHUS 8a 第 3 ケースと同値）
+    // SLAU 側は超音速で χ=0 厳密（全速度 ≥ 法線超音速 ≥ aF）なので第 3 項は
+    // (1−0)(β⁺+β⁻−1)·½(pL+pR) = 0.0 厳密（β 和が 1）と閉形式が張る。β 多項式分岐（|m|<1）は
+    // 上記の静止一様亜音速検査（SLAU 10）で恒等式 β⁺+β⁻≡1 の成立として実走確認している。
+    {
+      const double rl = 1.225, rr = 0.8, pl = 101325.0, pr = 70000.0;
+      const double cbar = std::sqrt(gas.gamma() * (pl + pr) / (rl + rr));  // SHUS 8a と同一規格化
+      // 面圧抽出: mx = mass・u_up + p_face・S（S=1）。u_up は kernel と同じ sign(mass) 風上・
+      // kernel が風上選択に使う往復後速度を渡す。
+      auto p_face_of = [](const Flux5& f, double ul, double ur) {
+        const double u_up = (f.mass > 0.0) ? ul : ur;
+        return f.mx - f.mass * u_up;
+      };
+      struct Case { double vl; double vr; double p_exp; };
+      const double v_sup = 1.5 * cbar;
+      const Case cases[4] = {
+          {0.0, 0.0, 0.5 * (pl + pr)},  // 静止接触 β±(0)=½
+          {v_sup, v_sup, pl},           // β 完全風上 (1,0)
+          {-v_sup, -v_sup, pr},         // β 完全風上 (0,1)
+          {v_sup, -v_sup, pl + pr},     // 混合符号 (1,1)
+      };
+      for (const Case& c : cases) {
+        const Primitive wl{rl, c.vl, 0.0, 0.0, pl, 0.0, 0.0};
+        const Primitive wr{rr, c.vr, 0.0, 0.0, pr, 0.0, 0.0};
+        const Conservative ql = gas.to_conservative(wl);
+        const Conservative qr = gas.to_conservative(wr);
+        const Primitive kl = gas.to_primitive(ql);
+        const Primitive kr = gas.to_primitive(qr);
+        const double p_su = p_face_of(slau.evaluate_single(gas, ql, qr, nxp, 1.0), kl.u, kr.u);
+        const double p_sh = p_face_of(shus.evaluate_single(gas, ql, qr, nxp, 1.0), kl.u, kr.u);
+        std::cout << "s2_s3_euler_gate (SlauFlux/ShusFlux beta cross): vl/vr=" << c.vl << "/"
+                  << c.vr << " p_slau=" << p_su << " p_shus=" << p_sh << " p_exp=" << c.p_exp << "\n";
+        GATE_CHECK(std::fabs(p_su - c.p_exp) <= 1e-14 * pl);
+        GATE_CHECK(std::fabs(p_sh - c.p_exp) <= 1e-14 * pl);
+      }
     }
 
     // (5) Sod 型 Riemann 10 step: 質量・エネルギー相対保存 1e-13（§4 と同一ハーネスの AUSM ミラー。
