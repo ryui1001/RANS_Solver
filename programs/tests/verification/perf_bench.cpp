@@ -71,6 +71,7 @@ struct Options {
   double kappa = 1.0 / 3.0;
   double cfl = 8.0;
   int gmres_max = 120;
+  double resid_tol = 1e-30;  // 収束打ち切り（既定は実質無効＝全 steps 走行。扫描では 1e-8）
   bool gmres_parallel = true;  // 既定 ON（2026-11-19 数値 PASS 優先）。env=0 で無効化可
   bool line_parallel = true;   // 同上（RANS_LINE_PARALLEL=0 で無効化可）
   std::string out;
@@ -130,6 +131,8 @@ bool parse_args(int argc, char** argv, Options& o) {
     } else if (arg == "--gmres-max") {
       if (!take_double(i, num)) return false;
       o.gmres_max = static_cast<int>(num);
+    } else if (arg == "--resid-tol") {
+      if (!take_double(i, o.resid_tol)) return false;
     } else if (arg == "--gmres-parallel") {
       o.gmres_parallel = true;
     } else if (arg == "--line-parallel") {
@@ -245,6 +248,9 @@ struct Measurement {
   long long steps_done = 0;
   long long warm_steps_done = 0;
   int matvecs_last_step = 0;
+  long long matvecs_total = 0;       // run 累計 GMRES matvec（扫描判定用）
+  double initial_residual_l2 = 0.0;  // ratio = final/initial 算出用
+  bool converged = false;
   bool aborted = false;
   std::string abort_detail;
 };
@@ -280,7 +286,7 @@ Measurement measure_lusgs(const Case& k, const Options& o) {
                   std::make_unique<LusgsIntegrator>(1.0));
     const auto t0 = std::chrono::steady_clock::now();
     const StepReport rep =
-        solver.run(states, {.max_steps = o.steps, .residual_tol = 1e-30});
+        solver.run(states, {.max_steps = o.steps, .residual_tol = o.resid_tol});
     const double ms = 1000.0 * seconds_since(t0);
     m.repeat_ms.push_back(ms / static_cast<double>(std::max<long long>(1, rep.steps)));
     m.steps_done = rep.steps;
@@ -315,13 +321,16 @@ Measurement measure_newton(const Case& k, const Options& o) {
                   std::move(integrator));
     const auto t0 = std::chrono::steady_clock::now();
     const StepReport rep =
-        solver.run(states, {.max_steps = o.steps, .residual_tol = 1e-30});
+        solver.run(states, {.max_steps = o.steps, .residual_tol = o.resid_tol});
     const double ms = 1000.0 * seconds_since(t0);
     m.repeat_ms.push_back(ms / static_cast<double>(std::max<long long>(1, rep.steps)));
     m.steps_done = rep.steps;
     m.aborted = rep.aborted;
     m.abort_detail = rep.abort_detail;
     m.matvecs_last_step = probe->last_gmres_matvecs();
+    m.matvecs_total = probe->total_gmres_matvecs();
+    m.initial_residual_l2 = rep.initial_residual_l2;
+    m.converged = rep.converged;
     m.residual_l2 = rep.final_residual_l2;
     m.residual_checksum = residual_checksum(solver.workspace());
     m.state_checksum = state_checksum(states);
@@ -393,6 +402,12 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   }
   os << "],\n";
   os << "  \"matvecs_last_step\": " << m.matvecs_last_step << ",\n";
+  os << "  \"matvecs_total\": " << m.matvecs_total << ",\n";
+  os << "  \"initial_residual_l2\": " << json_num(m.initial_residual_l2) << ",\n";
+  os << "  \"residual_ratio\": "
+     << json_num(m.initial_residual_l2 > 0.0 ? m.residual_l2 / m.initial_residual_l2 : 0.0)
+     << ",\n";
+  os << "  \"converged\": " << (m.converged ? "true" : "false") << ",\n";
   os << "  \"residual_l2\": " << json_num(m.residual_l2) << ",\n";
   os << "  \"residual_checksum\": " << json_num(m.residual_checksum) << ",\n";
   os << "  \"state_checksum\": " << json_num(m.state_checksum) << ",\n";

@@ -68,6 +68,8 @@ class NewtonKrylovIntegrator final : public TimeIntegrator {
 
   const NewtonKrylovConfig& config() const { return cfg_; }
   int last_gmres_matvecs() const { return last_gmres_matvecs_; }
+  // run 累計の GMRES matvec 数（restart 扫描などの性能観測専用。数値経路不変）。
+  long long total_gmres_matvecs() const { return total_gmres_matvecs_; }
   double last_linear_residual() const { return last_lin_res_; }
   double last_cfl_used() const { return prev_cfl_; }
 
@@ -85,6 +87,7 @@ class NewtonKrylovIntegrator final : public TimeIntegrator {
   double prev_cfl_ = 0.0;
   double last_lin_res_ = 0.0;
   int last_gmres_matvecs_ = 0;
+  long long total_gmres_matvecs_ = 0;
 
   std::vector<Primitive> prim_;
   std::vector<double> row_w_, rbase_, b_, dx_, pv_, dxx_, jdx_, pre_scratch_, rp_, rm_;

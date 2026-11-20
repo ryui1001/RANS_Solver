@@ -150,6 +150,7 @@ void NewtonKrylovIntegrator::begin_run() {
   prev_cfl_ = 0.0;
   last_lin_res_ = 0.0;
   last_gmres_matvecs_ = 0;
+  total_gmres_matvecs_ = 0;
 }
 
 StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
