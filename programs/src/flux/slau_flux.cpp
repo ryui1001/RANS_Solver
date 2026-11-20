@@ -91,7 +91,11 @@ inline Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL,
   const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnL);
   const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnR);
 
-  // 質量流束関数（SU2 L760）。第 2 項の符号は (p_R−p_L)・χ=1（静止）で FVS 型圧力拡散。
+  // 質量流束関数。SU2 L760 とは Δp 項の括弧位置が意図的な相違: SU2 は −(χ/aF)Δp を
+  // ½ の内側に取り係数 χ/2aF だが、SLAU 原論文の式と承認済み spec は χ/aF 項を ½ の
+  // 外側に置く（SLAU2 系文献 arXiv:2502.02570 Eq.(3.4) も同形）。ここでは spec 式を
+  // 採用（Δp 散逸係数は SU2 コードの 2 倍）。第 2 項の符号は (p_R−p_L)・χ=1（静止）で
+  // FVS 型圧力拡散。
   const double mdot = 0.5 * (wL.rho * (vnL + VnL_h) + wR.rho * (vnR - VnR_h)) -
                       (chi / aF) * (wR.p - wL.p);
 

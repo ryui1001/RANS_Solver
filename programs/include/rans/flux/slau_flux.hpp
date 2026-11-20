@@ -5,11 +5,13 @@
 //    全速度域で係数調整パラメータゼロを設計方針とする圧力流入分割型流束。
 //    権威ある参照式は SU2 の ausm_slau kernel（ローカルコピー
 //    /tmp/opencode/ausmref/su2_ausm.cpp L742-782・CUpwSLAU_Flow::
-//    ComputeMassAndPressureFluxes）。ShusFlux とは質量流束・圧力流束の実装を
-//    **共有しない**（設計方針 A案: 相互独立 2 実装。検証価値は相互突合にあるため、
-//    意図的複製は β± のみで、両ファイルの式一致は Gate の面圧閉形式検査で確認する）。
+//    ComputeMassAndPressureFluxes）。ただし質量流束の Δp 散逸項の括弧位置は
+//    SU2 でなく承認済み spec 式に準拠（下記 ② と slau_flux.cpp の注記）。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - class rans::SlauFlux : InviscidFlux
+//      ShusFlux とは質量流束・圧力流束の実装を**共有しない**（設計方針 A案: 相互独立
+//      2 実装。検証価値は相互突合にあるため、意図的複製は β± のみで、両ファイルの
+//      式一致は Gate の面圧閉形式検査で確認する）
 //      aF = (c_L + c_R)/2、c = sqrt(γp/ρ)（SU2 L742・SHUS の c̄=√(γ(pL+pR)/(ρL+ρR)) とは
 //        別定義 — ここが両流束の数値差になる）
 //      m_L = Vn_L/aF、m_R = Vn_R/aF（SU2 L743-744）
@@ -17,7 +19,8 @@
 //      f_rho = −max(min(m_L,0),−1)·min(max(m_R,0),1)（SU2 L750・値域 0..1）
 //      V̂ = (ρ_L|Vn_L|+ρ_R|Vn_R|)/(ρ_L+ρ_R)（密度重み・SU2 L754）
 //      V̂_L = (1−f_rho)V̂ + f_rho|Vn_L|、V̂_R = (1−f_rho)V̂ + f_rho|Vn_R|（SU2 L755-756）
-//      ṁ = ½[ρ_L(Vn_L+V̂_L) + ρ_R(Vn_R−V̂_R)] − (χ/aF)(p_R−p_L)（SU2 L760）
+//      ṁ = ½[ρ_L(Vn_L+V̂_L) + ρ_R(Vn_R−V̂_R)] − (χ/aF)(p_R−p_L)（SU2 L760 対応だが
+//        Δp 項は spec/原論文どおり ½ の外側。SU2 コードはこの項を ½ 内側に取り係数 χ/2aF）
 //      β⁺(m) = ¼(2−m)(m+1)² (|m|<1) / 1 (m≥1) / 0 (m≤−1)、
 //      β⁻(m) = ¼(2+m)(m−1)² (|m|<1) / 0 (m≥1) / 1 (m≤−1)（SU2 L766-772・SHUS Eq.4.14-4.16 と式一致）
 //      p_face = ½(p_L+p_R) + ½(β⁺(m_L)−β⁻(m_R))(p_L−p_R)
