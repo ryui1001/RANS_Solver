@@ -1016,3 +1016,99 @@ main 統合（`b788fe0`）に伴いビット一致契約を解除（Gate の相�
 測定結果（ABBA、ラウンド3、node3; A = バッチ2バイナリ `c570203`、B = バッチ3; newton 128×96 プロダクションパス `l2roe+muscl_va`）：中央値 **1.013×** [1.01–1.06] (977 → 964 ms/step)。小さいが一貫して正（全ラウンドを通じて最小値 > 1）。
 
 検証（1回実行）: `ctest` 8/8 パス。計測用JSON: `results/S5/perf/ab_p3_newton128_prod.json`（未登録）。
+
+## 2026-11-20: AusmFlux（AUSM⁺ᵘᵖ）部品追加と Blasius 参考計測
+
+### 追加した部品
+
+`include/rans/flux/ausm_flux.hpp` / `src/flux/ausm_flux.cpp` に Liou (2006) "A sequel to
+AUSM, Part II: AUSM+-up for all speeds" (JCP 214:137-170) の AUSM⁺ᵘᵖ を実装した。
+既定係数は `AusmParams{Kp=1/4, Ku=3/4, sigma=1, M_coaf=1e-2}`（コンストラクタ注入可）。
+`M̄` は全速度の二乗平均（法線成分のみではない Liou 定義）。`compute_faces()` は
+`roe_flux.cpp` と同型の 2-pass 並列で、ループ内分岐なし（Batch-Loop 規約）。
+数式移植は FEST-3D `ausmUP.f90` と SU2 `ausm_slau.cpp` の 2 独立実装と構造化突合済み
+（`Mp = -2Kp·max(1-σM̄²,0)Δp/(f_a(ρL+ρR)C²)`、`Pu = -Ku·βL·βR·(ρL+ρR)·f_a·C·Δv_n`、
+`f_a = M_o(2-M_o)`、`ρ_up` は符号で選択）。`--flux ausm` は `flat_plate_main` /
+`perf_bench` / `blasius_verification` で選択可。**本番既定（l2roe）は変更していない。**
+
+### Gate 結果（`s2_s3_euler_gate` §1/§2/§5・全項目 PASS・約 4.7 s）
+
+| 検査 | 結果 |
+| --- | --- |
+| 逆対称性・負密度/負圧拒否（§1） | PASS（`Ma⁻(M):=-Ma⁺(-M)` 定義でビット単位逆対称） |
+| 自由流厳密保存（§2 box・周期ペア経路含む） | `\|\|R\|\|∞ == 0.0`（scheme=3 として Roe/L2Roe/Rusanov と並列検査） |
+| 2a 完全静止一様 | 質量流束が厳密 0.0、運動量 = p·S |
+| 2b 一様速度平衡 | 質量流束 == ρ·v_n·S（相対 1e-13） |
+| 2c 静止接触 | 面圧 = (p_L+p_R)/2（絶対 1e-15）、質量流束は圧力拡散の閉形式と 1e-12 |
+| 超音速極限 | `M̄>1` で質量・エネルギー流束が `Kp=0`（素の AUSM+）とビット一致 |
+| Sod 10 step 保存 | 質量・エネルギー相対 1e-13 |
+| 滑らか M=0.1 波 2 次精度 | `p_obs=2.77411 ≥ 1.9`（e32=3.87541e-06・e64=5.66535e-07） |
+| M=1e-3 音波 100 step | 非中止・全有限・振幅 141.684 → 135.113 Pa（≤ 2×） |
+| 接触線解像度 | 参考のみ: 帯幅 AusmFlux=17 / Roe=17 セル（合否なし） |
+
+仕様 Gate 2 の原案「静止接触で質量流束 ≈ 0」は AUSM⁺ᵘᵖ の設計と非整合であることが
+FEST-3D・SU2 の突合で確認でき、2a/2b/2c の 3 項目に訂正した（2026-11-20 人間承認）。
+
+### 実測で分かった性質 2 件
+
+1. **明示時間進行での圧力拡散の安定エンベロープ**: `Mp ∝ 1/f_a` の格子規模モード成長率が
+   `dt/f_a` に比例し、M=1e-3・nx=64・M_coaf=1e-3 で CFL 0.015 は発散、CFL 0.005 は 100 step
+   安定（2026-11-20 実測）。Gate の低マッハ音波は包絡内の dt（0.005·dx/a0）で実施。
+   本番の暗時間進行（LUSGS/Newton）では別問題として扱う。
+2. **既定スレッド数の過剰並列**（Blasius 収束後段で顕在化）: 既定 24 物理スレッドで
+   格子 128×64 の 1 step が約 250 s（基準 taskset 6 コアでは ≈7 s/step 相当域）に膨張し、
+   1 回の acceptance が 3 時間超で未完だった。`max_threads()` の既定を
+   `min(アフィニティ内物理コア数, 6)` へ変更（コミット `0d1e2d2`・ユーザー指示。
+   `RANS_THREADS`/`OMP_NUM_THREADS` の明示指定は従来どおり優先）。集約ビット一致規約で
+   数値結果への影響なし。変更後 l2roe 全 3 格子が約 37 分で完走。
+
+### Blasius 参考比較（合否なし・本番既定構成との対照・格子 64×48→128×64→256×96）
+
+`blasius_verification --acceptance --no-field --steps 300`（L2Roe 側は既定 Upwind4/
+CFL 8/格子連続法。JSON は `results/S5/ausm/` 配下・未登録）:
+
+| 構成 | 64×48 | 128×64 | 256×96 | 備考 |
+| --- | --- | --- | --- | --- |
+| **L2Roe（本番既定）** | 収束 110step/364s | 収束 69step/462s | 収束 101step/1361s | cf 最大相対誤差 2.13%/1.08%/0.661%・bc_max ≤ 2.4e-11 |
+| **AUSM⁺ᵘᵖ（Upwind4・CFL 8）** | 中止 step17 | 中止 step15 | 中止 step14 | 全格子で `Newton line search found no decreasing admissible step`・bc_max 17.9/76.6/86.3 に爆発 |
+| AUSM⁺ᵘᵖ（MUSCL+VA・CFL 8） | 収束 115step/1800s | 中止 step38 | 中止 step11 | 粗格子のみ収束するが bc_max 1.05e-7（境界収支基準 5e-11 は未達） |
+| AUSM⁺ᵘᵖ（Upwind4・CFL 2） | 中止 step18 | 中止 step18 | 中止 step46 | CFL を下げても回避できず（最良で残差比 1.7e-3 まで） |
+
+切り分け: 同一ソルバ（Newton–KGMRES–LineSGS）+ Upwind4 は平板 box（perf_bench 48×36）で
+AUSM・L2Roe とも正常（190.7 / 186.2 ms/step・非中止）→ **Blasius の運転点（M≈0.115 の
+亜音速境界条件付き外流）固有**。機序の候補は `Mp ∝ 1/f_a`（M≈0.115 で f_a≈0.22）による
+境界面の圧力ゆらぎ増幅で、Gate 実測 1 のエンベロープと整合する。AUSM⁺ᵘᵖ の中間マッハ域の
+既知の弱点系（SU2 が参照マッハ入りの up² 変種を持つ）と同一の方向性だが、line search
+中止に至る内部過程の根本究明は行っていない（採用判断時に未調査事項として残す）。
+
+### 性能参考
+
+`perf_bench --mode newton --nx 128 --ny 96 --recon muscl_va`（taskset 物理 6 コア・
+GMRES 120・l2roe 基準 964-1070 ms/step との比較）: **AUSM 969.1 ms/step**（最小 857.0・
+matvec 93・非中止）= L2Roe と同等。JSON `results/S5/ausm/perf_ausm128.json`（未登録）。
+
+### 付随修正
+
+`blasius_verification` の JSON scheme ラベルに ausm 分類がなく `"Rusanov"` と誤記していた
+（ラベル専用の分岐追加で `"AUSM+-up"` に修正。数値経路は変更なし）。
+
+### 再現コマンド
+
+```
+./build/blasius_verification --acceptance --no-field --steps 300 \
+  --out results/S5/ausm/blasius_l2roe_ref.json                 # 本番既定の参考基準
+./build/blasius_verification --acceptance --no-field --steps 300 --flux ausm \
+  --out results/S5/ausm/blasius_ausm.json                       # 全格子 line search 中止
+./build/blasius_verification --acceptance --no-field --steps 300 --flux ausm --recon muscl \
+  --out results/S5/ausm/blasius_ausm_muscl.json                 # 粗格子のみ収束
+./build/blasius_verification --acceptance --no-field --steps 300 --cfl 2 --flux ausm \
+  --out results/S5/ausm/blasius_ausm_cfl2.json                  # CFL 2 でも中止
+taskset -c 18-23,42-47 ./build/perf_bench --mode newton --nx 128 --ny 96 --warm 20 --steps 5 \
+  --gmres-max 120 --repeats 2 --flux ausm --recon muscl_va \
+  --out results/S5/ausm/perf_ausm128.json                       # 969 ms/step
+```
+
+結論（参考・合否なし）: Gate の定義特性・2 次精度・保存性・コストはいずれも実用域だが、
+**本番 Blasius 構成（M≈0.115・Upwind4・CFL 8）では全格子で Newton line search 中止となり、
+当前段階では本番流束として採用不可**。本番既定は l2roe 維持。採用するか否か・
+究明するか否かは人間の判断とする。

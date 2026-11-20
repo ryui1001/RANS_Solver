@@ -34,6 +34,8 @@
 
 ### 実装・既定ソルバ
 - **既定 Blasius 検証構成**: `L2Roe` + `Upwind4`（一様 $x$ 格子）+ `OutflowPressure` + `Riemann` + `Newton–Krylov GMRES + Line-SGS` + 格子連続法（`grid_seq=true`）+ `bc_max <= 5e-11` ポーリッシュ。
+- **並列既定**: `max_threads()` 既定は `min(アフィニティ内物理コア数, 6)`（2026-11-20 変更・過剰並列対策。`RANS_THREADS`/`OMP_NUM_THREADS` の明示指定が優先。集約はスレッド数非依存で数値不変）。
+- **数値流束部品棚**: `RoeFlux` / `LowMachRoeFlux`（=L2Roe・本番既定）/ `RusanovFlux` / `CentralFlux`（診断）/ `AusmFlux`（AUSM⁺ᵘᵖ・Liou 2006・2026-11-20 追加・`--flux ausm`。Gate 全 PASS・perf は L2Roe 同等だが、Blasius 本番構成では全格子 Newton 中止＝参考のみ・採用未判断。`docs/s5_implementation.md`）/ `ShusFlux`（未実装例外）。AUSM の既定係数は `AusmParams{Kp=1/4, Ku=3/4, sigma=1, M_coaf=1e-2}`（コンストラクタ注入可）。
 - **不成立・非採用とした代替案**:
   - `Roe` + `NoLimiter`（`64x48`）: `ratio=4.07e-5` で停滞・`cf_max=0.053`（低マッハ数散逸過大）。
   - `L2Roe` + `MUSCL(κ=1/3)` + `Venkatakrishnan` / `VanAlbada`（`kRt=1.0, fmin` 含む）: `64x48`（`cf_max=0.0369`）は収束しても `128x64` で line-search 停滞・abort（非滑らか制限関数と Newton 法の不整合）。

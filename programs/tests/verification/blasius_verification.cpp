@@ -410,6 +410,7 @@ int main(int argc, char** argv) {
     std::string scheme_cap = "Rusanov";
     if (flux_mode == "roe") scheme_cap = "Roe";
     else if (flux_mode == "l2roe") scheme_cap = "L2Roe";
+    else if (flux_mode == "ausm") scheme_cap = "AUSM+-up";
     const std::string recon_cap = (recon_mode == "muscl") ? "MUSCL" : "Upwind4";
     const std::string json = build_blasius_acceptance_json(
         c, gas, scheme_cap, dataset_dir, cfl, steps, quick, grid_seq, fs_rel, grids,
