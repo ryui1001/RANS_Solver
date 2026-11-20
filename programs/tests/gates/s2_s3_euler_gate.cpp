@@ -758,18 +758,25 @@ int main() {
         }
 
         // 同 m が同時実現できない入力での 2 流束面圧突合（pL≠pR・一様 ρ・vL=vR=m·c̄）。
-        // 合わせている量は ρ と vn（同一速度）。c̄ ≠ aF で両 kernel のマッハは
-        // Δm = |v|·|1/c̄ − 1/aF|（この入力で ≲8e-3）だけずれる。
-        // β⁺(m) = ½ + δ(m)（δ は未知・β をゲート側に書かない）と恒等式 β⁺+β⁻≡1
-        //（上で 8 点検査済み）の下で、同一マッハ m' に対し両 kernel の面圧は
-        //   p_shus(m') = β⁺(m')pL + β⁻(m')pR = ½(pL+pR) + δ(m')(pL−pR)
-        //   p_slau(m') = ½(pL+pR) + δ(m')(pL−pR) + (1−χ)(β⁺+β⁻−1)·½(pL+pR)
-        // の同一式になる（第 3 項は恒等式でゼロ）。よって 2 流束差はマッハ差の寄与のみで
-        //   |p_shus − p_slau| ≤ sup|dβ⁺/dm|·Δm·|pL−pR| + 丸み（1e-13・p 相対で吸収）
-        //   sup|dβ⁺/dm| = ¾(1−m²) ≤ ¾（|m|<1 の区間・この入力で両側 m は ±0.96 以内）。
-        // β の取り分け入れ替えや kernel 間の式不一致は ~2δ·|pL−pR| オーダーの差として
-        // この上界を超えて検出できる（上の uniform p 検査では和の同一性にしか感度がない）。
+        // 合わせている量は ρ と vn（同一速度・vL=vR なので kernel 内も mL=mR）。
+        // c̄ ≠ aF で両 kernel のマッハは Δm = |v|·|1/c̄ − 1/aF|（この入力で ≲8e-3）だけ
+        // ずれるが、各 kernel の面圧は**自分のマッハ定義の元で**閉形式に書ける
+        //（Task 4 レビュー Important 対応で各点の 1e-12 閉形式 p_exp 断言を主検査化）。
+        // 多項式分岐 |m|<1 で展開により厳密に
+        //   β⁺(m) + β⁻(m) ≡ 1，  β⁺(m) − β⁻(m) = (3m − m³)/2
+        //（β± = ½ ± (3m−m³)/4）が成立するため、β をゲート側で評価せずに期待面圧が
+        // m の多項式で手算できる（この検査は各 kernel の多項式係数が展開恒等式を
+        // 満たすこと自体を 1e-12 で検証する。第 3 の β 実装は作っていない）:
+        //   SHUS: p_half = β⁺(m)pL + β⁻(m)pR = p̄ + ¼(3m−m³)·Δp      （m = vn/c̄）
+        //   SLAU: p_face = p̄ + ½(β⁺−β⁻)Δp + (1−χ)(β⁺+β⁻−1)·p̄
+        //       の第 3 項は恒等式で消滅 → 同じ形（m = vn/aF 版）。
+        // 丸み要因（β⁺+β⁻ の浮動小数厳密一致ではないこと ~1e-16・p_face 抽出の
+        // ulp(m·u)~5e-11）を含めても p̄ 相対で ~1e-15 ≪ 許容 1e-12。
+        // 主検査の下に、2 流束間の実測差をマッハ差の Lipschitz 上界で押す追加 bounds を
+        // 維持する: |p_shus − p_slau| ≤ sup|dβ⁺/dm|·Δm·|pL−pR| + 丸み、
+        // sup|dβ⁺/dm| = ¾(1−m²) ≤ ¾（|m|<1 区間・両側 m は ±0.96 以内）。
         const double pr_u = 70000.0;
+        double max_rel_pexp = 0.0;
         for (const double mt : m_targets) {
           const double cbar_raw = std::sqrt(gas.gamma() * (pl_u + pr_u) / (rl_u + rl_u));
           const Primitive wl2{rl_u, mt * cbar_raw, 0.0, 0.0, pl_u, 0.0, 0.0};
@@ -781,18 +788,32 @@ int main() {
           const double cbar_rt = std::sqrt(gas.gamma() * (kl2.p + kr2.p) / (kl2.rho + kr2.rho));
           const double aF_rt = 0.5 * (std::sqrt(gas.gamma() * kl2.p / kl2.rho) +
                                       std::sqrt(gas.gamma() * kr2.p / kr2.rho));
-          const double m_sh = kl2.u / cbar_rt;
+          const double m_sh = kl2.u / cbar_rt;  // kernel と同一値（nxp で vn=u・ビット一致）
           const double m_sl = kr2.u / aF_rt;
-          GATE_CHECK(std::fmax(std::fabs(m_sh), std::fabs(m_sl)) < 1.0);  // Lipschitz 区間の保証
+          GATE_CHECK(std::fmax(std::fabs(m_sh), std::fabs(m_sl)) < 1.0);  // 多項式分岐の保証
           const double p_su = p_face_of(slau.evaluate_single(gas, ql2, qr2, nxp, 1.0), kl2.u, kr2.u);
           const double p_sh = p_face_of(shus.evaluate_single(gas, ql2, qr2, nxp, 1.0), kl2.u, kr2.u);
+          const double pbar = 0.5 * (kl2.p + kr2.p);
+          const double dp = kl2.p - kr2.p;
+          const double p_exp_sh = pbar + 0.25 * (3.0 * m_sh - m_sh * m_sh * m_sh) * dp;
+          const double p_exp_su = pbar + 0.25 * (3.0 * m_sl - m_sl * m_sl * m_sl) * dp;
+          std::cout << "s2_s3_euler_gate (beta cross poly branch, 2-flux cross pL!=pR): m="
+                    << mt << " p_slau=" << p_su << " p_exp_su=" << p_exp_su
+                    << " p_shus=" << p_sh << " p_exp_sh=" << p_exp_sh
+                    << " diff=" << p_sh - p_su << "\n";
+          // 主検査: 各 kernel の面圧を、自分のマッハ定義で手算した閉形式 p_exp と 1e-12 突合
+          GATE_CHECK(std::fabs(p_sh - p_exp_sh) <= 1e-12 * pbar);
+          GATE_CHECK(std::fabs(p_su - p_exp_su) <= 1e-12 * pbar);
+          max_rel_pexp = std::fmax(max_rel_pexp, std::fmax(std::fabs(p_sh - p_exp_sh),
+                                                           std::fabs(p_su - p_exp_su)) / pbar);
+          // 追加 bounds: 2 流束差はマッハ差の寄与のみ（β 係数誤差は上の主検査で別途検出）
           const double dm = std::fabs(kl2.u) * std::fabs(1.0 / cbar_rt - 1.0 / aF_rt);
           const double tol = 1.2 * 0.75 * dm * std::fabs(pl_u - pr_u) + 1e-13 * pl_u;
-          std::cout << "s2_s3_euler_gate (beta cross poly branch, 2-flux cross pL!=pR): m="
-                    << mt << " p_slau=" << p_su << " p_shus=" << p_sh
-                    << " diff=" << p_sh - p_su << " bound=" << tol << "\n";
           GATE_CHECK(std::fabs(p_sh - p_su) <= tol);
         }
+        std::cout << "s2_s3_euler_gate (beta cross poly branch, 2-flux p_exp closed-form):"
+                  << " max rel.err vs p_exp (pbar scale) = " << max_rel_pexp
+                  << " (8 case x 2 flux / tol 1e-12)\n";
       }
     }
 
