@@ -5,7 +5,8 @@
 //    ループ本文は添字で決まる独立データのみ書き、スレッド数に依らず
 //    同一結果（ビット一致）になる使い方だけを想定する。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - int  rans::max_threads(): RANS_THREADS → OMP_NUM_THREADS → OpenMP 既定の順で解決
+//    - int  rans::max_threads(): RANS_THREADS → OMP_NUM_THREADS →
+//      min(アフィニティ内物理コア数, 既定上限 6) → OpenMP 既定の順で解決
 //    - void rans::set_thread_env(int n): 環境変数 RANS_THREADS に固定（ perf_bench 用）
 //    - int  rans::effective_threads(n): max_threads() を「1 スレッドあたり最低
 //      kMinTasksPerThread 件」の下限で抑えた実効スレッド数（チーム作成オーバーヘッド対策）
