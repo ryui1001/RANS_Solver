@@ -458,6 +458,7 @@ int main() {
                    (pr - pl) / cbar;
       };
 
+      double max_err_closed = 0.0, max_err_cross = 0.0;
       for (double sgn : {1.0, -1.0}) {
         const double v = sgn * 1.5 * cbar;  // M⁺ = M⁻ = ±1.5（同一方向超音速）
         const Primitive wl{rl, v, 0.0, 0.0, pl, 0.0, 0.0};
@@ -466,6 +467,16 @@ int main() {
         const Conservative qr = gas.to_conservative(wr);
         const Flux5 f = shus.evaluate_single(gas, ql, qr, nxp, 1.0);
         const double m_exp = m_expected(v, v);
+        // m_closed は kernel の abs 式（Eq. 4.17 の m_expected 逐語写し）に依存しない独立閉形式。
+        // Eq. 4.17 の超音速極限（|M̄|>1 で Δp 係数 ½(|M̄+1|+|M̄−1|−2|M̄|)=0・
+        // ΔV 係数 ½(|M̄+1|−|M̄−1|)→sgn(V̄) で本入力は ΔV=0・V̄=v）から導出:
+        //   m = ½(ρ_L+ρ_R)v − |v|(ρ_R−ρ_L)
+        const double m_closed = 0.5 * (rl + rr) * v - std::fabs(v) * (rr - rl);
+        GATE_CHECK(std::fabs(f.mass - m_closed) <= 1e-13 * std::fabs(m_closed));
+        // 逐語複製版（kernel 式写し）との突合: 一致しなければ転記共倒れ以外の誤りを検出
+        GATE_CHECK(std::fabs(m_closed - m_exp) <= 1e-13 * std::fabs(m_exp));
+        max_err_closed = std::fmax(max_err_closed, std::fabs(f.mass - m_closed) / std::fabs(m_closed));
+        max_err_cross = std::fmax(max_err_cross, std::fabs(m_closed - m_exp) / std::fabs(m_exp));
         const double u_up = v;  // 両状態同一速度のため風上選択に関係なく u_up = v
         const double h_up = (m_exp > 0.0)              // 風上側の全エンタルピ（v2 = v²）
                                 ? 0.5 * v * v + gm / ((gm - 1.0) * rl) * pl
@@ -478,6 +489,9 @@ int main() {
         GATE_CHECK(std::fabs(f.energy - m_exp * h_up) <= 1e-14 * std::fabs(m_exp * h_up));
         GATE_CHECK(f.my == 0.0 && f.mz == 0.0);
       }
+      std::cout << "s2_s3_euler_gate (ShusFlux 8a independent closed-form m): max rel.err "
+                   "kernel-vs-closed=" << max_err_closed
+                << " closed-vs-verbatim=" << max_err_cross << " (tol 1e-13)\n";
 
       // 混合符号（M⁺=1.5・M⁻=−1.5 の互い違い超音速）: β⁺=β⁻=1 → p^{1/2}=p_L+p_R（Eq. 4.15/4.16 の逐語解）
       {
