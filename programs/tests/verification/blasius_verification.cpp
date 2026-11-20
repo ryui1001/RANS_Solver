@@ -336,7 +336,10 @@ int main(int argc, char** argv) {
   bool grid_seq = true;
   bool emit_field = true;
   std::string visc_mode = "constant";
-  std::string flux_mode = "l2roe";
+  // 本番既定流束: slau（2026-11-20 人間決定・採用テスト ①〜④ 全格子合格による切替。
+  // 従来既定 l2roe は --flux l2roe で選択可・参考基準 results/S5/ausm/blasius_l2roe_ref.json は
+  // l2roe 実行のまま不変）。
+  std::string flux_mode = "slau";
   std::string recon_mode = "upwind4";
   std::string limiter_mode = "va";
   std::string farfield_mode_str = "outflow_pressure";
