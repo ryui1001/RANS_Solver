@@ -7,6 +7,10 @@
 //    /tmp/opencode/ausmref/su2_ausm.cpp L742-782・CUpwSLAU_Flow::
 //    ComputeMassAndPressureFluxes）。ただし質量流束の Δp 散逸項の括弧位置は
 //    SU2 でなく承認済み spec 式に準拠（下記 ② と slau_flux.cpp の注記）。
+//    Δp 項の文献突合（2026-11-20 完了）: SLAU 開発者自身の再掲式（下記 ③ の
+//    Kitamura & Shima 2013 Eq.(2.3i)）は SU2 と同じ ½ 内側（χ/2aF）で、当実装の
+//    ½ 外側 χ/aF は開発者式に対し散逸係数 2 倍の既知変種（arXiv:2502.02570
+//    Eq.(3.4) と同形）。Shima-Kitamura 原文 PDF 自体は有料で未取得。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - class rans::SlauFlux : InviscidFlux
 //      ShusFlux とは質量流束・圧力流束の実装を**共有しない**（設計方針 A案: 相互独立
@@ -20,7 +24,8 @@
 //      V̂ = (ρ_L|Vn_L|+ρ_R|Vn_R|)/(ρ_L+ρ_R)（密度重み・SU2 L754）
 //      V̂_L = (1−f_rho)V̂ + f_rho|Vn_L|、V̂_R = (1−f_rho)V̂ + f_rho|Vn_R|（SU2 L755-756）
 //      ṁ = ½[ρ_L(Vn_L+V̂_L) + ρ_R(Vn_R−V̂_R)] − (χ/aF)(p_R−p_L)（SU2 L760 対応だが
-//        Δp 項は spec/原論文どおり ½ の外側。SU2 コードはこの項を ½ 内側に取り係数 χ/2aF）
+//        Δp 項は承認済み spec どおり ½ の外側。開発者再掲 Eq.(2.3i) と SU2 は ½ 内側で
+//        係数 χ/2aF — 当実装は係数 2 倍の既知変種・½ 外側は arXiv:2502.02570 Eq.(3.4) と一致）
 //      β⁺(m) = ¼(2−m)(m+1)² (|m|<1) / 1 (m≥1) / 0 (m≤−1)、
 //      β⁻(m) = ¼(2+m)(m−1)² (|m|<1) / 0 (m≥1) / 1 (m≤−1)（SU2 L766-772・SHUS Eq.4.14-4.16 と式一致）
 //      p_face = ½(p_L+p_R) + ½(β⁺(m_L)−β⁻(m_R))(p_L−p_R)
@@ -34,6 +39,15 @@
 //    - docs/architecture_design.md §4.2, §7.1
 //    - Shima & Kitamura, "Parametrization of AUSM-Family Schemes for Computational
 //      CFD" AIAA J. 47(2), 2009（SU2 コピー L742-782 と逐語突合のうえ転記）
+//    - 突合確認済み（2026-11-20・Δp 散逸係数 2 倍変種の根拠）: Kitamura & Shima,
+//      "Towards shock-stable and accurate hypersonic heating computations: A new
+//      pressure flux for AUSM-family schemes", J. Comput. Phys. 245, 62-83 (2013)
+//      — SLAU 開発者自身が SLAU 質量流束を再掲した Eq.(2.3i) は −(χ/c1/2)Δp が
+//      ½ の内側（χ/2c1/2・SU2 と一致）。preprint PDF:
+//      https://researchmap.jp/read0149739/published_papers/4866806/attachment_file.pdf
+//    - ½ 外側 χ/aF 形の確認: arXiv:2502.02570 Eq.(3.4)
+//      （https://arxiv.org/html/2502.02570v1 §3.1・当 spec と同形）。原文
+//      （Shima & Kitamura, AIAA J. 49(8), 2011・doi:10.2514/1.J050905）は有料で未取得
 //    - 参考: shus_flux.hpp（親流束 SHUS。β± 以外の kernel は別式で共有しない）
 // ============================================================================
 #include "rans/flux/inviscid_flux.hpp"
