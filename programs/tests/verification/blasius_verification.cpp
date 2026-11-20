@@ -241,7 +241,7 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
     auto [neq, nv] = make_eq();
     NewtonKrylovConfig nk;
     if (gmres_restart > 0) {
-      // restart スキャン用の診断上書き（本番実行は 0 のまま・既定 360）。
+      // restart スキャン用の診断上書き（本番実行は 0 のまま・GmresConfig 既定に従う）。
       nk.gmres.restart = gmres_restart;
       nk.gmres.max_iter = gmres_restart;
     }
@@ -253,9 +253,15 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
     final_ws = nsolver.workspace();
     if (rep.converged) {
       record_boundary_account(c, gas, final_ws, r);
-      const double bc_max = std::fmax(r.bc_mass, std::fmax(r.bc_momentum, r.bc_energy));
-      if (bc_max > 5e-11) {
-        const double pol_tol = std::fmax(1e-5, std::fmin(0.05, (2e-11 / bc_max) * 0.5));
+      double bc_max = std::fmax(r.bc_mass, std::fmax(r.bc_momentum, r.bc_energy));
+      // 境界収支が公差に入るまで polish を再評価つきで最大 3 回×60 steps 適用する。
+      // 発動条件（bc_max > 5e-11）も受入基準②（≤5e-11）も不変で、基準達成済み実行には
+      // 一切作用しない（単発 60 steps・tol 係数 0.5 から強化したが、発動系自体は同一）。
+      // 背景: 2026-11-21 restart スキャンで低 restart は収束突破点の最終残差が高くなり
+      // （r120: 1.5e-9〜3.6e-9 vs r360: 1e-10 台）単発 polish では尾が残り ② 超過。
+      // 実測表: docs/s5_implementation.md「GMRES restart スキャン」節。
+      for (int pass = 0; pass < 3 && bc_max > 5e-11; ++pass) {
+        const double pol_tol = std::fmax(1e-6, std::fmin(0.05, (2e-11 / bc_max) * 0.1));
         const StepReport prep = nsolver.run(
             states, {.max_steps = 60, .residual_tol = pol_tol, .reset_integrator = false});
         rep.steps += prep.steps;
@@ -263,6 +269,8 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
           rep.final_residual_l2 = prep.final_residual_l2;
         }
         final_ws = nsolver.workspace();
+        record_boundary_account(c, gas, final_ws, r);
+        bc_max = std::fmax(r.bc_mass, std::fmax(r.bc_momentum, r.bc_energy));
       }
     }
     r.matvecs_total = probe->total_gmres_matvecs();  // 本走+polish 累計（begin_run は本走のみ）
@@ -367,7 +375,7 @@ int main(int argc, char** argv) {
   double cfl = 8.0;
   long long steps = 200;
   long long warm = 200;
-  int gmres_restart = 0;  // GMRES restart/max_iter 上書き（0=既定 360 のまま・スキャン用診断オプション）
+  int gmres_restart = 0;  // GMRES restart/max_iter 上書き（0=GmresConfig 既定のまま・スキャン用診断オプション）
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
