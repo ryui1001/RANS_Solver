@@ -3,8 +3,11 @@
 //    SlauFlux（Shima & Kitamura 2009・SLAU 本体）の面一括評価・単面評価の実装。
 //    骨格は shus_flux.cpp / ausm_flux.cpp と同一（無名名前空間 kernel +
 //    2-pass 並列 compute_faces + exception_ptr 退避）。kernel の式のみ SLAU へ差替。
-//    権威式は SU2 ausm_slau kernel（/tmp/opencode/ausmref/su2_ausm.cpp L742-782）の
-//    逐語写し。各行に SU2 行番号の対応注記を付ける。
+//    権威式は SU2 ausm_slau kernel（/tmp/opencode/ausmref/su2_ausm.cpp L742-782・
+//    2026-11-21 に SU2 v8.6.0 ausm_slau.cpp として再取得・来歴は同ディレクトリ README）。
+//    式は逐語で写すが、算術順序（音速の γp/ρ 直接計算、(1/aF)*sqrt↔sqrt/aF、二乗の
+//    書き方）は当リポジトリ流儀へ正規化しており差は ≤1 ulp。各行に SU2 行番号の
+//    対応注記を付ける。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - slau_kernel(): aF=½(c_L+c_R)（SHUS の c̄ とは別定義）、M̄o 全速度 rms、χ=(1−M̄o)²、
 //      f_rho 付き密度重み |Vn| 分割 V̂_L/V̂_R、ṁ（SU2 L760）、
@@ -100,8 +103,9 @@ inline Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL,
   const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnL);
   const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnR);
 
-  // 質量流束関数。SU2 L760 と逐語一致: Δp 散逸項は −½(χ/aF)Δp（½ の内側・実効係数
-  // χ/2aF）。SLAU 開発者自身の再掲式（Kitamura & Shima, J. Comput. Phys. 245, 62-83
+  // 質量流束関数。SU2 L760 と係数・符号一致: Δp 散逸項は −½(χ/aF)Δp（½ の内側・実効
+  // 係数 χ/2aF。SU2 側は 0.5 を括弧外へ分配した形で算術順序のみ ≤1 ulp 差）。
+  // SLAU 開発者自身の再掲式（Kitamura & Shima, J. Comput. Phys. 245, 62-83
   // (2013) Eq.(2.3i) など・詳細は slau_flux.hpp ③ と docs/s5_implementation.md）とも
   // 一致する開発者系係数。2026-11-21 B案人間承認: 承認済み spec 旧式だった ½ 外側
   // χ/aF（散逸係数 2 倍の既知変種・arXiv:2502.02570 Eq.(3.4) と一致）から本式へ切替。

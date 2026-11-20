@@ -176,7 +176,7 @@ Mo = min(1.0, sqrt(0.5*(v2L+v2R))/aF);  chi=(1.0-Mo)*(1.0-Mo)
 f_rho = -max(min(mL,0.0),-1.0)*min(max(mR,0.0),1.0)
 VnMag = (rhoL*fabs(vnL)+rhoR*fabs(vnR))/(rhoL+rhoR)
 VnL_h = (1.0-f_rho)*VnMag + f_rho*fabs(vnL)   // VnR_h は f_rho をそのまま使い右状態で対称に
-mdot = 0.5*(rhoL*(vnL+VnL_h)+rhoR*(vnR-VnR_h)) - (chi/aF)*(pR-pL)
+mdot = 0.5*(rhoL*(vnL+VnL_h)+rhoR*(vnR-VnR_h)) - (chi/aF)*(pR-pL)   # 2026-11-21 B案改訂: 現行 kernel は末尾項が - 0.5*(chi/aF)*(pR-pL)（開発者式 χ/2aF）。この行を写さないこと
 beta_plus(m):  |m|<1 → 0.25*(2.0-m)*(m+1.0)^2 ; m>=1 → 1.0 ; m<=-1 → 0.0
 beta_minus(m): |m|<1 → 0.25*(2.0+m)*(m-1.0)^2 ; m>=1 → 0.0 ; m<=-1 → 1.0
 p_face = 0.5*(pL+pR) + 0.5*(beta_plus(mL)-beta_minus(mR))*(pL-pR)

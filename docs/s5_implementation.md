@@ -1199,22 +1199,27 @@ L742-782 の逐語転記）を `include/rans/flux/slau_flux.hpp` / `src/flux/sla
 - **SlauFlux（SLAU）**: Shima & Kitamura (AIAA J. 47(2), 2009) の SU2 実装準拠。
   `aF = ½(c_L+c_R)`（SHUS の c̄ とは別定義・両流束の数値差の本体）、`M̄o` は全速度 rms、
   `χ = (1−M̄o)²`、`f_rho` 密度重み付き |Vn| 分割。β± は SHUS と同一式（Gate で面圧閉形式
-  4 点一致を検査）。**唯一の意図的相違は質量流束の Δp 散逸項の係数**: 本実装は承認済み
-  spec 式どおり `−(χ/aF)Δp` を ½ の**外側**に置くが、SU2 コードは ½ の内側に取り係数
-  `χ/2aF`。したがって Δp 散逸係数は **SU2 に対し 2 倍の既知変種**である。裁定根拠は
-  ①承認済み spec が式の正本 ②静止接触閉形式検査が χ/aF 式で自己整合
-  （実測 m=−0.803028 == 閉形式・Gate (SLAU 3)）③コードコメントに根拠明記
-  （コミット `456ed1d`）。SLAU2 枝（SU2 L782）は spec 非目標で対象外。
+  4 点一致を検査）。**質量流束の Δp 散逸項の係数は、当初実装では承認済み spec 式どおり
+  `−(χ/aF)Δp` を ½ の**外側**に置いていたが（SU2 コード `χ/2aF` に対し散逸係数 2 倍の
+  既知変種・コミット `456ed1d`）、**2026-11-21 B案人間承認により開発者系 χ/2aF
+  （½ 内側の `−½(χ/aF)Δp`・SU2 L760 と逐語一致）へ切替**（spec 同時改訂・コミット `cbf189d`）。
+  以降の Gate 実測値と採用テストは切替後の係数での値（旧 χ/aF 係数の採用テスト表は
+  歴史記録として注記付きで保持）。SLAU2 枝（SU2 L782）は spec 非目標で対象外。
 - **SLAU Δp 散逸係数の原文突合（2026-11-20 完結・レビュー Important-1）**: Shima-Kitamura
   原文 PDF 自体（SLAU 学術誌版 = "Parameter-Free Simple Low-Dissipation AUSM-Family
   Scheme for All Speeds", AIAA J. 49(8), 2011, doi:10.2514/1.J050905）は有料で**未取得**。
   ただし SLAU 開発者自身が質量流束を再掲した権威文献、Kitamura & Shima, "Towards
   shock-stable and accurate hypersonic heating computations: A new pressure flux for
   AUSM-family schemes", J. Comput. Phys. 245, 62-83 (2013) の Eq.(2.3i) を突合した
-  ところ、`−(χ/c1/2)Δp` は ½ の**内側**（係数 `χ/2c1/2`・SU2 コードと一致）で、本実装の
+  ところ、`−(χ/c1/2)Δp` は ½ の**内側**（係数 `χ/2c1/2`・SU2 コードと一致）で、当実装の
   ½ 外側 `χ/aF` は開発者式に対して散逸係数 2 倍の既知変種であることが**確認**できた。
-  ½ 外側 χ/aF 形自体は arXiv:2502.02570 Eq.(3.4) と同形と確認済み（第 2 ソース）。
-  採用式は承認済み spec のまま変更しない（基準・数値不変。変種である旨の記録のみ更新）。
+  追加突合で、開発者系の他の再掲 2 件 — Kitamura et al., ECCOMAS CFD 2010 Eq.(4c) と
+  Commun. Comput. Phys. 10(1), 2011 Eq.(2.9c)（preprint PDF:
+  <http://www.aero.ynu.ac.jp/Preprint_Kitamuraetal2011CiCP_LowSpeeds.pdf>）— も ½ 内側と
+  確認。½ 外側 χ/aF 形は arXiv:2502.02570 Eq.(3.4)（第 3 者）とのみ一致した。
+  本節執筆時点では採用式を承認済み spec のまま変更しない（変種である旨の記録のみ更新）
+  としていたが、**2026-11-21 B案人間承認により spec・実装とも開発者系 χ/2aF へ切替した**
+  （切替後の採用テスト再実行は下記「B案: 開発者式 χ/2aF への切替」節）。
   参照: Eq.(2.3i) は著者公開 preprint PDF p.5
   <https://researchmap.jp/read0149739/published_papers/4866806/attachment_file.pdf>、
   arXiv 側は <https://arxiv.org/html/2502.02570v1> §3.1 Eq.(3.4)。
@@ -1223,28 +1228,34 @@ L742-782 の逐語転記）を `include/rans/flux/slau_flux.hpp` / `src/flux/sla
 
 Task 1〜4（コミット `044ed78` `2967602` `de68ba3` `e2ecba9` `999551a`）の実測値を転記。
 （6）の SLAU 列は 2026-11-20 の Gate 再実行出力（`e32=3.87541e-06 e64=5.66535e-07 p_obs=2.77411`）へ再転記した（初回転記値は誤記・内部不一致）。
+**2026-11-21 更新**: SLAU 列は B案（Δp 散逸係数を開発者系 χ/2aF へ切替・コミット `cbf189d`）後の Gate 再実行実測へ再転記し直した。再実行出力のうち (6)(8) は切替前の転記値と同一表示（(8) は超音速で χ=0 厳密のため項自体が消える。一方 (6b) 場では下記 (ii) RMS が動く＝流束値自体は変化していることに注意。p_obs は誤差比なので係数差に鈍い）。変化したのは静止接触 m・低マッハ振幅比・相互突合 (ii) RMS・Sod 保存の丸み項。合否は従来どおり各検査の相対許容誤差による判定で、ビット一致は要求しない（2026-11-19 にビット一致コントラクト終了済み）。
 
 | 検査 | SHUS 実測 | SLAU 実測 |
 | --- | --- | --- |
 | 逆対称性・負密度/負圧拒否（§1・相対 1e-13 / NonPositiveState） | PASS | PASS |
 | 自由流厳密保存（§2 周期 box・`\|\|R\|\|∞ == 0.0`・scheme 4/5） | PASS | PASS |
-| 静止接触の閉形式（m == −Δp/c̄ / −(χ/aF)Δp・相対 1e-12・面圧=(pL+pR)/2） | m=**−0.769234** == 閉形式・p_face=0.55 | m=**−0.803028** == 閉形式・p_face=0.55 |
+| 静止接触の閉形式（m == −Δp/c̄ / −½(χ/aF)Δp・相対 1e-12・面圧=(pL+pR)/2） | m=**−0.769234** == 閉形式・p_face=0.55 | m=**−0.401514** == 閉形式・p_face=0.55 |
 | 相互突合 (i) 一様==物理流束（(2e)・6 点×2 流束×5 成分・1e-13） | max rel=**2.78966e-16**（両流束同一検査） | 同左 |
-| Sod 10 step 保存（相対 1e-13） | mass=4.63e-16・energy=1.86e-16 | mass=−2.45e-16・energy=−1.27e-16 |
+| Sod 10 step 保存（相対 1e-13） | mass=4.63e-16・energy=1.86e-16 | mass=4.63e-16・energy=1.86e-16 |
 | (6) 滑らか M=0.1 波 2 次精度（p_obs ≥ 1.9） | **2.837**（e32=6.51e-06・e64=9.11e-07） | **2.774**（e32=3.88e-06・e64=5.67e-07） |
 | (6b) 音波 M=0.1・Upwind4・CFL 0.025（p_obs 32→64 / 64→128 ≥ 1.9） | **1.951 / 1.986** | **1.942 / 1.985** |
-| (7) 低マッハ M=1e-3・100 step（非中止 + 振幅 ≤ 2×） | 振幅比 **0.9998**（141.684→141.661 Pa） | 振幅比 **0.9998** |
+| (7) 低マッハ M=1e-3・100 step（非中止 + 振幅 ≤ 2×） | 振幅比 **0.9998**（141.684→141.661 Pa） | 振幅比 **1.0005**（141.684→141.759 Pa） |
 | 超音速 β± 厳密切替（面圧=pL/pR・1e-14） | (β⁺,β⁻)=(1,0)/(0,1)・Δp 係数 厳密 0.0・混合符号の第 3 ケースは論文式閉形式 pL+pR と一致 | 同型 + χ 厳密 0（chi_hand=0・chi_recovered=−0・1e-16） |
 | β 多項式分岐 p_exp 閉形式（pL≠pR 8 点・1e-12） | 最大実誤差 **3.40e-16**（両流束） | 同左 |
-| 相互突合 (ii) 面流束差の規格化 RMS（(6b) 場・nx=64・faces=64・参考） | mass=**1.79e-09**・energy=**1.79e-09**（mom 1.01e-08） | — |
+| 相互突合 (ii) 面流束差の規格化 RMS（(6b) 場・nx=64・faces=64・参考） | mass=**1.10e-08**・energy=**1.10e-08**（mom 1.02e-08・B案切替後再測） | — |
 | (10) 接触帯幅（参考・t=0.2） | 17 セル（AUSM/Roe と同） | 17 セル |
 
-静止接触の m は 2 流束で約 4% 違う（−0.769234 vs −0.803028）が、c̄=√(γ(pL+pR)/(ρL+ρR)) と
-aF=½(cL+cR) の定義差による本質的な数値差で、互いの一致ではなく各自の閉形式との一致を
-検査している（バグではない・Gate コメントに記載）。(ii) の RMS が 1e-9 で厳密ゼロでないのは
-仕様どおり（対流主項は共有し、圧力散逸項の差＝SHUS の |M̄±1| 形 vs SLAU の χ/aF が残る）。
+静止接触の m は SHUS −0.769234 に対し SLAU −0.401514（B案開発者式 χ/2aF・旧 χ/aF 実装では
+−0.803028）で、Δp 散逸係数と、c̄=√(γ(pL+pR)/(ρL+ρR)) vs aF=½(cL+cR) の定義差が重なった
+本質的な数値差であり、互いの一致ではなく各自の閉形式との一致を検査している（バグではない・
+Gate コメントに記載）。(ii) の RMS が 1e-8 台で厳密ゼロでないのは仕様どおり（対流主項は共有し、
+圧力散逸項の差＝SHUS の |M̄±1| 形 vs SLAU の χ/2aF が残る）。旧 χ/aF 実装時の 1.79e-09 から
+約 6 倍へ拡大したが、これは SLAU 係数の半減だけ SHUS の散逸項との差が開いたことで整合する。
 
-### 採用テスト（合否・Blasius 本番 3 格子連続・基準 ①〜④ は人間承認済み・非変更）
+### 採用テスト（合否・Blasius 本番 3 格子連続・基準 ①〜④ は人間承認済み・非変更）**【旧係数 χ/aF（½ 外側）での実行・2026-11-20・歴史記録】**
+
+※ 本節の数値は SLAU が Δp 散逸係数 χ/aF（SU2 比 2 倍変種）だった 2026-11-20 時点の実測。
+2026-11-21 の B案（開発者系 χ/2aF への切替・人間承認）後は下記「B案: 開発者式 χ/2aF への切替」節で再実行・再判定している。SHUS は係数切替の影響を受けないため本節の数値が現在も有効。
 
 `blasius_verification --acceptance --no-field --steps 300 --flux shus|slau`（Upwind4・CFL 8・
 Newton–KGMRES–LineSGS・格子連続法・M=0.100）。JSON の `criteria_sha256` は l2roe 参考と同一
@@ -1332,7 +1343,11 @@ x/L=0.1（1.405%）。
 ./build/blasius_verification --acceptance --no-field --steps 300 --flux shus \
   --out results/S5/shus_slau/blasius_shus.json     # ③ 未達（128×64・256×96）・約 37 分
 ./build/blasius_verification --acceptance --no-field --steps 300 --flux slau \
-  --out results/S5/shus_slau/blasius_slau.json     # ①〜④ 全格子合格・約 36 分
+  --out results/S5/shus_slau/blasius_slau.json     # 旧係数 χ/aF（2026-11-20・歴史記録）・約 36 分
+./build/blasius_verification --acceptance --no-field --steps 300 --flux slau \
+  --out results/S5/shus_slau/blasius_slau_b.json   # B案 開発者式 χ/2aF（2026-11-21）・約 36 分
+./build/blasius_verification --acceptance --no-field --steps 300 \
+  --out results/S5/shus_slau/blasius_default_slau_b.json  # 既定形状（--flux なし）・同一 JSON 確認用
 ./build/blasius_verification --acceptance --no-field --steps 300 \
   --out results/S5/ausm/blasius_l2roe_ref.json     # l2roe 参考（同一形状・同一運転点）
 ```
@@ -1350,12 +1365,67 @@ SHUS の機序切り分けや変種の再挑戦は人間の承認事項で、本
   `perf_bench` の既定（roe）は計測・アプリ既定でありこの決定の対象外として変更しない。
 - 根拠: 上記採用テストで **SLAU が ①〜④ 全格子合格**（cf 最大誤差 2.276/1.089/0.707%・
   bc_max ≤ 4.293e-11 ≤ 5e-11・wall ≤ 1.5× l2roe・全格子 ratio ≤ 1e-8・中止なし）。
-- 切替後の既定形状（`--flux` なし）で 3 格子受入を再実行し、既定経路の実測を
-  `results/S5/shus_slau/blasius_default_slau.json`（コマンド
-  `./build/blasius_verification --acceptance --no-field --steps 300 --out ...`）として保存した。
+- 切替後の既定形状（`--flux` なし）で 3 格子受入を再実行する試みは、2026-11-20 初回は
+  64×48 step 86 でマシン再起動により中断した（痕跡 `results/S5/shus_slau/run_default.log`。
+  JSON は未生成で、この時点の既定形状受入は**未完了**）。B案切替後の 2026-11-21 に
+  新バイナリで再実行中（出力 `results/S5/shus_slau/blasius_default_slau_b.json`。
+  コマンド `./build/blasius_verification --acceptance --no-field --steps 300 --out ...`。
+  結果は下記「B案: 開発者式 χ/2aF への切替」節）。
 - SHUS（③ 不合格）は**選択可能部品として棚維持**（`--flux shus`・人間確認済み）。
-- 未決 (b): SLAU 質量流束の Δp 散逸係数は承認済み spec の ½ 外側 χ/aF を維持中
-  （開発者系 Kitamura-Shima JCP 2013 Eq.(2.3i)・SU2 はいずれも ½ 内側 χ/2aF で、当実装は
-  係数 2 倍の既知変種・前節「裁定根拠」参照）。開発者系へ切替して採用テストを再実行するかの
-  判断は保留中（切り替える場合は Gate 静止接触の期待値 −(pR−pL)/aF → −(pR−pL)/(2aF) の
-  変更と 3 格子受入 ~35 分の再実行が必要）。
+- 解消 (b) → **B案（2026-11-21 人間承認）**: SLAU 質量流束の Δp 散逸係数を承認済み spec の
+  ½ 外側 χ/aF（開発者系に対し 2 倍の既知変種）から開発者系 χ/2aF へ切替（コミット `cbf189d`。
+  spec 改訂・Gate 期待値 −(pR−pL)/aF → −(pR−pL)/(2aF)・3 格子受入の再実行とセット）。
+  選択肢は A案（χ/aF 変種維持）・B案（開発者式へ切替）・C案（係数パラメータ化）で人間が
+  B案を選択。詳細は下記「B案: 開発者式 χ/2aF への切替」節。
+
+---
+
+## 2026-11-21: B案 — SLAU Δp 散逸係数の開発者式 χ/2aF への切替
+
+### 背景と裁定（人間の承認）
+
+SLAU 質量流束の Δp 散逸項は、当時の承認済み spec どおり ½ 外側 `−(χ/aF)Δp`（実効 χ/aF）で
+実装されていたが、2026-11-20 の突合でこれは開発者系に対し散逸係数 2 倍の既知変種で、
+SU2 `ausm_slau` kernel（v8.6.0 `ausm_slau.cpp` L760）・JCP 245 (2013) Eq.(2.3i)・
+ECCOMAS CFD 2010 Eq.(4c)・CiCP 10(1) 2011 Eq.(2.9c) と**開発者自身の公開文献すべて**が
+½ 内側 `−½(χ/aF)Δp`（実効 χ/2aF）と確認された。½ 外側形は第 3 者 arXiv:2502.02570
+Eq.(3.4) とのみ一致する（原文 Shima-Kitamura AIAA J 49(8) 2011 は有料で未取得のまま）。
+A案（変種維持）・B案（開発者式へ切替）・C案（係数パラメータ化）の三択を提示し、
+**人間が B案を選択**（2026-11-21）。
+
+### 実装（コミット `cbf189d`）
+
+- spec の質量流束式を `m = ½[...] − ½(χ/aF)(p_R − p_L)` へ改訂（実装と同時・式の正本を維持）。
+- `slau_flux.cpp` kernel 1 行: `−(chi/aF)*Δp` → `−0.5*(chi/aF)*Δp`（SU2 L760 と係数・符号一致。
+  SU2 側は 0.5 分配形で算術順序のみ ≤1 ulp 差）。
+- Gate 期待値 2 箇所: 静止接触の閉形式 −(pR−pL)/(2aF)、χ 復元式への 2 乗算（χ>0 対比も ½ 内側）。
+- 影響範囲は χ>0・Δp≠0 の入力のみ（超音速極限は χ=0、一様入力は Δp=0 で項が厳密ゼロのため
+  数値不変）。SHUS/AUSM/L2Roe と l2roe 参考 JSON は不変。
+
+### 切替後の再実行（ctest・採用テスト）
+
+ctest **8/8 PASS**。Gate の SLAU 列は上記 §Gate 実測表へ再転記済み（静止接触 m=−0.401514 ==
+閉形式・旧 −0.803028 の厳密半減、χ 復元 −0・1e-16、相互突合 (ii) RMS 1.79e-09→1.10e-08）。
+
+採用テスト再実行（HEAD `cbf189d`・既定スレッド 6・3 格子連続・`--flux slau` と既定形状の 2 本）の
+出力は `results/S5/shus_slau/blasius_slau_b.json` / `blasius_default_slau_b.json`。
+
+実行: HEAD `cbf189d`・既定 6 スレッド・3 格子連続・2026-11-21 01:00〜02:17。
+
+| 格子 | steps | walltime (s) | residual_ratio | aborted | bc_max | e_max_cf |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64×48 | 108 | 344.92 | 9.697e-09 | false | 2.383e-11 | 2.2685% |
+| 128×64 | 87 | 644.56 | 5.994e-11 | false | 3.267e-12 | 1.1001% |
+| 256×96 | 102 | 1388.30 | 2.176e-10 | false | 1.280e-11 | 0.7102% |
+
+**①〜④ 再判定（基準は人間承認値のまま・`--flux slau`）: 全格子 PASS**。
+- ① ratio ≤ 1e-8: 最大 9.70e-9（64×48。上限占有 97% で旧係数の 7.88e-9=79% より裕度が縮小。step 数 112→108）
+- ② bc_max ≤ 5e-11: 最大 2.38e-11（64×48・占有 48%。旧係数 4.29e-11=86% から裕度約半分以上へ拡大）
+- ③ e_max_cf ≤ l2roe 同格子値 + 0.5pt: 2.2685/1.1001/0.7102% vs 上限 2.631/1.585/1.161%（余裕 −0.362/−0.484/−0.451 pt）
+- ④ walltime ≤ 1.5× l2roe: ×0.95/×1.39/×1.02（128×64 は step 77→87 と背景プロセス競合で +38% 相当だが上限 1.5 を維持）
+
+**既定形状（`--flux` なし・既定 slau）== `--flux slau` 一致検証: PASS**。
+3 格子すべての収束量（steps・residual_ratio・boundary_account 全成分・e_max_cf）が
+2 本の実行でビット一致した（walltime は 333.5/550.2/1319.4 s との差はあるが、これは
+実行中の他プロセス競合による環境要因で、数値の差異ではない）。よって本番既定経路は
+開発者系係数 χ/2aF の SLAU で基準①〜④を満たす。
