@@ -1,13 +1,13 @@
 // ============================================================================
 // ① 役割 (Role):
-//    非粘性物理流束・対流スペクトル半径共通関数および将来スキームスタブの実装。
+//    非粘性物理流束・対流スペクトル半径共通関数の実装。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - physical_inviscid_flux(): F(Q)·ΔS
 //    - face_convective_spec_rad(): λ_inv = max(|v_L·n|+a_L, |v_R·n|+a_R) |ΔS|
-//    - ShusFlux: 未実装例外送出（AUSM 系は ausm_flux.cpp へ移設済み）
+//    - SHUS/SLAU は rans/flux/shus_flux.hpp・slau_flux.hpp へ（2026-11-20 実体化）。
+//      AUSM 系は ausm_flux.cpp へ移設済み
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.1, §5, §7.1
-//    - 立石敦 博士論文 (2015) 第4章 §4.1.2
 // ============================================================================
 #include "rans/flux/inviscid_flux.hpp"
 
@@ -36,19 +36,6 @@ double face_convective_spec_rad(const Primitive& wL, const Primitive& wR,
     throw SolverError(ErrCode::NonFiniteState, "non-finite convective wave speed");
   }
   return wave * area;
-}
-
-ShusFlux::ShusFlux() {
-  throw SolverError(ErrCode::InvalidParameter, "ShusFlux is not implemented yet");
-}
-void ShusFlux::compute_faces(const Mesh&, const IdealGas&, std::span<const Conservative>,
-                             std::span<const Conservative>, std::span<const Primitive>,
-                             std::span<const Primitive>, ResidualWorkspace&) const {
-  throw SolverError(ErrCode::InvalidParameter, "ShusFlux is not implemented yet");
-}
-Flux5 ShusFlux::evaluate_single(const IdealGas&, const Conservative&, const Conservative&,
-                                const double[3], double, double*) const {
-  throw SolverError(ErrCode::InvalidParameter, "ShusFlux is not implemented yet");
 }
 
 }  // namespace rans

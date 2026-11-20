@@ -3,7 +3,8 @@
 //    S2/S3 オイラー流体部品（Rusanov/Roe 流束、Upwind4 再構成、SlipWall/周期境界、
 //    SSP-RK2 時間積分、一様流保持・歪対称性・保存則・異常状態拒否）の統合 Gate テスト。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - RusanovFlux, RoeFlux, LowMachRoeFlux, AusmFlux(AUSM+-up), Upwind4Reconstructor, InviscidTerm,
+//    - RusanovFlux, RoeFlux, LowMachRoeFlux, AusmFlux(AUSM+-up), ShusFlux(SHUS),
+//      Upwind4Reconstructor, InviscidTerm,
 //      BoundarySet, SlipWallBc, UniformTimeTerm, SspRk2Integrator
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §3, §8
@@ -22,6 +23,7 @@
 #include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
+#include "rans/flux/shus_flux.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/recon/slope_limiter.hpp"
@@ -89,6 +91,7 @@ int main() {
   RoeFlux roe;
   LowMachRoeFlux l2roe;
   AusmFlux ausm;
+  ShusFlux shus;
 
   // 1. Flux skew-symmetry F(qL, qR, n) == -F(qR, qL, -n) & non-positive rejection
   const Primitive wL{1.2, 40.0, -15.0, 8.0, 101325.0, 0.0, 0.0};
@@ -102,7 +105,8 @@ int main() {
   for (const InviscidFlux* f : {static_cast<const InviscidFlux*>(&rusanov),
                                 static_cast<const InviscidFlux*>(&roe),
                                 static_cast<const InviscidFlux*>(&l2roe),
-                                static_cast<const InviscidFlux*>(&ausm)}) {
+                                static_cast<const InviscidFlux*>(&ausm),
+                                static_cast<const InviscidFlux*>(&shus)}) {
     const Flux5 fp = f->evaluate_single(gas, qL, qR, n_pos, area);
     const Flux5 fm = f->evaluate_single(gas, qR, qL, n_neg, area);
     GATE_CHECK(std::fabs(fp.mass + fm.mass) <= 1e-13 * std::fmax(1.0, std::fabs(fp.mass)));
@@ -120,18 +124,21 @@ int main() {
     GATE_CHECK(caught);
   }
 
-  // AUSM: 負圧入力は NonPositiveState を送出（負密度は上のループで既存検査・Review Focus 1）
+  // AUSM/SHUS: 負圧入力は NonPositiveState を送出（負密度は上のループで既存検査・Review Focus 1）
   {
     const Conservative qP = gas.to_conservative(Primitive{1.0, 0.0, 0.0, 0.0, 101325.0, 0.0, 0.0});
     const Conservative qN{1.0, 0.0, 0.0, 0.0, -1.0};  // v=0・ρE<0 → p=(γ-1)ρE<0（to_conservative は p 検証で通らない）
     const double nx[3] = {1.0, 0.0, 0.0};
-    bool caught = false;
-    try {
-      (void)ausm.evaluate_single(gas, qP, qN, nx, 1.0);
-    } catch (const SolverError& e) {
-      caught = (e.code == ErrCode::NonPositiveState);
+    for (const InviscidFlux* f : {static_cast<const InviscidFlux*>(&ausm),
+                                  static_cast<const InviscidFlux*>(&shus)}) {
+      bool caught = false;
+      try {
+        (void)f->evaluate_single(gas, qP, qN, nx, 1.0);
+      } catch (const SolverError& e) {
+        caught = (e.code == ErrCode::NonPositiveState);
+      }
+      GATE_CHECK(caught);
     }
-    GATE_CHECK(caught);
   }
 
   // Supersonic Riemann limit: when max(M_L, M_R) >= 1, LowMachRoeFlux == RoeFlux exactly
@@ -159,7 +166,7 @@ int main() {
   ResidualWorkspace ws;
   ws.resize(box.n_cells, static_cast<long long>(box.faces.size()));
 
-  for (int scheme = 0; scheme < 4; ++scheme) {
+  for (int scheme = 0; scheme < 5; ++scheme) {
     BoundarySet bcs;
     bcs.add("ymin", std::make_unique<SlipWallBc>());
     bcs.add("ymax", std::make_unique<SlipWallBc>());
@@ -168,7 +175,8 @@ int main() {
     if (scheme == 0) flux_ptr = std::make_unique<RusanovFlux>();
     else if (scheme == 1) flux_ptr = std::make_unique<RoeFlux>();
     else if (scheme == 2) flux_ptr = std::make_unique<LowMachRoeFlux>();
-    else flux_ptr = std::make_unique<AusmFlux>();  // scheme 3: 周期面あり box（周期ペア経路込みで厳密 0）
+    else if (scheme == 3) flux_ptr = std::make_unique<AusmFlux>();  // scheme 3: 周期面あり box（周期ペア経路込みで厳密 0）
+    else flux_ptr = std::make_unique<ShusFlux>();  // scheme 4: SHUS（同一周期 box・spec Gate 4 訂正により周期 box のみ）
     EulerGateSystem sys(
         std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(), std::move(flux_ptr)),
         std::move(bcs), std::make_unique<UniformTimeTerm>(0.5));
@@ -352,6 +360,105 @@ int main() {
       GATE_CHECK(f_up.mass == f_ausmp.mass);
       GATE_CHECK(f_up.energy == f_ausmp.energy);
       GATE_CHECK(f_up.mass > 0.0);
+    }
+
+    // (SHUS 8a) 超音速 β± 厳密切替: 同一方向超音速で (β⁺,β⁻) が厳密 (1,0)/(0,1)（論文 Eq. 4.15/4.16・
+    // spec Gate 8）→ 面圧は完全風上 p_L / p_R と 1e-14（area=1 の mx 差 = 面圧差）。
+    // 注（Task 1 Step 5 の読み方）: 計画文の「M+=1.5, M−=−1.5」は混合符号（interpenetrating
+    // 超音速・界面から両側が離れる）であり、その場合 Eq. 4.15+4.16 は β⁺(1.5)=1 かつ β⁻(−1.5)=1 →
+    // p^{1/2}=p_L+p_R を与え「完全風上 p_L/pR のいずれか」成り立たない。よって spec Gate 8 の
+    // (1,0)/(0,1) 定義どおり両状態同一方向の 2 ケースとして実装し、混合符号ケースは第 3 ケースとして
+    // 論文式の期待値 p_L+p_R で検査する（根拠: 論文 Eq. 4.13-4.16・博士論文 §4.1.2）。
+    {
+      const double rl = 1.225, rr = 0.8, pl = 101325.0, pr = 70000.0;
+      // gate 側 cbar は kernel と同一順序の式（ビット一致再現のため）
+      const double cbar = std::sqrt(gas.gamma() * (pl + pr) / (rl + rr));
+      const double gm = gas.gamma();
+      const double rhobar = 0.5 * (rl + rr);
+
+      // 質量流束の期待値（kernel の Eq. 4.17 写しを同一順序で再現）
+      auto m_expected = [&](double vl, double vr) {
+        const double vbar = 0.5 * (vl + vr);
+        const double mbar = vbar / cbar;
+        return 0.5 * (rl * vl + rr * vr) - std::fabs(vbar) * (rr - rl) -
+               0.5 * (std::fabs(mbar + 1.0) - std::fabs(mbar - 1.0)) * rhobar * (vr - vl) -
+               0.5 * (std::fabs(mbar + 1.0) + std::fabs(mbar - 1.0) - 2.0 * std::fabs(mbar)) *
+                   (pr - pl) / cbar;
+      };
+
+      for (double sgn : {1.0, -1.0}) {
+        const double v = sgn * 1.5 * cbar;  // M⁺ = M⁻ = ±1.5（同一方向超音速）
+        const Primitive wl{rl, v, 0.0, 0.0, pl, 0.0, 0.0};
+        const Primitive wr{rr, v, 0.0, 0.0, pr, 0.0, 0.0};
+        const Conservative ql = gas.to_conservative(wl);
+        const Conservative qr = gas.to_conservative(wr);
+        const Flux5 f = shus.evaluate_single(gas, ql, qr, nxp, 1.0);
+        const double m_exp = m_expected(v, v);
+        const double u_up = v;  // 両状態同一速度のため風上選択に関係なく u_up = v
+        const double h_up = (m_exp > 0.0)              // 風上側の全エンタルピ（v2 = v²）
+                                ? 0.5 * v * v + gm / ((gm - 1.0) * rl) * pl
+                                : 0.5 * v * v + gm / ((gm - 1.0) * rr) * pr;
+        const double p_face_exp = (sgn > 0.0) ? pl : pr;  // (β⁺,β⁻) = sgn>0: (1,0) / sgn<0: (0,1)
+        GATE_CHECK(sgn > 0.0 ? m_exp > 0.0 : m_exp < 0.0);
+        GATE_CHECK(std::fabs(f.mass - m_exp) <= 1e-14 * std::fabs(m_exp));
+        // mx = mass·u_up + p^{1/2}·S（S=1）→ 面圧選択の誤差 ≤ 1e-14・p_L
+        GATE_CHECK(std::fabs(f.mx - (m_exp * u_up + p_face_exp)) <= 1e-14 * pl);
+        GATE_CHECK(std::fabs(f.energy - m_exp * h_up) <= 1e-14 * std::fabs(m_exp * h_up));
+        GATE_CHECK(f.my == 0.0 && f.mz == 0.0);
+      }
+
+      // 混合符号（M⁺=1.5・M⁻=−1.5 の互い違い超音速）: β⁺=β⁻=1 → p^{1/2}=p_L+p_R（Eq. 4.15/4.16 の逐語解）
+      {
+        const double vl = 1.5 * cbar, vr = -1.5 * cbar;
+        const Primitive wl{rl, vl, 0.0, 0.0, pl, 0.0, 0.0};
+        const Primitive wr{rr, vr, 0.0, 0.0, pr, 0.0, 0.0};
+        const Conservative ql = gas.to_conservative(wl);
+        const Conservative qr = gas.to_conservative(wr);
+        const Flux5 f = shus.evaluate_single(gas, ql, qr, nxp, 1.0);
+        const double m_exp = m_expected(vl, vr);
+        const double u_up = (m_exp > 0.0) ? vl : vr;
+        const double h_up = (m_exp > 0.0)
+                                ? 0.5 * vl * vl + gm / ((gm - 1.0) * rl) * pl
+                                : 0.5 * vr * vr + gm / ((gm - 1.0) * rr) * pr;
+        GATE_CHECK(std::fabs(f.mass - m_exp) <= 1e-14 * std::fabs(m_exp));
+        GATE_CHECK(std::fabs(f.mx - (m_exp * u_up + (pl + pr))) <= 1e-14 * pl);
+        GATE_CHECK(std::fabs(f.energy - m_exp * h_up) <= 1e-14 * std::fabs(m_exp * h_up));
+        std::cout << "s2_s3_euler_gate (ShusFlux supersonic beta switch): m(M±=+1.5)="
+                  << m_expected(1.5 * cbar, 1.5 * cbar) << " m(M±=-1.5)="
+                  << m_expected(-1.5 * cbar, -1.5 * cbar) << " m(mixed)=" << m_exp << "\n";
+      }
+    }
+
+    // (SHUS 8b) 音速跨ぎ連続: M̄=0.99/1.00/1.01（Δρ・Δvn・Δp とも非ゼロの状態で界面平均を走査）。
+    //      質量流束が有限で隣接差が O(ΔM)（|∂m/∂M̄| 上界 × ΔM・M̄=1 で |M̄±1| 形の係数に跳躍がないこと）。
+    //      境界で ΔV 係数 → M̄、Δp 係数 → 1−|M̄| → 超音速側 0（Eq. 4.17・いずれも連続）。
+    {
+      const double rl = 1.0, rr = 1.05, pl = 1.0, pr = 1.1;  // 無次元系（AUSM (8) の前例踏襲）
+      const double cbar = std::sqrt(gas.gamma() * (pl + pr) / (rl + rr));  // kernel と同一式
+      const double delta = 0.02;  // vn = V̄ ∓ delta（Δvn ≠ 0 で跨ぎ項を実効化）
+      const double targets[3] = {0.99, 1.00, 1.01};
+      double m_run[3] = {0.0, 0.0, 0.0};
+      for (int i = 0; i < 3; ++i) {
+        const double vm = targets[i] * cbar;
+        const Primitive wl{rl, vm - delta, 0.0, 0.0, pl, 0.0, 0.0};
+        const Primitive wr{rr, vm + delta, 0.0, 0.0, pr, 0.0, 0.0};
+        const Conservative ql = gas.to_conservative(wl);
+        const Conservative qr = gas.to_conservative(wr);
+        const Flux5 f = shus.evaluate_single(gas, ql, qr, nxp, 1.0);
+        m_run[i] = f.mass;
+        GATE_CHECK(std::isfinite(f.mass) && std::isfinite(f.mx) && std::isfinite(f.my) &&
+                   std::isfinite(f.mz) && std::isfinite(f.energy));
+      }
+      const double d1 = m_run[1] - m_run[0], d2 = m_run[2] - m_run[1];
+      // |∂m/∂M̄| の上界: 主項 ρ̄c̄ + Δρ 項 c̄ + Δvn 項 ρ̄ + Δp 項 |Δp|/(c̄・ΔM 係数)
+      const double rhobar = 0.5 * (rl + rr);
+      const double grad = rhobar * cbar + cbar * std::fabs(rr - rl) +
+                          rhobar * std::fabs(2.0 * delta) + std::fabs(pr - pl) / cbar;
+      std::cout << "s2_s3_euler_gate (ShusFlux sonic crossing Mbar=0.99/1.00/1.01): m="
+                << m_run[0] << ", " << m_run[1] << ", " << m_run[2]
+                << " diff=" << d1 << ", " << d2 << " bound=" << 1.2 * 0.01 * grad << "\n";
+      GATE_CHECK(std::fabs(d1) <= 1.2 * 0.01 * grad);
+      GATE_CHECK(std::fabs(d2) <= 1.2 * 0.01 * grad);
     }
 
     // (5) Sod 型 Riemann 10 step: 質量・エネルギー相対保存 1e-13（§4 と同一ハーネスの AUSM ミラー）
