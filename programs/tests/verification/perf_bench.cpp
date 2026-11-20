@@ -38,6 +38,8 @@
 #include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
+#include "rans/flux/shus_flux.hpp"
+#include "rans/flux/slau_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/flat_plate_generator.hpp"
 #include "rans/model/molecular_viscosity.hpp"
@@ -155,6 +157,8 @@ std::unique_ptr<InviscidFlux> make_flux(const std::string& mode) {
   if (mode == "l2roe") return std::make_unique<LowMachRoeFlux>();
   if (mode == "rusanov") return std::make_unique<RusanovFlux>();
   if (mode == "ausm") return std::make_unique<AusmFlux>();
+  if (mode == "shus") return std::make_unique<ShusFlux>();
+  if (mode == "slau") return std::make_unique<SlauFlux>();
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
 }
 

@@ -29,6 +29,8 @@
 #include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
+#include "rans/flux/shus_flux.hpp"
+#include "rans/flux/slau_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/flat_plate_generator.hpp"
@@ -71,6 +73,8 @@ std::unique_ptr<InviscidFlux> make_flux(const std::string& mode, double mach_cut
     }
     return std::make_unique<AusmFlux>();
   }
+  if (mode == "shus") return std::make_unique<ShusFlux>();
+  if (mode == "slau") return std::make_unique<SlauFlux>();
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
 }
 
@@ -435,6 +439,8 @@ int main(int argc, char** argv) {
     if (flux_mode == "roe") scheme_cap = "Roe";
     else if (flux_mode == "l2roe") scheme_cap = "L2Roe";
     else if (flux_mode == "ausm") scheme_cap = "AUSM+-up";
+    else if (flux_mode == "shus") scheme_cap = "SHUS";
+    else if (flux_mode == "slau") scheme_cap = "SLAU";
     const std::string recon_cap = (recon_mode == "muscl") ? "MUSCL" : "Upwind4";
     const std::string json = build_blasius_acceptance_json(
         c, gas, scheme_cap, dataset_dir, cfl, steps, quick, grid_seq, fs_rel, grids,
