@@ -1,5 +1,5 @@
 # turbulence_2d(S6: 2D 乱流閉包 SA / k-omega SST)合否基準
-# 2026-11-21 人間承認(部分承認)。数値の入った項目は approved、空欄 5 項目は未承認のまま
+# 2026-11-21 人間承認(第 1 回 部分承認 + 第 2 回 曲壁 1 項目)。空欄 4 項目は未承認のまま
 # (該当比較は skip。第 2 回承認の扱いは [approval_decisions] と [pending_second_approval] を参照)
 schema_version = 1
 status = "approved"
@@ -15,6 +15,7 @@ kind = "verification+validation"      # 3 例は verification、後方段差の�
 [approval]
 approved_by = "inui (human chat 2026-11-21)"
 approved_utc = "2026-11-21T10:01:06Z"
+second_round_utc = "2026-11-21T14:06:52Z"   # 第 2 回承認(曲壁の壁距離 1 項目のみ)
 basis = """
 【導出手順】criteria/README.md「閾値の定め方」に沿う。
  (1) 参照側の不確かさ = 同一格子レベルでの TMR 公式コード間ばらつき(CFL3D ↔ FUN3D)
@@ -64,8 +65,22 @@ basis = """
  未承認(空欄のまま): 壁距離 3 項目と backstep2d.reattach_vs_same_model_ref_abs_tol と
  mms.tol_p。これらを含む比較は skip とし、初測値から導いた案で第 2 回承認を取る。
  AI はこの承認記録を自分で変更しない(criteria-protection)。
+
+【第 2 回承認記録(2026-11-21 chat・曲壁の壁距離 1 項目のみ)】
+ 承認した内容: 曲壁(非構造/曲面)の壁距離判定は、参照を「格子自身の境界面(多面体)への
+ 厳密距離」へ変更し、判定量を |d - d_mesh_wall| / h_local <= 0.25 とする(h_local は壁面
+ 法線方向の局所セル幅)。理想円筒面との差は報告専用(判定に使わない)。
+ 変更の理由: 壁距離は壁の面中心だけを使うため一致目標が面中心の載る円
+ R_c = R cos(pi/n_theta) となり、理想円筒面との差は格子自身の多面化ゆがみ
+ sagitta = R(1 - cos(pi/n_theta)) で打ち止め(節点座標を持たない Mesh 表現では越えられない)。
+ 理想円筒面への相対誤差をそのまま閾値にすると n_theta=32 で 43%、導出手順(最大相対誤差の
+ 2 倍上切り)を適用すると閾値 約 1.0 で無意味になる。
+ 実測出所: s6_wall_distance_gate(results/S6/wall_distance_gate.json、Git 非登録)。
+ 旧 key max_rel_err_analytic_unstructured は本承認で置き換え。第 1 回承認時の本文ハッシュは
+ git commit 921af65 に残る(本ファイルの content_sha256 は第 2 回反映後に再生成したもの)。
+ AI はこの承認記録を自分で変更しない(criteria-protection)。
 """
-content_sha256 = "8b06cc9d0a6455006c00bb9372d9c90689b1ecc1156a1bd8c0e0cfa300362719"
+content_sha256 = "4dd219f4419ea69dd31d9803652346dd4d3a65159a44a3fc4800efd8e9cb02f3"
 
 [dataset_roles]
 # 各 ID の役割と、比較に使う参照ファイル(パスは datasets/benchmarks/ からの相対)
@@ -83,7 +98,16 @@ nasa_tmr_coflowingjet2d = "VERIF/2DCJ。壁距離の公式参照 mindist.dat(節
 #     当ソルバの節点値と重心(center)値のどちらが壁距離かを確認したうえで適用する。
 #  c) 初測後、max(相対誤差) を 2 倍して上切りした値を案として提示し、人間が承認する。
 max_rel_err_analytic_structured = ""    # 未決
-max_rel_err_analytic_unstructured = ""  # 未決
+# 2026-11-21 第 2 回承認で `max_rel_err_analytic_unstructured` を置き換え(理由は basis の
+# 【第 2 回承認記録】を参照)。参照は格子自身の境界面(多面体)への厳密距離で、h_local は壁面
+# 法線方向の局所セル幅。理想円筒面との差は報告専用。
+max_err_vs_mesh_wall_over_cell_width = 0.25
+#   実測(s6_wall_distance_gate、手組み O グリッド R=1 厚み 0.2 n_r=8、h_local=0.025、2026-11-21):
+#     n_theta        32       64       128      256
+#     |d-d_poly|  2.699e-3  4.707e-4  1.067e-4  2.603e-5
+#     /h_local      0.108     0.0188    4.27e-3   1.04e-3   -> worst 0.108 を 2 倍して上切り = 0.25
+#   参考(報告専用、判定に使わない): 理想円筒面との差 max|d-d_circle| =
+#     5.410e-3 / 1.286e-3 / 3.185e-4 / 7.943e-5(いずれも n_theta=32/64/128/256)
 max_rel_err_mindist_dat = ""            # 未決
 
 # ── 2. VERIF/2DZP 平板(verification)。同一格子・同一 BC で TMR 参照と比較 ──
@@ -145,7 +169,7 @@ grid_files = "CGNS は倍精度で読む。bump2d=quad 1409x641、flatplate=quad
 operating = "条件は各 benchmarks README の確定値。bump2d: M=0.2, Re=3e6。平板: M=0.2, Re=5e6(L=2)。後方段差: Re_theta=5000 (Re_H≈36000、旧版 50000 は訂正済み)"
 turb_inflow = "bump2d SST: k=9e-9 a_inf^2, omega=1e-6 rho_inf a_inf^2/mu_inf, mu_t/mu_inf=0.009。平板 SST 基準: k=9e-9 a^2=1.125 U^2/Re_L, omega=125 U/L。SA: nu_tilde_inf/nu_inf=3.0。design.md D9 と同一値を用いる"
 wall = "壁関数なし低 Re 形のみ。k_wall=0, omega_wall=10*6nu/(beta1*(Delta d1)^2)。壁距離は『セル中心から最近傍壁面』1 種類"
-wall_distance_def = "mindist.dat は節点値。当ソルバの節点値との対応を確認したうえで比較する"
+wall_distance_def = "当ソルバの壁距離はセル中心から最近傍壁面(面中心のみ使用)。曲壁の判定基準は格子自身の境界面への厳密距離で |d-d_mesh_wall|/h_local <= 0.25。mindist.dat は節点値なので、節点値との対応が確認できるまで比較は skip(第 2 回承認の残り)"
 sampling = "Cp/Cf は壁面、抗力係数は TMR の Sref/Cref 定義に合わせる。Cp は cp_orig と Cp=0 へ移した列のどちらと比較したかを結果 JSON に明記"
 convergence = "比較前に反復残余が初期値に対し 3 桁以上低下し、かつ直近 100 step の基準量の増減 < 1e-5 を満たした実行だけを対象とする(満たさない実行は skip+理由)"
 model_pairing = "SA は SA 参照へ、SST(1994) は SST 参照へ。参照が無いモデルとの突き合わせは診断のみで pass 判定に使わない"
@@ -162,13 +186,14 @@ evidence = "results/S6/ に acceptance.json と診断プロット、再現コマ
 # 2026-11-21 の人間承認で確定した判断(閾値の数値自体は [thresholds] と [approval].basis が正本)
 synthesis_rule = "RSS(二乗和平方根)。コード間ばらつき ⊥ 格子 1 レベル差分 を独立として合成し、上切りする"
 flatplate_sst_reference = "SSTm(1994 版・plain SST)を合格判定の基準へ使う(FlatPlate_validation/sst-cf_cfl3d.dat)。TMR 現行推奨の SST-Vm(FlatPlate/SST/cf_plate_sstv.dat)との差は [model_form_report] として報告し、判定には使わない"
-approval_scope = "数値が入った項目のみ承認。空欄の 5 項目([thresholds.wall_distance] の 3 項目と [thresholds.backstep2d].reattach_vs_same_model_ref_abs_tol、[thresholds.mms] の tol_p)は未承認のまま"
-second_approval_rule = "未承認の 5 項目を含む比較は skip とし、pass にしない。初測値から導いた案を第 2 回承認として提示し、承認された時点でその比較だけを合否へ組み込む"
+approval_scope = "第 1 回: 数値が入った項目のみ承認(空欄 5 項目は未承認)。第 2 回(2026-11-21)で [thresholds.wall_distance].max_err_vs_mesh_wall_over_cell_width=0.25 を承認。残る空欄 4 項目は未承認のまま"
+second_approval_rule = "未承認の 4 項目を含む比較は skip とし、pass にしない。初測値から導いた案を承認依頼として提示し、承認された時点でその比較だけを合否へ組み込む(曲壁の壁距離は 2026-11-21 承認済みで合否へ組み込み可)"
+wall_distance_curved_reference = "曲壁の壁距離は理想円筒面ではなく格子自身の境界面(多面体)への距離を基準とする(2026-11-21 第 2 回承認)。理想円筒面との差は sagitta として報告のみ"
 
 [pending_second_approval]
 # 人間が承認できない状態(導出根拠が未生成)のまま残す項目。AI が数値を埋めない。
 wall_distance_max_rel_err_analytic_structured = "未承認。解析形状 Gate の初測後、max(相対誤差)を 2 倍して上切りした値を案として提示"
-wall_distance_max_rel_err_analytic_unstructured = "未承認。非構造格子の探索+内挿の離散誤差は壁メッシュ品質に依存するため実測必須"
+# wall_distance の曲壁項目は 2026-11-21 第 2 回承認で max_err_vs_mesh_wall_over_cell_width=0.25 として確定(合否へ組み込み可)
 wall_distance_max_rel_err_mindist_dat = "未承認。TMR の mindist.dat の生成アルゴリズムが不明なので、実測分布から導く"
 backstep_reattach_vs_same_model_ref_abs_tol = "未承認。自前 3 段階の Richardson 差分 d_grid を実測後、max(2*d_grid, 0.10) を案として提示"
 mms_tol_p = "未承認。S5 の既存 MMS 実測(p_obs 系)と揃えるか別値にするかも初測後に決める"

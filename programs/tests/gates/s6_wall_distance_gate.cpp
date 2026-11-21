@@ -362,9 +362,30 @@ double exact_circle_wall(const PolarMesh& pm, double px, double py) {
   return std::hypot(px, py) - pm.radius;
 }
 
+// 円筒ケース 1 本の JSON 記録(acceptance 側が criteria と照合できるように生の量を残す)。
+struct PolarRecord {
+  std::string name;
+  int n_theta = 0;
+  double target_abs = 0.0;   // max|d - (rho - R_c)|
+  double mesh_wall_abs = 0.0;
+  double mesh_wall_over_h = 0.0;
+  double circle_abs = 0.0;
+  double h_local = 0.0;
+  double sagitta = 0.0;
+  double r_face = 0.0;
+  double curv_rms = 0.0;
+  double curv_exact = 0.0;
+  long long fit_fallback = 0;
+  long long cells = 0;
+};
+
+std::vector<PolarRecord> g_polar;
+
 struct PolarCase {
   Stats vs_target;  // |d - (|x_c| - R_c)| を主指標にする
-  double vs_polyhedron = 0.0;
+  double vs_polyhedron = 0.0;     // 格子自身の境界面(多面体)への厳密距離との差(max)
+  double vs_poly_over_h = 0.0;    // 上を局所セル幅 mesh.cell_h で割った値(criteria の判定量)
+  double h_local = 0.0;           // 壁面法線方向のセル幅(この fixture では一様)
   double vs_circle = 0.0;
   double curv_rms = 0.0;
   double curv_exact = 0.0;
@@ -398,8 +419,12 @@ PolarCase run_polar(int n_theta, int n_r, double shear, const std::string& tag) 
     const double y = pm.mesh.cell_centroid[3 * ci + 1];
     const double got = field.at(c);
     accumulate(&pc.vs_target, c, ErrPair{got, std::hypot(x, y) - pm.r_face}, &sum2);
-    pc.vs_polyhedron =
-        std::max(pc.vs_polyhedron, std::abs(got - exact_polar_wall(pm, x, y)));
+    const double poly_err = std::abs(got - exact_polar_wall(pm, x, y));
+    pc.vs_polyhedron = std::max(pc.vs_polyhedron, poly_err);
+    // criteria turbulence_2d.toml [thresholds.wall_distance].max_err_vs_mesh_wall_over_cell_width
+    // の判定量。分母は壁面法線方向の局所セル幅(本 fixture は dr で一様)。
+    pc.vs_poly_over_h = std::max(pc.vs_poly_over_h, poly_err / pm.mesh.cell_h[ci]);
+    pc.h_local = pm.mesh.cell_h[ci];
     pc.vs_circle = std::max(pc.vs_circle, std::abs(got - exact_circle_wall(pm, x, y)));
   }
   pc.vs_target.rms_rel = std::sqrt(sum2 / static_cast<double>(pc.vs_target.n_cells));
@@ -428,8 +453,9 @@ void write_json(const std::string& path) {
   os << std::setprecision(6);
   os << "{\n";
   os << "  \"gate\": \"s6_wall_distance_gate\",\n";
-  os << "  \"note\": \"criteria [thresholds.wall_distance] の 3 閾値は未承認。"
-        "本ファイルは実測記録であり、閾値の合否判定ではない\",\n";
+  os << "  \"note\": \"曲壁の判定 max_err_vs_mesh_wall_over_cell_width=0.25 は 2026-11-21 第 2 回承認済"
+        "みで本ファイルで合否判定する。max_rel_err_analytic_structured と max_rel_err_mindist_dat は"
+        "未承認なので実測記録のみ\",\n";
   os << "  \"cases\": [";
   for (std::size_t i = 0; i < g_stats.size(); ++i) {
     const Stats& s = g_stats[i];
@@ -441,9 +467,22 @@ void write_json(const std::string& path) {
        << ", \"exact_at_worst\": " << s.exact_at_worst << ", \"aux1\": " << s.aux1
        << ", \"aux2\": " << s.aux2 << ", \"aux_note\": \"" << s.aux_note << "\"}";
   }
+  os << "\n  ],\n  \"polar_cases\": [";
+  for (std::size_t i = 0; i < g_polar.size(); ++i) {
+    const PolarRecord& r = g_polar[i];
+    os << (i == 0 ? "\n" : ",\n") << "    {\"name\": \"" << r.name << "\", \"n_theta\": "
+       << r.n_theta << ", \"cells\": " << r.cells << ", \"max_abs_vs_target\": " << r.target_abs
+       << ", \"max_abs_vs_mesh_wall\": " << r.mesh_wall_abs
+       << ", \"max_vs_mesh_wall_over_h\": " << r.mesh_wall_over_h
+       << ", \"max_abs_vs_circle\": " << r.circle_abs << ", \"h_local\": " << r.h_local
+       << ", \"sagitta\": " << r.sagitta << ", \"r_face\": " << r.r_face
+       << ", \"curv_rms\": " << r.curv_rms << ", \"curv_exact\": " << r.curv_exact
+       << ", \"n_curvature_fit_fallback\": " << r.fit_fallback << "}";
+  }
   os << "\n  ]\n}\n";
   os.close();
-  std::cout << "  json: " << path << " (" << g_stats.size() << " cases)\n";
+  std::cout << "  json: " << path << " (" << g_stats.size() << " cases, " << g_polar.size()
+            << " polar cases)\n";
 }
 
 }  // namespace
@@ -652,10 +691,29 @@ int main(int argc, char** argv) {
         g_stats.push_back(pc.vs_target);
         std::cout << std::scientific << std::setprecision(3) << "  " << pc.vs_target.name
                   << " max|d-(rho-Rc)|=" << pc.vs_target.max_abs
-                  << " |d-d_polyhedron|max=" << pc.vs_polyhedron
+                  << " |d-d_mesh_wall|max=" << pc.vs_polyhedron << " /h=" << pc.vs_poly_over_h
                   << " |d-d_circle|max=" << pc.vs_circle << " sagitta=" << pc.vs_target.aux1
                   << " curv_rms=" << pc.curv_rms << " (1/2R=" << pc.curv_exact
                   << ") fit_fallback=" << pc.fit_fallback << "\n";
+        PolarRecord rec;
+        rec.name = pc.vs_target.name;
+        rec.n_theta = pc.n_theta;
+        rec.cells = pc.vs_target.n_cells;
+        rec.target_abs = pc.vs_target.max_abs;
+        rec.mesh_wall_abs = pc.vs_polyhedron;
+        rec.mesh_wall_over_h = pc.vs_poly_over_h;
+        rec.circle_abs = pc.vs_circle;
+        rec.h_local = pc.h_local;
+        rec.sagitta = pc.vs_target.aux1;
+        rec.r_face = pc.vs_target.aux2;
+        rec.curv_rms = pc.curv_rms;
+        rec.curv_exact = pc.curv_exact;
+        rec.fit_fallback = pc.fit_fallback;
+        g_polar.push_back(rec);
+        // criteria turbulence_2d.toml [thresholds.wall_distance]
+        //   max_err_vs_mesh_wall_over_cell_width = 0.25(2026-11-21 第 2 回承認)をここで合否化する。
+        //   正本は criteria 側。実測 worst は 0.108(n_theta=32)で、値へ合わせて緩めていない。
+        GATE_CHECK(pc.vs_poly_over_h <= 0.25);
         GATE_CHECK(pc.fit_fallback == 0);
         // 適合曲率は符号と桁が合っていればよい(規模は 2 倍以内)。近傍 stencil に由来する
         // 4 次項の汚染で粗い格子では過大になるため、精度は下の収束次数で要求する。
@@ -692,8 +750,10 @@ int main(int argc, char** argv) {
   std::cout << "  BLOCKED (pass にしない):\n"
             << "    - 実格子 coflowingjet2d/mindist.dat との 1 対 1 比較: TMR 2D 格子は Plot3d 系で\n"
             << "      現行の読み込み経路(CGNS Unstructured のみ)から読めない。変換手順の決定が先。\n"
-            << "    - criteria [thresholds.wall_distance] の 3 閾値は未承認(第 2 回承認待ち)なので、\n"
-            << "      上の実測値を合否判定には使わない。\n";
+            << "    - criteria [thresholds.wall_distance] の max_rel_err_analytic_structured と\n"
+            << "      max_rel_err_mindist_dat は未承認(承認待ち)なので、その 2 項目は実測記録のみ。\n"
+            << "      max_err_vs_mesh_wall_over_cell_width=0.25 は 2026-11-21 第 2 回承認済みで、\n"
+            << "      上の円筒ケースで合否を判定した(実測 worst /h=1.080e-01 <= 0.25)。\n";
 
   if (!json_path.empty()) write_json(json_path);
   std::cout << "s6_wall_distance_gate: ALL PASS\n";
