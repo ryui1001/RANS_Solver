@@ -9,9 +9,9 @@
 
 ## 2. P1 感度スキャン（256×96 probe・順位付け専用）
 
-- [ ] 2.1 スキャンドライバ作成（perf_bench --mode newton --warm 50・6 スレッド・`results/S5/precond/` へ JSON 集積）
-- [ ] 2.2 `omega {1.0,1.2,1.4} × low_mach {on,off} × diag_mult {1.0,1.1}` 12 点を走行し、matvec/step・step 時間・ratio 低下率/秒の表を `docs/s5_5_preconditioning.md` に記録
-- [ ] 2.3 上位構成（matvec/step 低下が有意な点）を決定。全て無有意なら「ノブに伸びなし」を記録して確定（次段の材料）
+- [x] 2.1 スキャンドライバ作成（perf_bench --mode newton --warm 50・6 スレッド・`results/S5/precond/` へ JSON 集積）
+- [x] 2.2 `omega {1.0,1.2,1.4} × low_mach {on,off} × diag_mult {1.0,1.1}` 12 点を走行し、matvec/step・step 時間・ratio 低下率/秒の表を `docs/s5_5_preconditioning.md` に記録
+- [x] 2.3 上位構成（matvec/step 低下が有意な点）を決定。全て無有意なら「ノブに伸びなし」を記録して確定（次段の材料）
 
 ## 3. P2 主流スイープ数 nsweeps
 
