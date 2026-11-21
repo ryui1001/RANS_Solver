@@ -51,6 +51,7 @@
 #include "rans/terms/inviscid_term.hpp"
 #include "rans/terms/time_term.hpp"
 #include "rans/terms/viscous_term.hpp"
+#include "rans/time/line_sgs_preconditioner.hpp"
 #include "rans/time/lusgs_integrator.hpp"
 #include "rans/time/newton_krylov_integrator.hpp"
 
@@ -72,6 +73,10 @@ struct Options {
   double cfl = 8.0;
   int gmres_max = 120;
   double resid_tol = 1e-30;  // 収束打ち切り（既定は実質無効＝全 steps 走行。スキャンでは 1e-8）
+  // 前処理設定（S5.5 スキャン配線・既定は現行構成と同一）。
+  double precond_omega = 1.0;
+  double precond_diag_mult = 1.0;
+  bool precond_low_mach = true;
   bool gmres_parallel = true;  // 既定 ON（2026-11-19 数値 PASS 優先）。env=0 で無効化可
   bool line_parallel = true;   // 同上（RANS_LINE_PARALLEL=0 で無効化可）
   std::string out;
@@ -133,6 +138,13 @@ bool parse_args(int argc, char** argv, Options& o) {
       o.gmres_max = static_cast<int>(num);
     } else if (arg == "--resid-tol") {
       if (!take_double(i, o.resid_tol)) return false;
+    } else if (arg == "--omega") {
+      if (!take_double(i, o.precond_omega)) return false;
+    } else if (arg == "--diag-mult") {
+      if (!take_double(i, o.precond_diag_mult)) return false;
+    } else if (arg == "--low-mach") {
+      if (!take_double(i, num)) return false;
+      o.precond_low_mach = num != 0.0;
     } else if (arg == "--gmres-parallel") {
       o.gmres_parallel = true;
     } else if (arg == "--line-parallel") {
@@ -249,6 +261,10 @@ struct Measurement {
   long long warm_steps_done = 0;
   int matvecs_last_step = 0;
   long long matvecs_total = 0;       // run 累計 GMRES matvec（スキャン判定用）
+  int matvecs_max_step = 0;          // run 中最大（消化率判定用）
+  double ew_eta_min = 0.0, ew_eta_median = 0.0, ew_eta_max = 0.0;
+  double precond_apply_s = 0.0;
+  std::string precond_scheme;
   double initial_residual_l2 = 0.0;  // ratio = final/initial 算出用
   bool converged = false;
   bool aborted = false;
@@ -315,7 +331,12 @@ Measurement measure_newton(const Case& k, const Options& o) {
     nk.gmres.max_iter = o.gmres_max;
     nk.gmres_parallel = o.gmres_parallel && env_or("RANS_GMRES_PARALLEL", "") != "0";
     nk.line_parallel = o.line_parallel && env_or("RANS_LINE_PARALLEL", "") != "0";
-    auto integrator = std::make_unique<NewtonKrylovIntegrator>(nk);
+    PrecondOptions popt;  // 前処理設定（既定は現行構成と同一・CLI で上書き）
+    popt.omega = o.precond_omega;
+    popt.diag_mult = o.precond_diag_mult;
+    popt.low_mach = o.precond_low_mach;
+    auto integrator = std::make_unique<NewtonKrylovIntegrator>(
+        nk, std::make_unique<LineSgsPreconditioner>(popt));
     NewtonKrylovIntegrator* probe = integrator.get();
     Solver solver(k.mesh, k.gas, make_equation_system(k.mesh, k.c, o, o.cfl),
                   std::move(integrator));
@@ -329,6 +350,13 @@ Measurement measure_newton(const Case& k, const Options& o) {
     m.abort_detail = rep.abort_detail;
     m.matvecs_last_step = probe->last_gmres_matvecs();
     m.matvecs_total = probe->total_gmres_matvecs();
+    m.matvecs_max_step = probe->matvecs_max_step();
+    m.ew_eta_min = probe->ew_eta_min();
+    m.ew_eta_median = probe->ew_eta_median();
+    m.ew_eta_max = probe->ew_eta_max();
+    m.precond_apply_s = probe->precond_apply_s();
+    if (const NewtonPreconditioner* pc = probe->preconditioner())
+      m.precond_scheme = pc->scheme_name();
     m.initial_residual_l2 = rep.initial_residual_l2;
     m.converged = rep.converged;
     m.residual_l2 = rep.final_residual_l2;
@@ -376,6 +404,10 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   os << "  \"kappa\": " << json_num(o.kappa) << ",\n";
   os << "  \"cfl\": " << json_num(o.cfl) << ",\n";
   os << "  \"gmres_max\": " << o.gmres_max << ",\n";
+  os << "  \"precond_omega\": " << json_num(o.precond_omega) << ",\n";
+  os << "  \"precond_diag_mult\": " << json_num(o.precond_diag_mult) << ",\n";
+  os << "  \"precond_low_mach\": " << (o.precond_low_mach ? "true" : "false") << ",\n";
+  os << "  \"precond_scheme\": " << json_str(m.precond_scheme) << ",\n";
   os << "  \"gmres_parallel\": " << (o.gmres_parallel && env_or("RANS_GMRES_PARALLEL", "") != "0"
                                             ? "true"
                                             : "false")
@@ -403,6 +435,11 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   os << "],\n";
   os << "  \"matvecs_last_step\": " << m.matvecs_last_step << ",\n";
   os << "  \"matvecs_total\": " << m.matvecs_total << ",\n";
+  os << "  \"matvecs_max_step\": " << m.matvecs_max_step << ",\n";
+  os << "  \"ew_eta_min\": " << json_num(m.ew_eta_min) << ",\n";
+  os << "  \"ew_eta_median\": " << json_num(m.ew_eta_median) << ",\n";
+  os << "  \"ew_eta_max\": " << json_num(m.ew_eta_max) << ",\n";
+  os << "  \"precond_apply_s\": " << json_num(m.precond_apply_s) << ",\n";
   os << "  \"initial_residual_l2\": " << json_num(m.initial_residual_l2) << ",\n";
   os << "  \"residual_ratio\": "
      << json_num(m.initial_residual_l2 > 0.0 ? m.residual_l2 / m.initial_residual_l2 : 0.0)

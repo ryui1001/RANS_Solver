@@ -47,6 +47,10 @@ class NewtonPreconditioner {
                             std::vector<double>& scratch) const;
 
   virtual const std::vector<double>& cell_diag() const = 0;
+
+  // 実効設定値の記録用アクセス（S5.5 前処理スキャンの JSON 記録専用。数値経路不変）。
+  virtual PrecondOptions options() const { return {}; }
+  virtual const char* scheme_name() const { return "none"; }
 };
 
 class ScalarJacobiPreconditioner : public NewtonPreconditioner {
@@ -62,6 +66,8 @@ class ScalarJacobiPreconditioner : public NewtonPreconditioner {
   void apply_raw(std::span<const double> rhs, std::vector<double>& out) const override;
 
   const std::vector<double>& cell_diag() const override { return diag_; }
+
+  PrecondOptions options() const override { return opt_; }
 
  protected:
   struct CellFace {

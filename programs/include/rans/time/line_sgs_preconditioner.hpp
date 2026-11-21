@@ -34,6 +34,11 @@ class LineSgsPreconditioner final : public BlockJacobiPreconditioner {
   int inferred_nx() const { return nx_; }
   int inferred_ny() const { return ny_; }
 
+  const char* scheme_name() const override {
+    return !structured_ok_ ? "block_jacobi_fallback"
+                           : (streamwise_sgs_ ? "line_sgs_blockthomas_xgs" : "line_sgs_blockthomas");
+  }
+
   // Task 9 (opt-in): true のとき build の列組立・Block-Thomas 分解と、
   // streamwise_sgs=false の apply 列求解を並列化する。列は互いに独立で
   // 列内演算順も変えないため、ON でも OFF とビット一致・スレッド数非依存。

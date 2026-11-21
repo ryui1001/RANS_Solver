@@ -11,6 +11,7 @@
 #include "rans/time/newton_krylov_integrator.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -151,6 +152,19 @@ void NewtonKrylovIntegrator::begin_run() {
   last_lin_res_ = 0.0;
   last_gmres_matvecs_ = 0;
   total_gmres_matvecs_ = 0;
+  matvecs_max_step_ = 0;
+  ew_etas_.clear();
+  ew_eta_min_ = 0.0;
+  ew_eta_max_ = 0.0;
+  precond_apply_s_ = 0.0;
+}
+
+double NewtonKrylovIntegrator::ew_eta_median() const {
+  if (ew_etas_.empty()) return 0.0;
+  std::vector<double> sorted = ew_etas_;
+  std::sort(sorted.begin(), sorted.end());
+  const std::size_t n = sorted.size();
+  return (n % 2 == 1) ? sorted[n / 2] : 0.5 * (sorted[n / 2 - 1] + sorted[n / 2]);
 }
 
 StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
@@ -303,7 +317,9 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
     };
 
     auto papply = [&](std::span<const double> v, std::vector<double>& out) {
+      const auto t0 = std::chrono::steady_clock::now();
       precond_->apply_scaled(v, row_w_, scale, out, pre_scratch_);
+      precond_apply_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     };
 
     auto matvec = [&](std::span<const double> v, std::vector<double>& out) {
@@ -326,11 +342,23 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
       if (last_alpha_ < 1.0 || norm > 0.7 * prev_norm_ || consecutive_rejects > 0) {
         gcfg.tol = std::fmin(gcfg.tol, cfg_.gmres.tol);
       }
+      ew_etas_.push_back(gcfg.tol);  // 記録は clamp 込みの実効線形 tol（S5.5 観測）
     }
 
     const GmresResult gres = gmres_.solve(b_, dx_, matvec, papply, gcfg);
     last_gmres_matvecs_ = gres.matvecs;
     total_gmres_matvecs_ += gres.matvecs;
+    matvecs_max_step_ = std::max(matvecs_max_step_, gres.matvecs);
+    if (!ew_etas_.empty()) {
+      const double e = ew_etas_.back();
+      if (ew_eta_min_ == 0.0 && ew_eta_max_ == 0.0) {
+        ew_eta_min_ = e;
+        ew_eta_max_ = e;
+      } else {
+        ew_eta_min_ = std::fmin(ew_eta_min_, e);
+        ew_eta_max_ = std::fmax(ew_eta_max_, e);
+      }
+    }
     for (std::size_t c = 0; c < nc; ++c) {
       for (int k = 0; k < kNV; ++k) {
         dx_[kNV * c + static_cast<std::size_t>(k)] *= scale[k];

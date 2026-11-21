@@ -2,10 +2,10 @@
 
 ## 1. P1 観測強化とノブ配線
 
-- [ ] 1.1 NewtonKrylovIntegrator に matvec ステップ別 max（run 中最大）と EW eta 分布（min/median/online 集計）の観測を追加（数値不変・begin_run でリセット）
-- [ ] 1.2 受入 JSON（blasius_report）と perf_bench JSON へ `matvecs_max_step`・eta 要約・前処理設定実効値（omega/diag_mult/low_mach/nsweeps/scheme）を記録
-- [ ] 1.3 `blasius_verification` と `perf_bench` へ `--omega`・`--diag-mult`・`--low-mach 0/1` を追加（`PrecondOptions` へ配線・既定は現行値のまま不変）
-- [ ] 1.4 ビルド＋ctest 8/8・既定実行が現行受入（`blasius_slau_r120_pol2.json`）と全収束量ビット一致のこと（観測のみで数値不変の検証）
+- [x] 1.1 NewtonKrylovIntegrator に matvec ステップ別 max（run 中最大）と EW eta 分布（min/median/online 集計）の観測を追加（数値不変・begin_run でリセット）
+- [x] 1.2 受入 JSON（blasius_report）と perf_bench JSON へ `matvecs_max_step`・eta 要約・前処理設定実効値（omega/diag_mult/low_mach/nsweeps/scheme）を記録
+- [x] 1.3 `blasius_verification` と `perf_bench` へ `--omega`・`--diag-mult`・`--low-mach 0/1` を追加（`PrecondOptions` へ配線・既定は現行値のまま不変）
+- [x] 1.4 ビルド＋ctest 8/8・既定実行が現行受入（`blasius_slau_r120_pol2.json`）と全収束量ビット一致のこと（観測のみで数値不変の検証）
 
 ## 2. P1 感度スキャン（256×96 probe・順位付け専用）
 
