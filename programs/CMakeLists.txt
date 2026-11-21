@@ -35,6 +35,7 @@ add_library(rans_solver_lib STATIC
   src/mesh/cgns_reader.cpp
   src/mesh/box_generator.cpp
   src/mesh/flat_plate_generator.cpp
+  src/mesh/wall_distance.cpp
   src/flux/inviscid_flux.cpp
   src/flux/rusanov_flux.cpp
   src/flux/roe_flux.cpp
@@ -83,7 +84,7 @@ target_link_libraries(flat_plate_main PRIVATE rans_solver_lib)
 # ---------------------------------------------------------------------------
 enable_testing()
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate)
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})
