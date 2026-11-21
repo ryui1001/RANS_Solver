@@ -4,7 +4,7 @@
 
 ### 位置付け
 - S6 を **2D 段（本 change `s6-turbulence-2d`）** と **3D 段（S6b `s6b-3d-preconditioning`）** へ分割した。2D 段の第一目標は、SA（1 式）と k-ω SST（1994 版・TMR 命名 SSTm）を両方 2D で完成させ、**SA⇔SST の交差検証（C3）まで**を通すこと。3D TMR bump3d との数値比較は S6b の判定に移した（`docs/roadmap.md` S6/S6b）。
-- 基準は `programs/tests/criteria/turbulence_2d.toml`（**draft**）。未承認なので 2D 検証の判定は skip と記録し、draft 値を PASS に使わない。
+- 基準は `programs/tests/criteria/turbulence_2d.toml`（**approved／2026-11-21 の部分承認**）。数値の入った項目で 2D 検証を判定してよい。空欄 5 キー（壁距離 3、後方段差の同一モデル参照差、MMS `tol_p`）は未承認のままなので、それらを含む比較は **skip のまま**とし pass にしない（第 2 回承認で確定）。
 
 ### 採用する方針と不採用案の理由
 
@@ -52,7 +52,7 @@ python3 programs/tools/processing/s6_criteria_derivation.py \
 
 実測値（`results/S6/criteria_derivation_2d.json` の出所、単位 %）:
 
-| 比較量 | コード間 | 格子 1 レベル差分 | RSS | criteria 案 |
+| 比較量 | コード間 | 格子 1 レベル差分 | RSS | criteria（承認値） |
 |---|---|---|---|---|
 | bump2d SA $C_L$ | 0.307 | 0.248 | 0.395 | 0.5 |
 | bump2d SA $C_D$ | 0.570 | 0.142 | 0.587 | 0.8 |
@@ -83,29 +83,47 @@ python3 programs/tools/processing/s6_criteria_derivation.py \
 交差検証で報告する model-form 差（**判定には使わない**）: bump2d 細格子 $N=901{,}120$ の CFL3D 値で SA→SST が $C_L$ +0.592、$C_D$ +0.900、$C_{D,p}$ +10.291、$C_{D,v}$ −0.224。平板 $y^+=0.09$ で $C_D$ 0.632、$C_f$ 1.157。$C_{D,p}$ の 10% は圧力抗力が小さいことによる見かけの拡大で、実装誤差と混同しない。
 
 ### 導出中に判明した注意点
-- 平板の plain SST(1994) 参照は `FlatPlate_validation/sst-cf_cfl3d.dat` にしか無い。`FlatPlate/SST/` の現行ファイルは SST-Vm で、plain SST は `_old` 扱い。本 change の実装は SSTm なので同一形式の plain SST が筋だが、TMR の現行推奨 SST-Vm との差も報告する必要があり、参照の選択は人間承認事項に残した。
+- 平板の plain SST(1994) 参照は `FlatPlate_validation/sst-cf_cfl3d.dat` にしか無い。`FlatPlate/SST/` の現行ファイルは SST-Vm で、plain SST は `_old` 扱い。本 change の実装は SSTm なので同一形式の plain SST が筋だが、TMR の現行推奨 SST-Vm との差も報告する必要があり、参照の選択を人間へ諮った（**2026-11-21 承認で SSTm 基準で合格判定、SST-Vm との差は報告のみ**に確定）。
 - `Effect_of_yplus` の $y^+$ 感度は CFL3D の 1 系統のみ。別コードの $y^+$ 感度は無いので、SST の上限 0.2 は CFL3D 実測に基づく要求である。
 - 参照 DAT に「どの格子レベルの値か」が書かれていないものがある。レベル不明の値を閾値の根拠にしない（bump3d の $C_{D,p}$ で問題になったのと同じ論点）。
 
-### 未決事項（人間の承認が必要。AI が埋めない）
+### criteria 承認記録（2026-11-21 第 1 回・部分承認）と残る未決事項
+
+**承認された範囲**（人間 chat 2026-11-21、`approved_by = "inui (human chat 2026-11-21)"`、`approved_utc = 2026-11-21T10:01:06Z`、`content_sha256 = 8b06cc9d0a645500…00362719`）:
+
+| 項目 | 承認値 | 判定に使うか |
+|---|---|---|
+| 平板 `cf_x097_rel_tol` / `cd_rel_tol` | 0.005 / 0.006 | する |
+| 平板 `yplus_max_sst` / `yplus_max_sa` | 0.2 / 1.0 | する（格子要件） |
+| bump2d SA `cl/cd/cd_p/cd_v_rel_tol` | .005/.008/.010/.010 | する |
+| bump2d SST `cl/cd/cd_p/cd_v_rel_tol` | .007/.005/.006/.006 | する |
+| 後方段差 `reattach_vs_exp_abs_tol` | 0.40 | 報告用（実測は閾値にしない方針も承認） |
+| 併せて確定した判断 | 合成則は **RSS**、平板 SST 参照は **SSTm（1994）**で SST-Vm との差は報告のみ | — |
+
+**未承認のまま（空欄 5 キー。該当比較は skip）**。いずれも導出根拠がまだ生成できていないため、初測値から案を作って**第 2 回承認**を取る。AI が数値を埋めない。
+
 1. 壁距離の 3 閾値（`max_rel_err_analytic_structured` / `_unstructured` / `_mindist_dat`）。初測の実測分布から導き直す。TMR 値の生成アルゴリズムは不明
-2. 後方段差の同一モデル参照との差。自前 3 段階の格子収束残余 $d_{grid}$ の実測が前提
+2. 後方段差の同一モデル参照との差（`reattach_vs_same_model_ref_abs_tol`）。自前 3 段階の格子収束残余 $d_{grid}$ の実測が前提で、案は `max(2*d_grid, 0.10)`
 3. 乱流 MMS の `tol_p`。S5 の既存 MMS 実測と揃えるか別値にするか
-4. 平板 SST の参照を SSTm（plain SST）にするか SST-Vm にするか
-5. bump2d の $S_{ref}/C_{ref}$ の公式定義（典型入力との突き合わせが未完了）
-6. 許容値の合成を RSS のままにするか線型和（安全側）へ変えるか（bump3d.toml と同じ論点）
+
+**判定に使わない残務**: bump2d の $S_{ref}/C_{ref}$ の公式定義（典型入力との突き合わせが未完了）。突き合わせが済むまで bump2d の絶対値比較は、参照と同じ定義で揃えた相対比較に限定する。
 
 ### 確認コマンド
 
 ```
-# criteria の lint（draft は skip になること。approved は承認メタデータ＋ハッシュ照合）
+# criteria の lint（approved は承認メタデータ＋本文ハッシュ照合で pass になる）
 python3 -c "import sys,pathlib; sys.path.insert(0,'programs/tools/scripts'); \
 import validation_runner as vr; \
 [print(c['status'], c['id'], c['detail']) for c in vr.criteria_lint(pathlib.Path('programs/tests/criteria'))]"
+
+# 本文ハッシュの再計算（criteria/README.md の手順。content_sha256 行を除く）
+python3 -c "import sys,pathlib; sys.path.insert(0,'programs/tools/scripts'); \
+import validation_runner as vr; \
+print(vr.criteria_content_hash(pathlib.Path('programs/tests/criteria/turbulence_2d.toml')))"
 
 # lint 契約の回帰テスト
 PYTHONPATH=programs/tools/scripts .venv/bin/python -m pytest \
   programs/tests/verification/test_criteria_lint.py -q
 ```
 
-実行結果（2026-11-21）: `criteria:turbulence_2d` は `skip status=draft(人間承認前)`、回帰テスト 7 passed。`ruff check` と `mypy` は `programs/tools/processing/s6_criteria_derivation.py` で clean。
+実行結果（2026-11-21 承認後）: `criteria:turbulence_2d` は **`pass`（承認済み by inui (human chat 2026-11-21) @ 2026-11-21T10:01:06Z）**、ハッシュ一致。回帰テスト 7 passed。`ruff check` と `mypy` は `programs/tools/processing/s6_criteria_derivation.py` で clean。承認前の lint（`skip`）は同日第 1 回コミット `8dfb4e6` で実測済み。

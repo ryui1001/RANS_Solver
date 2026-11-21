@@ -101,7 +101,7 @@ $k \sim \omega \sim y^{-2}$ の壁挙動は MMS の残差に剛性項として�
 
 ### D8: criteria は 2 分割し、2D 段は新規ファイルで判定する
 
-- 新規 `programs/tests/criteria/turbulence_2d.toml`: MMS 次数、層流極限誤差、conformability、壁則適合帯域、SA⇔SST 差の帯域、保存則残余。**draft で起案し、承認メタデータが揃うまで判定は skip**
+- 新規 `programs/tests/criteria/turbulence_2d.toml`: MMS 次数、層流極限誤差、conformability、壁則適合帯域、SA⇔SST 差の帯域、保存則残余。**draft で起案 → 2026-11-21 部分承認(空欄 5 キーは第 2 回承認まで判定 skip)**
 - 既存 `nasa_tmr_bump3d.toml`: 3D 段へ移す(内容・閾値案は変更しない)
 - `docs/roadmap.md` の S6 記述を分割後定義へ更新し、S7 の依存辺が新定義で意味を保つかを明記する。段階番号の扱いはroadmap 更新時に確定する
 
