@@ -276,13 +276,53 @@ uvx clang-tidy -p build programs/src/mesh/wall_distance.cpp   # 新規ファイ�
 
 `results/S6/mesh/jet2d_3levdn.cells.csv` / `.dump.json` / `.mindist_compare.json`(Git 非登録)。
 
-### `max_rel_err_mindist_dat` の承認案(2026-11-22・人間承認待ち。toml には未記入)
-実測に基づき、**壁直上のみ判定、遠方は報告専用**とする案(遠方は TMR の zone 別壁集合・分節限定距離と
-定義が違い、基準化できない):
-- 壁直上セル(`d_tmr_mean < 0.05`、n=288)の比 r = d_ours / d_tmr_mean について
-  **`p95 |r − 1| ≤ 1e-6`**(実測 2.91e-10。平板機械精度 1e-12 と節点平均化の 1e-10 の間の安全係数)
-- かつ **`|r − 1| > 1e-3` のセルは壁直上の 1 % 以下**(実測 1/288 = 0.35 %。角での最近傍壁切り替わりは物理的に予期される)
-- 遠方(n=4832)は median/p95/min を JSON に記録し、判定しない
+### 第 3 回承認の反映と、mindist 判定式の無効判明(2026-11-22)
+
+第 3 回承認(chat JST 2026-11-22 00:39)で壁距離の残り 2 項目を toml へ記入した。
+
+- **a) `max_rel_err_analytic_structured = 1.0e-12`(承認済み・合否へ組み込み完了)**: Gate
+  `s6_wall_distance_gate` の平板 1 壁 / 上下 2 壁 / 候補数 1 / 伸縮格子 / 直墙角の 5 ケースが
+  `s.max_rel < 1e-12` を判定する形がそのまま該当キーの判定で、**実測 worst max_rel = 0.000e+00**。
+  実測 0 なので「max を 2 倍して上切り」が適用できず、二重精度の丸め(eps=2.2e-16)を内包する
+  上界 1e-12(eps の約 4500 倍)を案として承認を受けた。
+- **b) mindist 判定(承認された式は無効と判明。skip に戻した)**: 承認式は壁直上 mix の
+  `p95 |r−1| ≤ 1e-6` + `|r−1| > 1e-3` は 1% 以下。実測は **p95 = 5.000e-01、外れ 32/288 = 11.1%
+  で fail**。第 3 回承認の議事(上記 272 行表)に「外れ 1 件」と書いたのは母集団を分けておらず
+  誤り。正しくは 32 件で、全員が**壁に接する第一層セル**だった。
+
+原因は参照側の定義にある(`mindist.dat` の節点値)。**壁面上の節点に 0 ではなく床値(= その zone
+の第一セル高さ Δ)が入る**。検証は zone 別の節点値で、zone0 の最小値 2.003074e-03 を持つ節点
+33 個の y が 0.497997(第一内側列)と 0.5(壁面列)の両方にまたがる。よって壁接第一層セルは
+4 節点平均が Δ、当方の重心値は Δ/2(= 幾何的に厳密)で、ratio = ours/tmr は原理的に 0.5 になる。
+
+壁接/非接を**格子から機械的に**分けるため、`rmesh_field_dump` の CSV へ `n_wall_faces` 列
+(そのセルが持つ壁 patch の面数。jet2d_3levdn は 32)を追加し、`mindist_compare.py` が
+分布を分けて出すようにした。実測(2026-11-22・同一格子・wall=viscous_solid 32 面):
+
+| 分類 | n | 比 ours/tmr | 判定量 | 実測 |
+|---|---|---|---|---|
+| 壁に接する第一層 | 32 | 中央値 0.5000000000000067 | `max abs(r − 0.5)` | **9.283e-03**(31 件は 2e-14 以下) |
+| 接しない近傍 | 256 | min 0.999999999871785 / 中央値 1.0000000000000135 | `p95 abs(r − 1)` | **2.914e-10**(= max) |
+| 接しない近傍 | 256 | 同上 | `abs(r − 1) > 1e-3` の割合 | **0 / 256** |
+| 遠方(判定対象外) | 4832 | 中央値 0.99224 / min 0.1224 | 分布記録のみ | 定義差(分節限定距離) |
+
+`max 9.283e-03` の 1 件はノズル後端(x=0)隅の節点を持つセルで、そこだけ TMR がコフロウ側
+(zone 1)の第一セル高さ 2.154648e-03 を入れていた(4 節点平均 2.040967e-03)。当方側の値は
+他の 31 件と同じ Δ/2 で変わらない。
+
+**第 4 回承認の依頼(数値は toml に書かず空欄のまま。承認まで `mindist_compare.py` は
+`verdict=skip`)**:
+
+| キー | 案 | 実測 | 導出 |
+|---|---|---|---|
+| `mindist_wall_adjacent_gap_vs_half_max` | 0.02 | 9.283e-03 | 2 倍して上切り |
+| `mindist_near_interior_p95_rel_err` | 1.0e-06 | 2.914e-10 | 第 3 回承認で承認済みの同一値(4 桁の余裕は CSV 経由の丸め・再現実行差の安全側。実測へ合わせて緩めた値ではない) |
+| `mindist_near_interior_outlier_frac_max` | 0.01 | 0/256 | 同上(後端隅のような実挙動 1 件を許す余裕) |
+
+合否判定の実装は `mindist_compare.py --criteria` が担当し、キーが空欄なら判定せず
+`verdict=skip`(exit 0)、fail のみ exit 1。回帰は `programs/tests/verification/
+test_mindist_criteria.py`(閾値は toml から読む／空欄は skip／壁接 0 件・非接 0 件は raise)。
+**基準を実測へ合わせて緩めておらず、判定キーを空欄へ戻したのは「判定しない」側の変更**。
 
 ### 再現コマンド
 ```bash
@@ -293,6 +333,9 @@ bash programs/tools/scripts/build.sh
 python3 programs/tools/scripts/mindist_compare.py \
   --mindist datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat \
   --csv results/S6/mesh/jet2d_3levdn.cells.csv \
-  --out results/S6/mesh/jet2d_3levdn.mindist_compare.json
+  --out results/S6/mesh/jet2d_3levdn.mindist_compare.json \
+  --criteria programs/tests/criteria/turbulence_2d.toml   # 現行は verdict=skip(第 4 回承認待ち)
 uvx --from cmake ctest --test-dir build        # 10/10
+./build/s6_wall_distance_gate --json results/S6/wall_distance_gate.json
+bash programs/tools/scripts/test_python.sh -q  # 49 passed / 3 failed(既知の 3 件のみ)
 ```

@@ -81,7 +81,7 @@
 
 ### メッシュ経路（A 案）— Python/C++ 両経路・mindist 定義差実測まで完了（2026-11-22・tasks 2.6）
 - 追加（C++）: 共有ビルダ `unstructured_builder.*`（DD 補償幾何・面 census・patch 割当・validate 閉合・`face_radius`）、`.rmesh` リーダ `native_mesh_reader.*`（破損 8 種を全 `SolverError`）、ダンプ CLI `rmesh_field_dump`、Gate `s6_rmesh_gate`。**ctest 10/10**。`cgns_reader.cpp` は CGNS 解析専用に縮小（回帰は `s1_mesh_gate` が継続）。
-- 実測（jet2d_3levdn）: 5120 セル全定義・`viscous_solid` 32 面/面積 20・重心 1 対 1 の最大ズレ 4.475e-08。`mindist.dat` との壁距離は**壁直上 n=288 で p95 比 1.0000000003（機械精度）**、遠方 n=4832 は median 0.99224・min 0.1224（TMR の zone 別壁集合・分節限定距離との定義差として再現）。診断スクリプト `programs/tools/scripts/mindist_compare.py`。詳細は `docs/mesh_io_gap_20261121.md` ⑧ と `docs/s6_implementation.md` 2026-11-22 節。
+- 実測（jet2d_3levdn）: 5120 セル全定義・`viscous_solid` 32 面/面積 20・重心 1 対 1 の最大ズレ 4.475e-08。`mindist.dat` との壁距離は**壁直上 n=288 で p95 比 1.0000000003**（ただしこれは壁接セルを混ぜた値で、後に壁接 32 セルが ratio 0.5 と判明。下記【第 3 回承認】を参照）。遠方 n=4832 は median 0.99224・min 0.1224（TMR の zone 別壁集合・分節限定距離との定義差として再現）。診断スクリプト `programs/tools/scripts/mindist_compare.py`。詳細は `docs/mesh_io_gap_20261121.md` ⑧ と `docs/s6_implementation.md` 2026-11-22 節。
 - **付随修正（実測で判明）**: 旧壁距離は接平面の無限外挿で、ノズル板延長線上の遠方セルが d=0.0033（真の最近傍壁 149 先）に潰れていた（SA 破壊項 ∝ 1/d²・SST F1 が遠方で暴れる）。前面のみ `d = max(h−q, L−R_f)`（`FaceGeom::face_radius`）で拘束・背面は従来どおり除外（初版の背面 reach 適用＝板裏漏れバグは Gate 10b `nozzle_plate_backface` で固定）。既存検査（平板 0.000e+00・円筒 order 2.861/2.244/2.063・worst /h 1.080e-01）は不変。
 - TMR 2D 格子（PLOT3D `.p2dfmt(.gz)` + V2k `.nmf`）を **厚み 1 層 HEXA_8 の内部バイナリ `.rmesh`** へ変換する経路を作った（A 案・承認済み）。追加: `programs/tools/processing/{mesh_reader,grid2d,rmesh}.py`、`programs/tools/scripts/tmr_grid_to_rmesh.py`、テスト `programs/tests/verification/test_mesh_reader.py`（**17 passed** = 合成 13 + 実データ 4）。ruff・mypy は新規 4 ファイル無警告。
 - **融合は座標一致では作れない**（ノズル壁 y=0.5 の両側で節点座標が完全一致するが両側とも壁）。**.nmf の one-to-one 宣言だけで**融合し、宣言のない一致節点は統合しない。coflowingjet2d 3levdn: 5347→5281 節点、接続面の節点差 **0.0**、宣言面の内部面化 32/32・32/32。
@@ -89,12 +89,20 @@
 - 実測（`results/S6/mesh/*.report.json`）: jet 3levdn 5281 節点・5120 セル・ΣV 21000、bump 1levdn 226305・225280・257.4831254、backstep 3levdn 20297・19968・1490。3 例とも全セル正体積・内部面 1 対 1・境界面 1 回だけ・パッチ被覆完了を検査通過。`.nmf` 配付の変種（backstep2d の `Block#` 全行 1 → 振替 **+ warning・exit 1**、LS89 のクォート無し境界名、bump/backstep の範囲分割面）も吸収。詳細は `docs/mesh_io_gap_20261121.md` ⑦。
 - **新規ギャップ**: `flatplate2d` には格子が添付されていない（結果 .dat/.nml のみ）→ criteria の「flatplate=quad 545x385」は未充足。平板検証は既存 `flat_plate_generator` の自作格子か別途入手が必要。
 
+### 第 3 回承認（2026-11-22 人間 chat・JST 00:39）— 壁距離の残り 2 項目。うち mindist 判定は同日の実測で無効と判明
+- **承認された内容**: ① `max_rel_err_analytic_structured = 1.0e-12` ② `mindist.dat` との比較（壁直上のみ判定・遠方は分布記録のみ）。`content_sha256 = 713c5774f54753ea24320c3b…`（第 2 回の 4dd219f4… は commit `ba0c4d0` までの本文）。
+- **①は合否へ組み込み完了**: Gate `s6_wall_distance_gate` の平板 1 壁／上下 2 壁／候補数 1／伸縮格子／直墙角の 5 ケースが `max_rel < 1e-12` を判定（**実測 worst max_rel = 0.000e+00**）。Gate の JSON note と末尾印字を「合否へ組み込み済み／判定保留」の区別に更新。
+- **②は判定式が無効と判明（実測 fail。基準は緩めていない）**: 承認式（壁直上 mix で `p95 |r−1| ≤ 1e-6` ＋ 外れ ≤ 1%）の実測は **p95 0.500・外れ 32/288 = 11.1%**。原因は参照側の定義で、**`mindist.dat` は壁面上の節点に 0 でなく床値（第一セル高さ Δ）を入れる**（zone0 で床値 2.003074e-03 の節点 33 個が y=0.497997 と y=0.5 の両列にまたがる）。よって壁に接する第一層セルは 4 節点平均が Δ・当方の重心値は Δ/2 で ratio=0.5（32 セルの中央値 0.500000、31 件は 2e-14 以下、最大 9.283e-03 はノズル後端隅の 1 セル）。**実装誤差ではなく承認式の設計ミス**なので、判定キーを空欄へ戻して **skip**（第 3 回承認時に記録した「外れ 1 件」は母集団を分けておらず誤り。正しくは 32 件）。
+- **壁接／非接の機械的分類を追加**: `rmesh_field_dump` の CSV へ `n_wall_faces` 列（そのセルが持つ壁 patch 面数。jet2d は 32）。`mindist_compare.py` は壁接 32（`|ratio−0.5|`）と非接 256（`|ratio−1|` の p95・外れ割合）を分けて分布を出し、`--criteria` のキーが揃ったときだけ判定、空欄なら `verdict=skip`。回帰テスト `programs/tests/verification/test_mindist_criteria.py`（10 件）。非接の実測は **p95 = max = 2.914e-10・外れ 0 件**。
+- **第 4 回承認を依頼中（criteria の数値 3 キーのみ。AI は埋めない）**: `mindist_wall_adjacent_gap_vs_half_max = 0.02`（実測 9.283e-03 を 2 倍して上切り）／`mindist_near_interior_p95_rel_err = 1.0e-06`／`mindist_near_interior_outlier_frac_max = 0.01`（後 2 つは第 3 回承認で承認済みの同一値。実測は 2.914e-10 と 0 件）。
+- 検査: `ctest` **10/10**、`test_python.sh` **49 passed / 3 failed**（既知の 3 件のみ）、ruff・mypy は変更ファイル無警告、clang-tidy error 0。
+
 ### 未達・次の判断
-- **criteria 空欄 4 キー（承認待ち。AI は数値を埋めない）**: 壁距離 2 キー（`max_rel_err_analytic_structured`＝案 1e-12／`max_rel_err_mindist_dat`＝**2026-11-22 実測に基づく案を提示済み**：壁直上のみ `p95 |r−1| ≤ 1e-6`（実測 2.91e-10）かつ `|r−1|>1e-3` は壁直上の 1% 以下（実測 0.35%）、遠方は定義差のため報告専用。`docs/s6_implementation.md` 2026-11-22 節）、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。承認されるまで該当比較は **skip**（pass にしない）。
+- **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: mindist 判定 5 キー（不使用 2 = 第 3 回承認の壁接 mix 式、**第 4 回承認待ち 3** = 上の案。承認まで `mindist_compare.py` は `verdict=skip`）、後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol`、乱流 MMS の `tol_p`。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は曲壁 0.25（第 2 回承認）と構造格子 1.0e-12（第 3 回承認）のみ実施済み。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
-- ~~**次の実装は tasks 2.6**~~ → **2.6 完了（2026-11-22）**。`mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）は実測で解消し、壁距離の遠方クランプ修正と Gate 化まで完了。次の実装は **3.1（乱流輸送系の部品 API）** から進める（承認済み閾値で判定可。壁距離の 4 キー承認待ち比較は skip 継続）。
-- **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（現状 `test_python.sh` は 37 passed / 3 failed）。
-- 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離そのものの合否判定は上記 4 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
+- ~~**次の実装は tasks 2.6**~~ → **2.6 完了（2026-11-22）**。`mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）は実測で解消し、壁距離の遠方クランプ修正と Gate 化まで完了。次の実装は **3.1（乱流輸送系の部品 API）** から進める（承認済み閾値で判定可。mindist 判定は第 4 回承認まで skip 継続）。
+- **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（現状 `test_python.sh` は 49 passed / 3 failed）。
+- 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離の合否判定は曲壁 0.25 と構造格子 1.0e-12 を実施済みで、`mindist.dat` との比較だけ第 4 回承認まで測定値の記録のみ（skip）。
 
 ---
 

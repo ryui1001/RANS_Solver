@@ -177,6 +177,12 @@ bash programs/tools/scripts/test_python.sh -q     # 合成 13 + 実データ 4
   **定義差**として再現した（判定キーは壁直上のみに限定する案を 2026-11-22 提示・承認待ち）。
 - 遠方の d→0 潰れ（旧定義の欠陥）は壁距離の**面実寸クランプ**で解消。修正の経緯・式・Gate
   （`s6_wall_distance_gate` の `finite_wall_clamp` と `nozzle_plate_backface`）は `docs/s6_implementation.md`。
+- **2026-11-22 追加判明（参照側の節点値の定義）**: `mindist.dat` は**壁面上の節点に 0 でなく床値
+  （= その zone の第一セル高さ Δ）を入れる**。zone0 で節点 d の最小値 2.003074e-03 を持つ節点
+  33 個の y が 0.497997（第一内側列）と 0.5（壁面列）の両列にまたがることで確認。よって壁に接する
+  第一層セルは 4 節点平均が Δ、当方の重心値は Δ/2 で ratio=0.5（jet2d の壁接 32 セルが全員そう）。
+  壁接/非接の分類は `rmesh_field_dump` の新列 `n_wall_faces`（そのセルが持つ壁 patch 面数）で機械的に
+  行う。分布の内訳と第 4 回承認案は `docs/s6_implementation.md` 2026-11-22 節。
 
 ### 再現コマンド（追加分）
 ```bash
