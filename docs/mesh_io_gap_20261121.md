@@ -132,13 +132,13 @@ y=0.5** で、その全 17 節点の壁距離は `2.003073692e-03`（= mindist.d
   レコードに潰れる**ので、飾りとして落とす（1 行 1 レコード）
 
 ### 残るギャップ（ここから先が必要）
-- C++ 側に `.rmesh` リーダ（`native_mesh_reader`）とダンプ CLI が無い → **壁距離の実格子比較は
-  引き続き skip**。census／補償演算は `cgns_reader.cpp:34-125` を共有ビルダへ抽出して再利用する
+- ~~C++ 側に `.rmesh` リーダ（`native_mesh_reader`）とダンプ CLI が無い~~ → **2026-11-22 解決（⑧）**
 - **flatplate2d には格子が添付されていない**（`FlatPlate/` は結果 .dat と .nml のみ）。平板検証は
   自作格子（既存 `flat_plate_generator`）か別途入手が必要。criteria の「flatplate=quad 545x385」は
   まだ満たしていない
-- `mindist.dat` との比較キー（TMR は節点値・当方はセル中心。TMR は壁面の**分節限定距離**で
-  当アルゴリは面の**平面上距離**）は未解決。C++ 側のダンプで実測してから案を提示する
+- ~~`mindist.dat` との比較キー（TMR は節点値・当方はセル中心。TMR は壁面の**分節限定距離**で
+  当アルゴリは面の**平面上距離**）は未解決~~ → **2026-11-22 実測完了（⑧）。判定は壁直上のみ・
+  遠方は報告専用の設計で解決**
 
 ### 再現コマンド（リポジトリ直下）
 ```bash
@@ -151,4 +151,40 @@ python3 programs/tools/scripts/tmr_grid_to_rmesh.py \
   --report results/S6/mesh/jet2d_3levdn.report.json \
   --mindist $D/coflowingjet2d/mindist.dat
 bash programs/tools/scripts/test_python.sh -q     # 合成 13 + 実データ 4
+```
+
+---
+
+## ⑧ C++ `.rmesh` 経路と mindist 定義差の実測（2026-11-22・tasks 2.6 完了）
+
+⑦ の残ギャップ 1・3 を解決した。詳細な数式・実測表は `docs/s6_implementation.md`
+「2026-11-22: tasks 2.6 完了」節にまとめ、ここでは経路側のみ記録する。
+
+### 追加した C++ 部品
+| ファイル | 責務 |
+|---|---|
+| `programs/{include/rans/mesh,src/mesh}/unstructured_builder.*` | 共有ビルダ（DD 補償幾何・面 census・patch 割当・validate 閉合・`face_radius` 算出）。CGNS と `.rmesh` が同一経路 |
+| `programs/{include/rans/mesh,src/mesh}/native_mesh_reader.*` | `.rmesh` リーダ。magic/version/nnpe・寸法と残余バイト・id 範囲・末尾残余の破損をすべて `SolverError` で拒否 |
+| `programs/src/mesh/cgns_reader.cpp` | CGNS API 解析専用に縮小（幾何は共有ビルダ）。回帰は `s1_mesh_gate` が継続して見る |
+| `programs/main/rmesh_field_dump.cpp` | `--mesh x.rmesh --out stem.csv [--wall 名] [--json meta.json]` で セル重心・体積・h・壁距離 d を CSV ダンプ |
+| `programs/tests/gates/s6_rmesh_gate.cpp` | 合成箱格子の正常系 + 破損 8 種拒否 + 宣言不整合 2 種。`ctest` **10/10** |
+| `programs/tools/scripts/mindist_compare.py` | TMR 節点値(4 節点平均)と当方セル重心値の 1 対 1 診断(判定ではなく定義差実測) |
+
+### 実測（jet2d_3levdn・`results/S6/mesh/` に保存・Git 非登録）
+- 重心の 1 対 1 対応は最大ズレ **4.475e-08**（格子スケール ~200 に対し 2e-10）で Python 変換と C++ 補償演算の幾何は一致。
+- `mindist.dat` との壁距離は**壁直上(n=288)で p95 比 1.0000000003（機械精度）**。遠方(n=4832)は
+  median 0.99224・p95 1.0000000000141・min 0.1224 で、ズレは TMR の zone 別壁集合・分節限定距離との
+  **定義差**として再現した（判定キーは壁直上のみに限定する案を 2026-11-22 提示・承認待ち）。
+- 遠方の d→0 潰れ（旧定義の欠陥）は壁距離の**面実寸クランプ**で解消。修正の経緯・式・Gate
+  （`s6_wall_distance_gate` の `finite_wall_clamp` と `nozzle_plate_backface`）は `docs/s6_implementation.md`。
+
+### 再現コマンド（追加分）
+```bash
+./build/rmesh_field_dump --mesh results/S6/mesh/jet2d_3levdn.rmesh \
+  --out results/S6/mesh/jet2d_3levdn.cells.csv --wall viscous_solid \
+  --json results/S6/mesh/jet2d_3levdn.dump.json
+python3 programs/tools/scripts/mindist_compare.py \
+  --mindist datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat \
+  --csv results/S6/mesh/jet2d_3levdn.cells.csv \
+  --out results/S6/mesh/jet2d_3levdn.mindist_compare.json
 ```

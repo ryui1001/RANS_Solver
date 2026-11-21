@@ -79,7 +79,10 @@
 - **Plot3d 格子の扱い**: TMR 2D 格子（`coflowingjet2d/Grids` の `.nmf`+`.p3dfmt/.p2dfmt`、bump2d/backstep2d も同系列）の読み込み・変換経路を **AI 裁量で実装してよい**と承認。`mindist.dat` との 1 対 1 比較はこの経路が通り次第 BLOCKED 解除。実装中も壁距離の実格子比較は skip のまま。
 - **メッシュ経路のギャップを調査・記録**（`docs/mesh_io_gap_20261121.md`）: 現行 `cgns_reader.cpp` は Structured zone を拒否（`:176-178`）、体積セルは HEXA_8/TETRA_4 のみで QUAD_4/TRI_3 は境界要素扱い（`:281-289`）、GridConnectivity 未読で多ゾーンを単一 census へ融合（`:272-279`、s1-mesh-io 仕様違反）、BC 型は保持されず PointList/PointRange boco は面 0 枚で `validate()` 落ち。**実データ走査で bump2d の CGNS も `Unstructured` + QUAD_4 と確定** → 壁距離だけでなく **S6 の実格子検証そのものがメッシュ経路の決定に依存**する。候補は A: Python で厚み 1 押し出し HEXA_8 化（現行リーダと `nz=1` 運用をそのまま使う／推奨）、B: リーダに 2D 要素を体積扱いで追加、C: Structured + GridConnectivity を仕様どおり実装（S6b にも効く）。CGNS をライブラリで実際に開いての ZoneType 確認は未実施。
 
-### メッシュ経路（A 案）— Python 側は完了、C++ 側リーダは未着手（2026-11-21）
+### メッシュ経路（A 案）— Python/C++ 両経路・mindist 定義差実測まで完了（2026-11-22・tasks 2.6）
+- 追加（C++）: 共有ビルダ `unstructured_builder.*`（DD 補償幾何・面 census・patch 割当・validate 閉合・`face_radius`）、`.rmesh` リーダ `native_mesh_reader.*`（破損 8 種を全 `SolverError`）、ダンプ CLI `rmesh_field_dump`、Gate `s6_rmesh_gate`。**ctest 10/10**。`cgns_reader.cpp` は CGNS 解析専用に縮小（回帰は `s1_mesh_gate` が継続）。
+- 実測（jet2d_3levdn）: 5120 セル全定義・`viscous_solid` 32 面/面積 20・重心 1 対 1 の最大ズレ 4.475e-08。`mindist.dat` との壁距離は**壁直上 n=288 で p95 比 1.0000000003（機械精度）**、遠方 n=4832 は median 0.99224・min 0.1224（TMR の zone 別壁集合・分節限定距離との定義差として再現）。診断スクリプト `programs/tools/scripts/mindist_compare.py`。詳細は `docs/mesh_io_gap_20261121.md` ⑧ と `docs/s6_implementation.md` 2026-11-22 節。
+- **付随修正（実測で判明）**: 旧壁距離は接平面の無限外挿で、ノズル板延長線上の遠方セルが d=0.0033（真の最近傍壁 149 先）に潰れていた（SA 破壊項 ∝ 1/d²・SST F1 が遠方で暴れる）。前面のみ `d = max(h−q, L−R_f)`（`FaceGeom::face_radius`）で拘束・背面は従来どおり除外（初版の背面 reach 適用＝板裏漏れバグは Gate 10b `nozzle_plate_backface` で固定）。既存検査（平板 0.000e+00・円筒 order 2.861/2.244/2.063・worst /h 1.080e-01）は不変。
 - TMR 2D 格子（PLOT3D `.p2dfmt(.gz)` + V2k `.nmf`）を **厚み 1 層 HEXA_8 の内部バイナリ `.rmesh`** へ変換する経路を作った（A 案・承認済み）。追加: `programs/tools/processing/{mesh_reader,grid2d,rmesh}.py`、`programs/tools/scripts/tmr_grid_to_rmesh.py`、テスト `programs/tests/verification/test_mesh_reader.py`（**17 passed** = 合成 13 + 実データ 4）。ruff・mypy は新規 4 ファイル無警告。
 - **融合は座標一致では作れない**（ノズル壁 y=0.5 の両側で節点座標が完全一致するが両側とも壁）。**.nmf の one-to-one 宣言だけで**融合し、宣言のない一致節点は統合しない。coflowingjet2d 3levdn: 5347→5281 節点、接続面の節点差 **0.0**、宣言面の内部面化 32/32・32/32。
 - **.nmf 面番号の対応を実測確定**（面 1,2=第 3 軸垂直／3,4=退化軸垂直／5,6=第 2 軸垂直。PLOT3D 標準 I/J/K 番号とはズレる）。独立性の確認として `mindist.dat` と突き合わせ、**.nmf が `viscous_solid` とする面 = x∈[-10,0], y=0.5 で全 17 節点が床値 2.003073692e-03**、壁でない面の中央値は 0.225〜201.5。
@@ -87,9 +90,9 @@
 - **新規ギャップ**: `flatplate2d` には格子が添付されていない（結果 .dat/.nml のみ）→ criteria の「flatplate=quad 545x385」は未充足。平板検証は既存 `flat_plate_generator` の自作格子か別途入手が必要。
 
 ### 未達・次の判断
-- **第 2 回承認の残り（criteria 空欄 4 キー）**: 壁距離 2 キー（`max_rel_err_analytic_structured`＝案 1e-12、実測 0.0 に対し機械精度_band_として提示／`max_rel_err_mindist_dat`＝メッシュ経路の実測後に案提示）、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。承認されるまで該当比較は **skip**（pass にしない）。AI は数値を埋めない。
+- **criteria 空欄 4 キー（承認待ち。AI は数値を埋めない）**: 壁距離 2 キー（`max_rel_err_analytic_structured`＝案 1e-12／`max_rel_err_mindist_dat`＝**2026-11-22 実測に基づく案を提示済み**：壁直上のみ `p95 |r−1| ≤ 1e-6`（実測 2.91e-10）かつ `|r−1|>1e-3` は壁直上の 1% 以下（実測 0.35%）、遠方は定義差のため報告専用。`docs/s6_implementation.md` 2026-11-22 節）、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。承認されるまで該当比較は **skip**（pass にしない）。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
-- **次の実装は tasks 2.6**（C++ 側 `.rmesh` リーダ + centroid/d ダンプ CLI）。これがないと `mindist.dat` との実測比較（定義差 2 件＝TMR は節点値・分節限定距離／当方はセル中心・平面上距離）を進められず、`max_rel_err_mindist_dat` の案も出せない。
+- ~~**次の実装は tasks 2.6**~~ → **2.6 完了（2026-11-22）**。`mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）は実測で解消し、壁距離の遠方クランプ修正と Gate 化まで完了。次の実装は **3.1（乱流輸送系の部品 API）** から進める（承認済み閾値で判定可。壁距離の 4 キー承認待ち比較は skip 継続）。
 - **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（現状 `test_python.sh` は 37 passed / 3 failed）。
 - 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離そのものの合否判定は上記 4 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
 

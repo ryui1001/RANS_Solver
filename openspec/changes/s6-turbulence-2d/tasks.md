@@ -49,8 +49,11 @@
   - **.nmf 面番号の対応を実測確定**(寸法 (A,B,C)=(退化次元,ni,nj) に対し面 1,2 は C 垂直 / 3,4 は A 垂直 / 5,6 は B 垂直。PLOT3D 標準の I/J/K 番号とはズレる)。coflowingjet2d の 17 面が全て実境界エッジに対応し、**.nmf が `viscous_solid` とする面は x∈[-10,0], y=0.5 で全 17 節点が mindist の床値 2.003073692e-03**、壁でない面の中央値は 0.225〜201.5(2 桁以上の差)。
   - 実測(`results/S6/mesh/*.report.json`、Git 非登録): jet 3levdn 5281 節点 / 5120 セル / ΣV 21000、bump 1levdn 226305 / 225280 / 257.4831254、backstep 3levdn 20297 / 19968 / 1490。3 例とも全セル正体積・内部面 1 対 1・境界面 1 回だけ・パッチ被覆完了を検査通過。backstep2d の `.nmf` は `Block#` 列が全行 `1` なので出現順へ振り替え **warning + exit 1**(黙って直さない)。LS89 のクォート無し境界名と bump/backstep の範囲分割面も reader 側で吸収。
   - **新規ギャップ(記録)**: `flatplate2d` には格子が添付されていない(`FlatPlate/` は結果 .dat と .nml のみ)。criteria の「flatplate=quad 545x385」は未充足で、平板検証は既存 `flat_plate_generator` の自作格子か別途入手が必要。
-- [ ] 2.6 C++ 側に `.rmesh`(内部バイナリ)リーダと centroid/d ダンプ CLI を追加する。`cgns_reader.cpp:34-125` の census・補償演算を共有ビルダへ抽出し、CGNS 経路の回帰は `s1_mesh_gate` で確認する
-  - 未着手。これが無いと `mindist.dat` との実測比較(定義差 2 件の解決と `max_rel_err_mindist_dat` の案提示)に進めない。
+- [x] 2.6 C++ 側に `.rmesh`(内部バイナリ)リーダと centroid/d ダンプ CLI を追加する。`cgns_reader.cpp:34-125` の census・補償演算を共有ビルダへ抽出し、CGNS 経路の回帰は `s1_mesh_gate` で確認する
+  - 完了 2026-11-22: 共有ビルダ `unstructured_builder.{hpp,cpp}`(DD 補償幾何・面 census・patch 割当・validate 閉合・`face_radius` 算出)、`.rmesh` リーダ `native_mesh_reader.{hpp,cpp}`(magic/version/nnpe・寸法と残余バイト・id 範囲・末尾残余の破損を全 `SolverError`)、`cgns_reader.cpp` は CGNS 解析専用に縮小。ダンプ CLI `programs/main/rmesh_field_dump.cpp`(CSV `cell,x,y,z,volume,h,d,d_defined` + 概要 JSON)。新 Gate `s6_rmesh_gate`(合成箱格子の正常系 + 破損 8 種拒否 + 宣言不整合 2 種)。`ctest` **10/10**、変更・新規 C++ は clang-tidy error 0(`box_generator` の既存様式 35 件は HEAD と同一・加算なし)
+  - 実測(jet2d_3levdn): 5120 セル全定義・内面 10080/境界面 10560・`viscous_solid` 32 面/面積 20・d_min 1.00154e-03・d_max 195.342。重心 1 対 1 の最大ズレ 4.475e-08(Python 変換と C++ 補償演算の幾何は一致)
+  - **付随修正(実測で判明)**: 旧壁距離は接平面の無限外挿で、ノズル板延長線上の遠方セルが d=0.0033(真の最近傍壁 149 先)に潰れていた(SA 破壊項 ∝ 1/d²・SST F1 が遠方で暴れる)。前面のみ `d = max(h−q, L−R_f)`(`face_radius`)で拘束し背面は従来どおり除外。Gate に `finite_wall_clamp`(4 セル 1e-12 厳密)と `nozzle_plate_backface`(同位置法線反向 2 面対・板裏漏れの実測バグ回帰)を追加。**既存検査(平板 0.000e+00・円筒 order 2.861/2.244/2.063・worst /h 1.080e-01)は不変**。詳細は `docs/s6_implementation.md` 2026-11-22 節
+  - `mindist.dat` 定義差の実測(`programs/tools/scripts/mindist_compare.py` 新設): 壁直上 n=288 で median 1.0000000000000127・p95 1.0000000003・外れ 1 件(0.4907=角での最近傍壁切替)。遠方 n=4832 で median 0.99224・p95 1.0000000000141・min 0.1224(ノズル後端直下の細帯=TMR の分節限定距離との定義差)。→ **`max_rel_err_mindist_dat` 承認案**: 壁直上のみ `p95 |r−1| ≤ 1e-6` かつ `|r−1|>1e-3` は壁直上の 1% 以下、遠方は報告専用(実測は上)。toml 未記入・人間承認待ち。承認されるまでこの比較は**判定しない(skip 継続)**
 
 ## 3. 乱流輸送系の骨格(A2)
 

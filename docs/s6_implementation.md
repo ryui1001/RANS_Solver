@@ -216,6 +216,7 @@ sagitta = R (1 - cos(π/n_θ))     n_θ=32: 4.815e-3  64: 1.205e-3  128: 3.012e-
 - `datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat` との 1 対 1 比較（tasks 2.2 の実格子参照）: TMR 2D 格子は Plot3d 系で、現行の読み込み経路は CGNS Unstructured のみ（`src/mesh/cgns_reader.cpp` の `only Unstructured CGNS zones are supported` で拒否）。**Plot3d→内部形式の変換手順の決定が先**。Gate 出力にも BLOCKED を印字している。S6 の検証 4 ID すべてに効く問題なので、判断を優先して諮る。
 - 壁距離のうち `max_rel_err_analytic_structured` と `max_rel_err_mindist_dat` は未承認なので実測記録のみ（曲壁の `max_err_vs_mesh_wall_over_cell_width = 0.25` は 2026-11-21 第 2 回承認済みで、Gate 側の円筒ケースで合否判定した）。
 - **進捗（2026-11-21）**: 変換経路は A 案で実装開始。**Python 側（形式 reader・ゾーン融合・厚み 1 層 HEXA_8 化・品質検査・`.rmesh` 書き出し・CLI）は完了**し、coflowingjet2d / bump2d / backstep2d の 3 格子を実際に変換して全検査を通過させた。C++ 側に `.rmesh` リーダ（tasks 2.6）が無いので `mindist.dat` との 1 対 1 比較は **引き続き BLOCKED**。定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・平面上距離）も同じ段で実測する。詳細と実測表は `docs/mesh_io_gap_20261121.md` ⑦。
+- **進捗（2026-11-22）**: tasks 2.6 完了（C++ 側 `.rmesh` リーダ + 共有ビルダ + ダンプ CLI + Gate）。`mindist.dat` との 1 対 1 比較は**診断実測まで完了**（定義差が数値として確定。壁距離の遠方クランプ修正が必要だった → 下記 2026-11-22 節）。判定キー `max_rel_err_mindist_dat` のみ人間承認待ちで skip 継続。
 
 ### 再現コマンド
 ```
@@ -223,4 +224,75 @@ bash programs/tools/scripts/build.sh
 ./build/s6_wall_distance_gate --json results/S6/wall_distance_gate.json
 uvx --from cmake ctest --test-dir build --output-on-failure   # 9/9
 uvx clang-tidy -p build programs/src/mesh/wall_distance.cpp   # 新規ファイルは警告なし
+```
+
+## 2026-11-22: tasks 2.6 完了 — `.rmesh` の C++ 経路・壁距離の遠方クランプ・mindist 定義差実測
+
+### 追加・変更した部品
+- `programs/{include/rans/mesh,src/mesh}/unstructured_builder.*`: **共有ビルダ**。DD 補償幾何
+  (TwoSum/TwoProd の面法線 ΔS・体積)、面 census(整列頂点集合ハッシュ)、patch 割当、`validate()` までを
+  CGNS 経路と `.rmesh` 経路で共有する。面の実寸 `face_radius`(= 面内の最遠頂点距離)もここで計算する。
+- `programs/{include/rans/mesh,src/mesh}/native_mesh_reader.*`: 内部バイナリ `.rmesh` リーダ。
+  magic `RMESH1` / version 1 / nnpe 8 の整合、寸法と残余バイト数の照合(壊れた寸法での巨大確保防止)、
+  patch index・節点 id の範囲、末尾残余をすべて `SolverError` で拒否する。
+- `programs/src/mesh/cgns_reader.cpp`: CGNS API の解析専用に書き換え(幾何は共有ビルダへ)。
+  節点の大域 id = zone オフセット + CGNS id − 1 はセル・境界要素で共通。
+- `programs/main/rmesh_field_dump.cpp`: 検証支援 CLI。CSV `cell,x,y,z,volume,h,d,d_defined` + 概要 JSON。
+  壁距離は `WallDistance`(A1)をそのまま使い、未定義は sentinel `-1` を正直に書く。
+- `programs/tests/gates/s6_rmesh_gate.cpp`: 合成 2 列箱格子の正常系(体積・重心・面数・patch 割当・
+  validate 閉合・壁距離 0.5 厳密)+ 破損 8 種の拒否(magic / version / nnpe / 切り詰め / 末尾残余 /
+  patch index 超過 / 節点 id 超過 / winding 反転の負体積)+ 宣言不整合 2 種(実在しない面・未カバー)。
+- `FaceGeom::face_radius`(= max|vertex − centroid|)を `Mesh` の欄として追加し、共有ビルダ・
+  `box_generator`(面の実寸 from dx,dy,dz)が設定。`Mesh::validate()` は有限かつ ≥0 を要求
+  (0 は「実寸情報なし」= 壁距離は面中心距離までの保守的フォールバック)。
+
+### 壁距離の遠方クランプ(実測で判明した欠陥の修正)
+`mindist.dat` との 1 対 1 診断(`programs/tools/scripts/mindist_compare.py` を新設)で、旧定義
+(接平面・曲面外挿の無限延長)はノズル上面 `viscous_solid`(x∈[-10,0], y=0.5)の延長線上、
+最近傍壁が約 149 先にあるセルで d=0.0033(= 平面距離。TMR は 149.1)を出した。この d を乱流源項
+(SA 破壊項 ∝ 1/d²、SST F1 の引数 ∝ 1/d²)へ入れると遠方が暴れるため修正した:
+
+- **前面のみ面実寸で拘束**: `h − q > 0`(候補平面の前側)の面に限り `d = max(h − q, L − R_f)`
+  (`L` = 接平面内の横距離、`R_f` = `face_radius`)。面直上(`L ≤ R_f`)は従来式そのまま。
+- **背面は従来どおり候補から落とす**。初版は背面にも下限を適用し、ノズル板のように同じ位置へ
+  法線反向の面が並ぶ格子で板裏の reach が表に漏れ、x 同一列の全セルが d=0.0351 に張り付いた
+  (実測で発見・Gate 10b で固定)。
+- Gate 実測: 平板 0.000e+00・円筒整列 2.0e-16・シアー order **2.861/2.244/2.063**・worst
+  `|d−d_mesh_wall|/h = 1.080e-01` は**すべて不変**(クランプは無関係)。新規セクション
+  10 `finite_wall_clamp`(床 4 面中 2 面だけ壁。d = max(h, L−R) を 4 セル 1e-12 で厳密)と
+  10b `nozzle_plate_backface`(同位置法線反向の 2 面対。両セル d=0.5 厳密)を追加。`ctest` **10/10**。
+
+### jet2d_3levdn 実測(定義差の確定)
+ダンプ: 5120 セル全定義、内面 10080 / 境界面 10560、patch 6(`viscous_solid` 32 面・面積 20)。
+`d_min = 1.00154e-03`(= 壁第一セル高さ 2.00307e-03 の半分の重心距離で物理と整合)、`d_max = 195.342`。
+
+| 量 | 旧定義(無限外挿) | クランプ後 | 備考 |
+|---|---|---|---|
+| 重心 1 対 1 対応の最大ズレ | 4.475e-08 | 4.475e-08 | 幾何は TMR と一致(絶対値・格子スケール ~200 に対して 2e-10) |
+| 壁直上 n=288 の比 median / p95 | 1.0000000000000 / 3e-10 | 同一 | 定義差なし(機械精度)。min 0.4907 は 1 セル(最近傍壁の切り替わり) |
+| 遠方 n=4832 の比 median / p95 | 0.0437 / 1.0000000000 | **0.99224 / 1.0000000000141** | p95 は機械精度で一致 |
+| 遠方の比 min | 2.213e-05 | **0.1224** | ノズル後端直下(x≈0.32, y≈0.5)の細帯。TMR=分節限定・当方=面半径限定。旧平面距離 0.036 と同程度でゼロ崩壊は解消 |
+| `d_min` | 9.149e-05 | 1.00154e-03 | 遠方潰れが解消し床値の半分へ |
+
+`results/S6/mesh/jet2d_3levdn.cells.csv` / `.dump.json` / `.mindist_compare.json`(Git 非登録)。
+
+### `max_rel_err_mindist_dat` の承認案(2026-11-22・人間承認待ち。toml には未記入)
+実測に基づき、**壁直上のみ判定、遠方は報告専用**とする案(遠方は TMR の zone 別壁集合・分節限定距離と
+定義が違い、基準化できない):
+- 壁直上セル(`d_tmr_mean < 0.05`、n=288)の比 r = d_ours / d_tmr_mean について
+  **`p95 |r − 1| ≤ 1e-6`**(実測 2.91e-10。平板機械精度 1e-12 と節点平均化の 1e-10 の間の安全係数)
+- かつ **`|r − 1| > 1e-3` のセルは壁直上の 1 % 以下**(実測 1/288 = 0.35 %。角での最近傍壁切り替わりは物理的に予期される)
+- 遠方(n=4832)は median/p95/min を JSON に記録し、判定しない
+
+### 再現コマンド
+```bash
+bash programs/tools/scripts/build.sh
+./build/rmesh_field_dump --mesh results/S6/mesh/jet2d_3levdn.rmesh \
+  --out results/S6/mesh/jet2d_3levdn.cells.csv --wall viscous_solid \
+  --json results/S6/mesh/jet2d_3levdn.dump.json
+python3 programs/tools/scripts/mindist_compare.py \
+  --mindist datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat \
+  --csv results/S6/mesh/jet2d_3levdn.cells.csv \
+  --out results/S6/mesh/jet2d_3levdn.mindist_compare.json
+uvx --from cmake ctest --test-dir build        # 10/10
 ```
