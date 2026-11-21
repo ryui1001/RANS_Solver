@@ -8,7 +8,8 @@
 - **輸送方程式の置き場が無い。** `TurbulenceModel` の公開 API は `compute_eddy_viscosity()` のみで、対流・拡散・源項・境界を持たない。乱流変数を載せる状態配列も無い
 - **平均流は 5×5 前提で固まっている。** `using M5 = std::array<double, 25>` が `include/rans/` と `src/` で 44 箇所に出現し、Block Thomas 分解(`factor_block_tridiagonal`)、Line-SGS、Weiss–Smith 低マッハ前処理が全て 5×5 を型に埋め込んでいる
 - **Line-SGS の構造検出は 2D 専用で、3D では静かに劣化する。** `line_sgs_preconditioner.cpp` 49〜98 行は `cell_centroid` の x/y 成分から `(nx_, ny_)` を推定する。3D hex では面の対応が `±1` / `±nx` に一致せず、エッジ配列が空のまま `structured_ok_ = true` になる。つまり **警告なしに Block Jacobi 相当へ化ける**。本 change の対象外だが、3D 段で最初に潰すべき障害として `s6b-3d-preconditioning` へ引き継ぐ
-- **乱流モデルの文献は片側しかない。** knowledge に 001(SA 原典)、002(低 Re 領域での挙動)、007(SA 実装の訂正・明確化)、006/010/013(検証集)がある。一方 **Menter 1994 は `datasets/knowledge/MISSING.md` 5 行目に未収得として明記**され、2003 年の訂正と SST の自由流条件も未収得
+- **乱流モデルの文献は片側しかないが、実装根拠は確保できる。** knowledge に 001(SA 原典)、002(低 Re 領域での挙動)、007(SA 実装の訂正・明確化)、006/010/013(検証集)がある。一方 **Menter 1994 は `datasets/knowledge/MISSING.md` 5 行目に未収得として明記**されている。ただし NASA TMR の SST 頁が保存形の式・全定数・境界条件・SST-2003 差分(原論文の誤記と訂正)を公開しており、無料公開の NASA TM-103975 が保存形の根拠になる。TMR サイトは 2026-02-24 に `turbmodels.larc.nasa.gov` から `tmbwg.github.io/turbmodels/` へ移転したため、既知の旧 URL は読み替えが必要(`datasets/benchmarks/nasa_tmr/bump3d/README.md` の 5〜6 行目は旧 URL のまま)
+- **2D の乱流検証ケースは TMR に存在する。** VERIF/2DB bump-in-channel は格子とともに SA(8 コード)・SSTm(4)・SST-Vm(3)・SST-2003m(3) の参照解を持ち、2DBFS backward facing step は実測($x/H_{reattach}=6.26\pm0.10$)と格子を持つ。bump2d は収得済みの bump3d と同系列なので、**2D で確立した手順を 3D 検証へそのまま移せる**
 
 ## Goals / Non-Goals
 
@@ -58,11 +59,19 @@
 
 ### D5: 壁処理は低 Reynolds 数形のみ、壁関数は採用しない
 
-S5 で承認済みの Blasius 検証・格子系列と同じ流儀に揃え、$\omega$ 壁境界は $\omega = 60\nu/(\beta_0 d^2)$ 形を用いる。壁関数を入れると格子 $y^+$ 依存が検証に混ざる。第一点の $y^+ \le 1$ を検証条件に含める。
+S5 で承認済みの Blasius 検証・格子系列と同じ流儀に揃え、$\omega$ の壁境界は TMR の SST 頁が推奨する $\omega_{wall} = 10 \cdot 6\nu / (\beta_1 (\Delta d_1)^2)$、$k_{wall}=0$ を用いる。壁関数を入れると格子 $y^+$ 依存が検証に混ざる。第一点の $y^+ \le 1$ を検証条件に含める。
 
-### D6: SST は Menter 1994 + 2003 訂正、変種は増やさない
+### D6: SST は 1994 版を標準とし、2003 版は変種として区別して記録する
 
-SST 原典に 2003 年の訂正(定数と $F_1$ 定義)を適用し、SST の自由流 $\infty$ 条件と $k$-$\omega \to k$-$\varepsilon$ 換算は 2003 側の記述に従う。Klinker 等の追加補正は入れない。境界条件の低 $\infty$ 修正(Langtry–Menter)は**S6 では入れない**。TMR の入口条件が $\tilde\nu/\nu = 3$ 系であり、2D 段で必要にならないため。入力が要った場合は criteria 変更として人間へ相談する
+- 標準: Menter (1994) doi:10.2514/3.12149。保存形での書き直しが必要で、その根拠は Menter NASA TM-103975 (1992、NTRS で全文公開) と TMR の SST 頁が示す保存形表記を用いる
+- 2003 版(Menter, Kuntz, Langtry, "Ten Years of Industrial Experience with the SST Turbulence Model," *Turbulence, Heat and Mass Transfer 4*, Begell House, 2003, pp.625-632)は (i) $\mu_t$ の定義が $\Omega$ から $S$ へ、(ii) 生成項のリミッタを $k$・$\omega$ 両式に適用し定数 20→10、(iii) $CD_{k\omega}$ の下限を $10^{-20}\to10^{-10}$、(iv) $\gamma_1=5/9$、$\gamma_2=0.44$、という差分を持つ。**原論文には $\omega$ 式の生成項に誤記があり、訂正版は $\alpha \tilde{\cal P}_k/\nu_t$** であることも TMR 頁に明記されているため、原論文の誤記を実装しないための担保が得られている
+- 実装は **1 種類**(標準 1994 版)を本番既定とし、2003 版との差分が解に与える影響は記録のみ行う(両方を切り替え可能にしない、という D4 の方針は乱流モデルの**変種**にも適用する)
+- 生成項のリミッタ(`min(P, 10 β*ρωk)`)と、$(2/3)\rho k \delta_{ij}$ 項・$P=\mu_t S^2$ 近似の扱いは TMR の命名(m / s / e)で記録する。本プロジェクトでは **(SSTm)**(慣用形)を既定候補とする
+- Klinker 等の追加補正、遷移モデル、SST-RC は入れない。入口条件は 1.6 で収得する bump2d ケースの定義を正典とする
+
+### D9: 乱流モデルの自由流条件は収得ケースの定義に合わせる
+
+SA の入口 $\tilde\nu/\nu$ と SST の $k_\infty, \omega_\infty$ は、VERIF/2DB と 2DBFS のページが定める値をそのまま使う。Menter (1994) の自由流条件は幅のある範囲提示($10^{-5}U_\infty^2/Re_L < k_\infty < 0.1 U_\infty^2/Re_L$ など)で、これだけでは 1 通りに決まらないため、**ケース定義を正典とする判断が交差検証の成否を分ける**。Spalart & Rumsey (2007) doi:10.2514/1.29373 の sustaining 項(SST-sust)は本 change では入れず、外部流で自由流が崩れる場合は別タスクとして起案する
 
 ### D7: MMS は壁を含まない製造解で設計する
 
@@ -92,5 +101,5 @@ $k \sim \omega \sim y^{-2}$ の壁挙動は MMS の残差に剛性項として�
 
 ## Open Questions
 
-- SST の入口条件($k_\infty$ と $\omega_\infty$ の与え方)を、SA の入口 $\tilde\nu/\nu=3$ と整合する形でどの量から導くか。2D 検証では同一条件の定義が必要なため、C1 着手時に決定する(解の外部仕様である criteria に効く場合は人間へ相談する)
-- SA⇔SST 比較に使う 2D 形状。ZPG 平板を確定とし、第 2 例を剥離を含む形状にするかは 8.1 で決める(実測は使わない)
+- 乱流 MMS の空間次数目標。平均流と同じ次数を要求するか、輸送系は 1 次上流で受けてもよいかを 5.1 着手前に決める(criteria の閾値に効くため、後者は人間への相談事項)
+- bump2d の TMR 参照解との突き合わせ許容差。SA 8 コード / SST 4 コードのばらつき幅を実測してから起案するため、1.6 の収得後に数値を埋める

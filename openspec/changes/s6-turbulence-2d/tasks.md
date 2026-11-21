@@ -5,8 +5,11 @@
 - [ ] 1.1 `programs/tests/criteria/turbulence_2d.toml` を **draft** で起案する(判定項目・比較量・測点・正規化・閾値案・未決事項を明記。既知の未決は数値を埋めない)
 - [ ] 1.2 `docs/roadmap.md` の S6 記述を分割後定義へ更新する(S6 = 2D 乱流閉包と 2D 検証、3D TMR bump3d は別段の判定として `nasa_tmr_bump3d.toml` を移す)。S7 の S6 依存が新定義で意味を保つことを明記する
 - [ ] 1.3 `openspec/specs/criteria-protection` の要求どおり、criteria ファイルの追加がハッシュ記録・承認メタデータの手順に乗っているかを確認する(承認は人間のみ。未承認の間は 2D 検証の判定を skip と記録する)
-- [ ] 1.4 未収得の SST 文献を `datasets/knowledge/` に登録する: Menter (1994) doi:10.2514/3.12149、Menter et al. (2003) の訂正、$k$-$\omega$ 系の入口条件・換算の記述。`MISSING.md` の該当項目を更新する。**これが済むまで 6 章に着手しない**
-- [ ] 1.5 `docs/s6_implementation.md` を作成し、方針(分離解・壁距離定義・負値対策・壁処理)と不採用案の理由を記入する
+- [ ] 1.4 SST の実装根拠を `datasets/knowledge/` に登録する。正典は Menter (1994) doi:10.2514/3.12149 だが、**保存形式(保存形)の式・全定数・SST-2003 の変更点(誤記の訂正を含む)は TMR の SST 頁に公開されているので、これを 1 次資料として登録する**: `https://tmbwg.github.io/turbmodels/sst.html`(旧 turbmodels.larc.nasa.gov/sst.html)。併せて全文が無料公開されている Menter, NASA TM-103975 (1992) `https://ntrs.nasa.gov/citations/19930013620` を保存形の根拠として登録し、`MISSING.md` の該当項目を更新する。**これが済むまで 6 章に着手しない**
+- [ ] 1.5 圧縮性 RANS への乱流モデル実装手順(`https://tmbwg.github.io/turbmodels/implementrans.html`、`Pr=0.72` / `Pr_t=0.90` / Sutherland、$(2/3)\rho k$ 項と生成項 $P=\mu_t S^2$ 近似の扱いは `noteonrunning.html`)と、SA 変種の一覧(`spalart.html`)を knowledge に登録する。**m / s / e 変種の命名は本プロジェクトの記録でも TMR の表記に揃える**
+- [ ] 1.6 2D 検証ケースを収得する: VERIF/2DB 「2D Bump-in-channel」`https://tmbwg.github.io/turbmodels/bump.html`(格子と参照解。SA 8 コード、SSTm 4、SST-Vm 3、SST-2003m 3)。既存の `benchmarks/nasa_tmr/bump3d` と同系列なので `benchmarks/nasa_tmr/bump2d/` に置き、取得記録と SHA-256 を付ける
+- [ ] 1.7 2D 検証ケースを収得する: 2DBFS 「2D Backward Facing Step」`https://tmbwg.github.io/turbmodels/backstep_val.html`(格子は `backstep_grids.html`、実測は `Backstep_validation/cp.expnew.dat` / `cf.exp.dat` / `profiles.exp.dat`。Driver & Seegmiller 1985 doi:10.2514/3.8890、ERCOFTAC Classic C.30)。はく離点の公称値 $x/H_{reattach}=6.26\pm0.10$、$Re_H \approx 36000$ を基準記録へ転記する
+- [ ] 1.8 `docs/s6_implementation.md` を作成し、方針(分離解・壁距離定義・負値対策・壁処理)と不採用案の理由、および 1.4〜1.7 の出典対応表を記入する
 
 ## 2. 壁距離(A1)
 
@@ -55,8 +58,8 @@
 
 ## 8. 交差検証と統合(C3)
 
-- [ ] 8.1 交差検証の 2D 形状を確定する(ZPG 平板を確定とし、第 2 例を剥離を含む形状にするかを決める。実測データは使わない)
-- [ ] 8.2 SA と SST を同一格子・同一条件で解き、抗力係数・表面圧力分布・剥離点位置の比較表を `results/S6/` に生成する(後処理は `programs/tools/` へ置く)
+- [ ] 8.1 交差検証の 2D 形状を確定する: 第 1 例 VERIF/2DZP 平板、第 2 例 **VERIF/2DB bump-in-channel**(格子と SA/SST 参照解を 1.6 で収得)、第 3 例 **2DBFS backward facing step**(はく離あり・実測ありを 1.7 で収得)。bump2d は収得済みの bump3d と同系列なので、2D で確立した手順を 3D へそのまま移せる
+- [ ] 8.2 SA と SST を同一格子・同一条件で解き、抗力係数・表面圧力分布・はく離点位置の比較表を `results/S6/` に生成する(後処理は `programs/tools/` へ置く)。bump2d では TMR の参照解(SA 8 コード / SSTm 4 コード)との突き合わせを、backstep では実測のはく離点 $x/H=6.26\pm0.10$ と表面 $C_f$・$C_p$ との比較を、それぞれ交差検証に含める
 - [ ] 8.3 分離連成の収束性を 2D で評価し、収束しないケースがあれば原因を記録して escalate 方針(陰処理範囲拡大 → 交差ヤコビアン → 6×6 化)のどれを採ったかを実測付きで決定する
 - [ ] 8.4 `STATUS.md` を S6 進行中の最新状態へ更新し、`docs/s6_implementation.md` に不成立手法・実測表・再現コマンドを確定させる
 - [ ] 8.5 2D 検証の機械判定を `results/S6/acceptance.json` へ出力する(criteria 未承認の項目は skip とし、pass にしない)
