@@ -77,6 +77,8 @@ struct Options {
   double precond_omega = 1.0;
   double precond_diag_mult = 1.0;
   bool precond_low_mach = true;
+  int precond_nsweeps = 1;
+  std::string precond_scheme = "sym";  // sym=対称 Line-GS（既定・現行）/ rb=赤黒 GS
   bool gmres_parallel = true;  // 既定 ON（2026-11-19 数値 PASS 優先）。env=0 で無効化可
   bool line_parallel = true;   // 同上（RANS_LINE_PARALLEL=0 で無効化可）
   std::string out;
@@ -145,6 +147,11 @@ bool parse_args(int argc, char** argv, Options& o) {
     } else if (arg == "--low-mach") {
       if (!take_double(i, num)) return false;
       o.precond_low_mach = num != 0.0;
+    } else if (arg == "--nsweeps") {
+      if (!take_double(i, num)) return false;
+      o.precond_nsweeps = static_cast<int>(num);
+    } else if (arg == "--scheme") {
+      if (!take_string(i, o.precond_scheme)) return false;
     } else if (arg == "--gmres-parallel") {
       o.gmres_parallel = true;
     } else if (arg == "--line-parallel") {
@@ -335,6 +342,10 @@ Measurement measure_newton(const Case& k, const Options& o) {
     popt.omega = o.precond_omega;
     popt.diag_mult = o.precond_diag_mult;
     popt.low_mach = o.precond_low_mach;
+    popt.nsweeps = o.precond_nsweeps;
+    popt.scheme = (o.precond_scheme == "rb" || o.precond_scheme == "redblack")
+                      ? StreamScheme::RedBlackGS
+                      : StreamScheme::SymmetricLineGS;
     auto integrator = std::make_unique<NewtonKrylovIntegrator>(
         nk, std::make_unique<LineSgsPreconditioner>(popt));
     NewtonKrylovIntegrator* probe = integrator.get();
@@ -407,6 +418,7 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   os << "  \"precond_omega\": " << json_num(o.precond_omega) << ",\n";
   os << "  \"precond_diag_mult\": " << json_num(o.precond_diag_mult) << ",\n";
   os << "  \"precond_low_mach\": " << (o.precond_low_mach ? "true" : "false") << ",\n";
+  os << "  \"precond_nsweeps\": " << o.precond_nsweeps << ",\n";
   os << "  \"precond_scheme\": " << json_str(m.precond_scheme) << ",\n";
   os << "  \"gmres_parallel\": " << (o.gmres_parallel && env_or("RANS_GMRES_PARALLEL", "") != "0"
                                             ? "true"

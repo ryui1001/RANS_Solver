@@ -38,6 +38,16 @@ Stage S5.5（OpenSpec change: `s5-5-preconditioning`）の前処理感度スキ�
   本番ラダーを費やす価値なしと判断（採用候補から除外）。omega は上げる方向に伸びなし。
   逆方向（omega 0.8）を追加測定点として用意（下記 scan2）。
 
+### 追加測定点（omega 逆方向・scan2）
+
+| 構成 | steps | matvec/step | 消化率 | final ratio | 秒/デケード |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| om0.8 lm0 dm1.0 | 120 | 117.6 | 1.01 | 3.33e-03 | 52.16 |
+| om0.8 lm1 dm1.0 | 120 | 120.2 | 1.01 | 3.78e-03 | 55.29 |
+
+omega を下げても matvec/step は下がらず（117〜120）、秒/デケードは悪化（52〜55 vs 38〜40）。
+**omega=1.0 は両方向に対して局所最適**と確認。P1 のノブ地図はこれで完了。
+
 ### 結論（Task 2.3）
 
 **既存ノブに matvec/step の伸びなし**。成功 4 点の matvec/step は 117.1〜118.9（差 1%）、
@@ -48,24 +58,60 @@ Stage S5.5（OpenSpec change: `s5-5-preconditioning`）の前処理感度スキ�
 → **P2（主流スイープ数）・P3（赤黒 GS）で品質そのものを上げるのが本命**と確定。
 ノブは既定（omega 1.0・diag_mult 1.0・low_mach on）維持のまま P2/P3 と交差させる。
 
-## P2: 主流スイープ数 nsweeps — 実施中
+## P2: 主流スイープ数 nsweeps — 2026-11-21 実施
 
-- 実装: `PrecondOptions.nsweeps`（既定 1＝従来高速経路のみでビット一致、
-  >1 は元ブロック保持の完全残差 SGS 反復。`line_sgs_preconditioner.cpp`）
-- probe 点: nsw1chk（既定一致確認）・nsw2/nsw3（lm0）・nsw2（lm1）・omega 0.8 追加 2 点
-- 結果表:（走行後に記入）
+- 実装: `PrecondOptions.nsweeps`（既定 1＝既存高速経路のみ実行でビット一致。
+  >1 は元ブロック（bdiag・line_U_・新設 line_Ly_）から完全残差 A·x を組む
+  Gauss-Seidel 反復 `gs_col_full` へ一般化。line_Ly_ は nsweeps>1 のときのみ確保）
+- 一致確認（Task 3.2）: ctest 8/8。既定実行の probe ビット一致点 nsw1chk が
+  コード導入前バイナリの om1.0_lm1_dm1.0 と steps・matvecs_total/max・state/residual
+  checksum・residual_l2 まで完全一致。本番受入のビット一致は Task 5.x の最終受入で再確認
+- probe 結果（P1 勝者系 om1.0 dm1.0）:
 
-| 構成 | steps | matvec/step | 消化率 | final ratio | 秒/デケード | precond_apply 割合 |
+| 構成 | steps | matvec/step | 消化率 | final ratio | 秒/デケード | apply 割合 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| （走行後） | | | | | | |
+| lm0 nsw1（基準） | 120 | 117.8 | 1.01 | 1.15e-05 | 38.27 | 17% |
+| lm0 nsw2 | 120 | 117.9 | 1.01 | 1.46e-05 | 50.34 | 41% |
+| lm0 nsw3 | 120 | 117.9 | 1.01 | 1.60e-05 | 64.45 | 53% |
+| lm1 nsw1（現既定系） | 120 | 118.4 | 1.01 | 1.24e-05 | 39.54 | 18% |
+| lm1 nsw2 | 120 | 118.3 | 1.01 | 1.44e-05 | 50.67 | 42% |
 
-## P3: 主流方向 赤黒 Gauss-Seidel（TCPGS-RBGS 系）— 未着手
+### 結論（Task 3.3）: 品質頭打ちの機序を記録
+
+**スイープ増加は matvec/step を一切下げない**（117.8→117.9）のに apply 原価だけ
+線形増（17%→41%→53%）し、秒/デケードは悪化の一途。設計文書で予告した
+「3 でも matvec/step が 60% 以下にならないなら品質頭打ち」の判定に該当。
+機序の解釈: x 方向 GS の追スイープが解ける誤差は x 伝播の遅れだけで、GMRES が
+毎 step 予算（120）を使い切る主原因は**前処理行列自体が真のヤコビアンと異なる**
+こと（面項が流束のスペクトル半径系近似で、Upwind4 再構成依存・SLAU 係数・
+低-Re 壁セル領域を反映しない）。スイープの反復では埋まらない誤差源。
+→ nsweeps は既定 1 を維持。改善余地は方式（P3）・ヤコビアン忠実度（P4・対象外）・
+解析的 J·v（別変更）側の話と確定。
+
+## P3: 主流方向 赤黒 Gauss-Seidel（TCPGS-RBGS 系）— 実装済み・probe 走行中
+
+- 実装（Task 4.1）: `PrecondOptions.scheme = {SymmetricLineGS, RedBlackGS}`（既定 sym＝現行）。
+  RBGS の列求解は SGS と同一の `gs_col_full`（完全残差 GS 更新）を使い、違いは走査順のみ:
+  `i ≡ color (mod 2)` の列だけ更新する phase を赤→黒の順で実行する。同一 phase 中の
+  隣接列（i±1）は不変なので同色列が互いに独立 → phase 内は `parallel_for_heavy` で列並列。
+  build で line_Ly_ を確保（RBGS は残差評価を毎回使うため常に必要）。
+  scheme 選択は apply_raw 冒頭の分岐（ループ外・部品選択はループ外原則に従う）
+- 決定性確認: 32×24 probe を RANS_THREADS=1 と 6 で実行し、state/residual checksum・
+  matvecs・scheme 表記（line_sgs_blockthomas_rbgs）まで完全一致（列並列の決定論性を確認）
+- フォールバック確認（Task 4.2）: ctest 8/8（非構造メッシュの Gate を含む）。
+  非構造では選択方式によらず Block Jacobi（scheme 表記 block_jacobi_fallback）・エラーなし
+- probe 結果（Task 4.3・走行中）:（走行後に記入）
+
+| 構成 | steps | matvec/step | 消化率 | final ratio | 秒/デケード |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| （走行後） | | | | | |
 
 ## 再現コマンド
 
 ```
 bash /tmp/opencode/run_precond_scan.sh    # P1 12 点（結果は results/S5/precond に固定）
 bash /tmp/opencode/run_precond_scan2.sh   # P1 追加 omega0.8 + P2 nsweeps probe
+bash /tmp/opencode/run_precond_scan3.sh   # P3 RedBlackGS probe
 python3 /tmp/opencode/analyze_probe.py results/S5/precond   # 順位表再生成
 ```
 

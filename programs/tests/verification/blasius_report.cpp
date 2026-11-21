@@ -430,6 +430,7 @@ std::string build_blasius_acceptance_json(
      << ",\"ew_eta_max\":" << r.ew_eta_max << ",\"precond_apply_s\":" << r.precond_apply_s
      << ",\"precond\":{\"omega\":" << r.precond_omega << ",\"diag_mult\":" << r.precond_diag_mult
      << ",\"low_mach\":" << (r.precond_low_mach ? "true" : "false")
+     << ",\"nsweeps\":" << r.precond_nsweeps
      << ",\"scheme\":\"" << json_escape(r.precond_scheme) << "\"}"
       << ",\"residual0\":" << r.residual0 << ",\"residual_final\":" << r.residual_final
       << ",\"residual_ratio\":" << r.residual_ratio << ",\"converged\":" << B(r.converged)

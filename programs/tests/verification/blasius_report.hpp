@@ -81,6 +81,7 @@ struct BlasiusGridResult {
   double precond_omega = 1.0;
   double precond_diag_mult = 1.0;
   bool precond_low_mach = true;
+  int precond_nsweeps = 1;
   std::string precond_scheme;
   long long abort_step = -1;
   std::string abort_detail;

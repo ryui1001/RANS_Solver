@@ -286,6 +286,7 @@ BlasiusGridResult run_one_grid(int nx, int ny, const BlasiusCond& c, const Ideal
       r.precond_omega = po.omega;
       r.precond_diag_mult = po.diag_mult;
       r.precond_low_mach = po.low_mach;
+      r.precond_nsweeps = po.nsweeps;
       r.precond_scheme = pc->scheme_name();
     }
     wall_measures = nv->wall_measures();
@@ -422,6 +423,12 @@ int main(int argc, char** argv) {
     else if (arg == "--omega" && i + 1 < argc) popt.omega = std::stod(argv[++i]);
     else if (arg == "--diag-mult" && i + 1 < argc) popt.diag_mult = std::stod(argv[++i]);
     else if (arg == "--low-mach" && i + 1 < argc) popt.low_mach = std::stoi(argv[++i]) != 0;
+    else if (arg == "--nsweeps" && i + 1 < argc) popt.nsweeps = std::stoi(argv[++i]);
+    else if (arg == "--scheme" && i + 1 < argc) {
+      const std::string s = argv[++i];
+      popt.scheme = (s == "rb" || s == "redblack") ? StreamScheme::RedBlackGS
+                                                   : StreamScheme::SymmetricLineGS;
+    }
     else if (arg == "--out" && i + 1 < argc) out_path = argv[++i];
     else {
       std::cerr << "unknown/incomplete option: " << arg << "\n";

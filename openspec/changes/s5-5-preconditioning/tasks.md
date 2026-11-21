@@ -15,14 +15,14 @@
 
 ## 3. P2 主流スイープ数 nsweeps
 
-- [ ] 3.1 `PrecondOptions.nsweeps`（既定 1＝現行動作・ビット一致）を実装し、apply の x 方向 GS を反復化。JSON へ記録
-- [ ] 3.2 ctest 8/8・既定実行のビット一致確認
-- [ ] 3.3 probe で `nsweeps {1,2,3}`（P1 勝者ノブとの交差 4 点程度）を走行し、秒/デケードで優位な値を記録。品質頭打ちならその事実を記録
+- [x] 3.1 `PrecondOptions.nsweeps`（既定 1＝現行動作・ビット一致）を実装し、apply の x 方向 GS を反復化。JSON へ記録
+- [x] 3.2 ctest 8/8・既定実行のビット一致確認
+- [x] 3.3 probe で `nsweeps {1,2,3}`（P1 勝者ノブとの交差 4 点程度）を走行し、秒/デケードで優位な値を記録。品質頭打ちならその事実を記録
 
 ## 4. P3 赤黒 Gauss-Seidel（TCPGS-RBGS 系）
 
-- [ ] 4.1 `StreamScheme {SymmetricLineGS, RedBlackGS}` を追加。build で x ラインの色を確定し、apply を色単位求解（同色列独立）へ。選択はループ外の関数選択で実装（ループ内分岐ゼロ）。既定は SymmetricLineGS（現行）のまま
-- [ ] 4.2 非構造格子フォールバック（Block Jacobi）不変の確認・Gate 8/8
+- [x] 4.1 `StreamScheme {SymmetricLineGS, RedBlackGS}` を追加。build で x ラインの色を確定し、apply を色単位求解（同色列独立）へ。選択はループ外の関数選択で実装（ループ内分岐ゼロ）。既定は SymmetricLineGS（現行）のまま
+- [x] 4.2 非構造格子フォールバック（Block Jacobi）不変の確認・Gate 8/8
 - [ ] 4.3 probe で RedBlackGS × `nsweeps {1,2}` を走行。x-sweep 構成との比較表を記録
 - [ ] 4.4 上位 2 構成で本番モード 256×96 単独受入を走行（probe 系差の確認）し、フルラダー候補を確定
 
