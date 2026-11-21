@@ -127,3 +127,81 @@ PYTHONPATH=programs/tools/scripts .venv/bin/python -m pytest \
 ```
 
 実行結果（2026-11-21 承認後）: `criteria:turbulence_2d` は **`pass`（承認済み by inui (human chat 2026-11-21) @ 2026-11-21T10:01:06Z）**、ハッシュ一致。回帰テスト 7 passed。`ruff check` と `mypy` は `programs/tools/processing/s6_criteria_derivation.py` で clean。承認前の lint（`skip`）は同日第 1 回コミット `8dfb4e6` で実測済み。
+
+---
+
+## 2026-11-21: 壁距離(A1)の実装と Gate 実測（tasks 2.1〜2.4）
+
+### 部品と式
+- `programs/include/rans/mesh/wall_distance.hpp` + `programs/src/mesh/wall_distance.cpp`（451 行、`rans_solver_lib` に登録）。
+- API: `WallDistanceSpec{wall_patch_names, n_candidate_faces=4}` → `WallDistance::compute(mesh)` が `const WallDistanceField&` を返す。
+  `WallDistanceField` は `distance[]` / `defined[]` / `n_undefined` / `d_min` / `d_max` / `n_wall_faces` / `n_curvature_fit_fallback` / `curv_rms` と `at()` / `is_defined()` / `all_defined()` / `check_all_defined()` / `check_finite_positive()`。未定義マーカーは `kWallDistanceUndefined = -1.0`（NaN・inf は使わない）。
+- 壁パッチ名は呼び出し側が `wall_patch_names` で明示する（境界側に「壁か」を判定する API が無いための取決め）。2D 押し出し格子の `zmin`/`zmax` は非壁なので含めない。
+- 距離（1 本の経路）: 最近傍壁面 f の内法線 `m = -n_f`、接平面基底 `(t1, t2)`、`Δx = x_c - x_f` として
+
+  ```
+  t = Δx·m,  U = Δx·t1,  V = Δx·t2
+  d = t - (a U² + b U V + c V²)
+  ```
+
+  `(a,b,c)` は f の周囲壁面中心から決める偶数次曲面 `z = a u² + b uv + c v²` の最小二乗。対角が極小の項（2D 使用時の厚み方向）は落として解き、解けなければ平面仮定 `a=b=c=0` へ落ちる（件数は `n_curvature_fit_fallback` に記録）。平面壁では `a=b=c=0` になり、距離は平面への垂直距離と機械精度で一致する。
+- 探索は面中心の k-d ツリーによる k 最近傍（既定 k=4、同距離は面 index 昇順で決定論的）。曲率 fit は自身を除く **6 面（接する左右 3 面ずつ）**、法線が約 45 度以上変わる面は除外する。
+- **計画 2.1 の「非構造格子は壁面交点探索 + 節点内挿」は不採用**。現行 `Mesh` が節点座標を持たず（面中心・面積ベクトル・面積重心のみ）節点の内挿経路が作れないため、構造・非構造で同じ 1 経路にした。曲壁で 2 次収束することは Gate で実測した（下表）。
+
+### 実装中に棄却した案（実測付き）
+| 論点 | 棄却した案 | 実測で分かったこと |
+|---|---|---|
+| fit stencil の法線フィルター | 異法線の壁面も近い順に混ぜる | 直角 corner で相手側壁を混入させ、L 字形状に二次面を当てて**角近傍だけ数 % 壊れた**。`dot(m_other,m) > 0.7`（約 45 度）で除外した後は max_rel = 0.000e+00 |
+| fit stencil の幅 | 12 面（自身を除く） | 円に二次面を当てた 4 次項汚染で適合曲率が **1/(2R) 比 +14.8%**（n_θ=32）、曲率誤差の収束次数も **0.98** へ劣化。**6 面**で +8.7%、次数 2.049/2.012/2.003 |
+| 曲壁の合否を絶対許容値で置く | 平板と同じ相対許容値 | 一致目標が面中心の載る円 `R_c = R cos(π/n_θ)` になるため、理想円筒面との差は**格子自身の多面化ゆがみ sagitta** で支配される（下の限界節）。平板とは別の立て方が必要 |
+
+### 幾何上の限界（閾値の立て方に効く）
+壁距離は壁の**面中心だけ**を使う。n_θ 等分の円筒壁で面中心は半径 `R_c = R cos(π/n_θ)` の円に載るので、アルゴリの一致目標は `ρ - R_c` であり、criteria 案が書く `d = |x - x0| - R`（理想円筒面）との差は
+
+```
+sagitta = R (1 - cos(π/n_θ))     n_θ=32: 4.815e-3  64: 1.205e-3  128: 3.012e-4  256: 7.530e-5
+```
+
+で決まり、**節点座標を持たない `Mesh` 表現ではこれを越えられない**（アルゴリの誤差ではなく格子の定義差）。よって曲壁の閾値は「相対誤差の実測 2 倍上切り」をそのまま当てると格子依存になり、第 2 回承認で定義を詰める必要がある。
+
+### Gate 実測（`s6_wall_distance_gate`、2026-11-21、ALL PASS）
+`ctest` は **9/9 PASS**（gate 5 本 + verification quick 3 + `perf_bench_smoke`）。JSON 証拠: `results/S6/wall_distance_gate.json`（14 cases、非登録）。
+
+平面壁（BoxMeshGenerator、`nz=1`。参照は `d=y` / `min(y, Ly-y)` / `min(x,y)`）:
+
+| ケース | セル数 | max 相対誤差 | rms 相対誤差 | d 範囲 |
+|---|---|---|---|---|
+| 平板 1 壁（8x12） | 96 | 0.000e+00 | 0.000e+00 | [6.250e-02, 1.438e+00] |
+| 平板 上下 2 壁 | 96 | 0.000e+00 | 0.000e+00 | [6.250e-02, 6.875e-01] |
+| 直角 corner（xmin+ymin） | 100 | 0.000e+00 | 0.000e+00 | [5.000e-02, 9.500e-01] |
+| 幾何級数伸縮格子（ratio 1.09、40 層） | 240 | 0.000e+00 | 0.000e+00 | [2.220e-03, 7.368e-01] |
+| 同上・候補数 1 | 96 | 0.000e+00 | 0.000e+00 | [6.250e-02, 6.875e-01] |
+
+円筒壁（手組み O グリッド、R=1、厚み 0.2、n_r=8。**整列**=方位揃い、**シアー**=半径 1 層ごとに Δθ の 0.5 ねじり。整列格子はセル中心が壁面中心と同じ方位に載り曲率補正が不活性化するので、補正を効かせるケースとしてシアーを併設）:
+
+| n_θ | 整列 max\|d-(ρ-R_c)\| | シアー max\|d-(ρ-R_c)\| | シアー order | curv_rms（1/2R=0.5） | 曲率誤差 order | sagitta |
+|---|---|---|---|---|---|---|
+| 32 | 2.290e-16 | 5.950e-04 | — | 5.434e-01 | — | 4.815e-03 |
+| 64 | 1.943e-16 | 8.190e-05 | 2.861 | 5.105e-01 | 2.049 | 1.205e-03 |
+| 128 | 2.082e-16 | 1.729e-05 | 2.244 | 5.026e-01 | 2.012 | 3.012e-04 |
+| 256 | 2.498e-16 | 4.136e-06 | 2.063 | 5.006e-01 | 2.003 | 7.530e-05 |
+
+付随する判定: 全ケースで `n_curvature_fit_fallback = 0`（平面化フォールバック無し）、壁距離は全方位列で半径方向に単調増加、シアー格子の誤差は sagitta/2 以内。Gate 側の実装要件は平板系が max 相対誤差 < 1e-12、整列格子が < 1e-11·(d_max+1)、シアー格子が < sagitta/2 かつ n_θ 倍で order ≥ 1.5（期待値 2、丸め項を見込んだ下限で、**実測へ合わせていない**）。
+
+### Gate で確認した例外とキャッシュ（tasks 2.3 / 2.4）
+- 壁 patch 指定なし → 全セル未定義（`n_undefined = n_cells`、値は `-1.0` の有限値）。`at()` は `InvalidParameter`、`check_all_defined()` は閉包組立前に `InvalidParameter` で弾く（暗黙の 0 / inf が源項へ流れない）。`check_finite_positive()` は未定義のみなら通す。
+- 未知 patch 名 `InvalidBc` / 壁 patch への内部面混入 `InvalidMesh` / `n_candidate_faces < 1` は `InvalidParameter`。
+- `compute()` のキャッシュキーは `(&mesh, n_cells, n_candidate_faces, 壁 patch 名集合)`。同一なら再計算ゼロ（3 回呼んで `compute_calls()==1`）、`reset()` 後は再計算され `at(0)` はビット同一。壁集合を変えると再計算される（上端セルの最短壁が 1.4375 ↔ 0.0625 で逆転）。
+- 既存 `WallMeasure`（`boundary_condition.hpp:29`、面単位の `T_face/Q_w/tau_n/tau_t/mass_flux`）は `ViscousTerm` がステップごとに埋める別データで、セル中心の壁距離場とは競合しない。
+
+### BLOCKED（pass にしていない）
+- `datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat` との 1 対 1 比較（tasks 2.2 の実格子参照）: TMR 2D 格子は Plot3d 系で、現行の読み込み経路は CGNS Unstructured のみ（`src/mesh/cgns_reader.cpp` の `only Unstructured CGNS zones are supported` で拒否）。**Plot3d→内部形式の変換手順の決定が先**。Gate 出力にも BLOCKED を印字している。S6 の検証 4 ID すべてに効く問題なので、判断を優先して諮る。
+- 壁距離 3 閾値を含む比較は criteria 未承認のため skip 継続。上の実測は合格判定に使わない。
+
+### 再現コマンド
+```
+bash programs/tools/scripts/build.sh
+./build/s6_wall_distance_gate --json results/S6/wall_distance_gate.json
+uvx --from cmake ctest --test-dir build --output-on-failure   # 9/9
+uvx clang-tidy -p build programs/src/mesh/wall_distance.cpp   # 新規ファイルは警告なし
+```

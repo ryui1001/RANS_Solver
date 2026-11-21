@@ -26,12 +26,22 @@
 
 ## 2. 壁距離(A1)
 
-- [ ] 2.1 壁距離部品(2D)を追加する。構造格子は解析幾何で厳密、非構造格子は壁面交点探索 + 内挿。定義は「セル中心から最近傍壁面までの距離」に固定する
-- [ ] 2.2 壁距離の幾何 Gate を追加する。既知形状(平板・円筒断面)で内部セルの相対誤差が許容値以内であることを判定する
-  - 実格子に対する外部参照として `datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat` を使う。TMR が公式に配布する節点ごとの `MinDistancetoNearestWall`(Tecplot 3 zone、`17x33, 17x33, 65x65` = 3 段階下の格子に対応)。bump 系列には壁距離の数値配布が無い(`bump_mindist.jpg` 等の図のみ)ため、実格子での検証はこの 1 件が唯一の参照になる
-  - 判定に使う 3 閾値(`max_rel_err_analytic_structured` / `_unstructured` / `_mindist_dat`)は criteria で**未承認の空欄**。よって本 Gate は「実測分布の記録」までを行い、合否は判定しない。初測値から `max(相対誤差) を 2 倍して上切り`した案を提示し、**第 2 回承認**を取ってから合格化する方法を追加する
-- [ ] 2.3 壁を持たない領域・入口/対称境界だけを持つ格子で、壁距離が未定義として検出されること、および暗黙のゼロや無限大が源項へ入らないことを Gate で確認する
-- [ ] 2.4 再計算タイミング(初回 1 回の固定)をコードと文書に固定し、`wall_measures_` の既存使途と競合しないことを確認する
+- [x] 2.1 壁距離部品(2D)を追加する。構造格子は解析幾何で厳密、非構造格子は壁面交点探索 + 内挿。定義は「セル中心から最近傍壁面までの距離」に固定する
+  - 完了 2026-11-21: `programs/include/rans/mesh/wall_distance.hpp` + `programs/src/mesh/wall_distance.cpp`(451 行)に `WallDistance` / `WallDistanceSpec` / `WallDistanceField` / `kWallDistanceUndefined = -1.0` を実装し、`rans_solver_lib` へ登録。定義は計画どおり「セル中心から最近傍壁面」1 種類に固定し、壁パッチ名は呼び出し側が `wall_patch_names` で明示する(境界側に wall 判定 API が無いため)。
+  - **計画との差異(自己判断で変えた点)**: 「非構造格子は壁面交点探索 + 内挿」は実施せず、**構造・非構造で 1 本の経路**にした。理由: 現行 `Mesh` が節点座標を持たず(面中心 `centroid`・面積ベクトル・面積重心のみ)、節点を探して内挿する経路が作れないため。代わりに ①面中心の k-d ツリーで k 最近傍壁面(既定 k=4、同距離は面 index 順で決定論的)を集め ②最近傍壁面 f の内法線 `m = -n_f` と周囲壁面中心の偶数次最小二乗 fit `(a,b,c)` から `d = t − (a U² + b U V + c V²)` を評価し ③正値の最小値を採用する。平面壁では `a=b=c=0` になって平面距離と機械精度で一致し、曲壁では補正が 2 次で収束する(2.2 の実測)。
+  - **実装中に判明して修正した 2 点**: ① fit stencil に**法線の違う壁面(直墙角の相手側壁)を混ぜる**と L 字形状に二次面を当てて角近傍だけ距離が壊れる → `dot(m_other, m) <= 0.7`(約 45 度)の面を除外した。除外後は直角 corner が機械精度になった ② stencil を 12 面へ広げると、円に二次面を当てた 4 次項汚染で適合曲率が過大になり(n_θ=32 で 1/(2R) 比 **+14.8%**、曲率誤差の収束次数も **0.98** へ劣化)→ **接する左右 3 面ずつの 6 面**に縮小(+8.7%、次数 2.05/2.01/2.00)。
+- [x] 2.2 壁距離の幾何 Gate を追加する。既知形状(平板・円筒断面)で内部セルの相対誤差が許容値以内であることを判定する
+  - 完了 2026-11-21(**実測記録まで・閾値の合否は判定していない**): `programs/tests/gates/s6_wall_distance_gate.cpp`(701 行、ctest 登録済)。`s6_wall_distance_gate: ALL PASS`、`ctest` は **9/9 PASS**(gate 5 本)。JSON 証拠: `results/S6/wall_distance_gate.json`(14 cases、`--json` オプション、非登録)。
+  - 実測(平板系は解析値に対する相対誤差): 平板 1 壁 / 上下 2 壁 / 直角 corner / 幾何級数伸縮格子(`y_nodes` 40 層、壁第 1 セル ~2e-3) / 候補数 1 — **すべて max_rel = 0.000e+00(機械精度)**。`d_min`/`d_max` も解析値と一致(例: 上下 2 壁 12 等分で d_min=0.0625=Δy/2、d_max=0.6875)。
+  - 円筒壁(R=1、手組み O グリッド、n_θ=32/64/128/256、n_r=8)は **整列格子**と**シアー格子**(半径 1 層ごとに Δθ の 0.5 だけねじる。整列格子ではセル中心が壁面中心と同じ方位に載り、曲率補正が完全に不活性化して判別力が無いため追加)の 2 とおき。整列格子は目標式 `ρ − R_c` へ **2.0e-16〜2.5e-16**、シアー格子は **5.95e-4 → 8.19e-5 → 1.73e-5 → 4.14e-6**(n_θ 倍に対して order **2.861 / 2.244 / 2.063** ≥ 1.5)で減少。適合曲率 `curv_rms` は 1/(2R)=0.5 に対して 0.5434→0.5105→0.5026→0.5006 と符号・桁が一致し、誤差は 2.049/2.012/2.003 次で減少。壁距離は全方位列で半径方向に単調増加。
+  - **幾何上の限界(第 2 回承認の案に出す)**: 本アルゴリは壁の**面中心だけ**を使うので、一致目標は面中心の載る円 `R_c = R cos(π/n_θ)` であり、理想円筒面との差は格子自身の多面化ゆがみ **sagitta = R(1 − cos(π/n_θ))** で決まる(n_θ=32 で 4.815e-3、64 で 1.205e-3、128 で 3.012e-4、256 で 7.530e-5)。シアー格子の実測誤差は sagitta/2 以内で、**節点座標を持たない `Mesh` 表現では sagitta を越えられない**(アルゴリの誤差ではなく格子の定義差)。よって平板系の「機械精度」と曲壁の「格子依存」を分けて閾値を置くのが妥当。
+  - 実格子に対する外部参照 `datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat`(Tecplot 3 zone = 格子 3 段階。bump 系列には図しかないため唯一の実測参照)との 1 対 1 比較は **BLOCKED(pass にしていない)**: TMR 2D 格子は Plot3d 系で、現行の読み込み経路は CGNS Unstructured のみ(`src/mesh/cgns_reader.cpp` の `only Unstructured CGNS zones are supported` で拒否)。Plot3d→内部形式の変換手順の決定が先。Gate 出力にも BLOCKED を印字している。
+  - 判定に使う 3 閾値(`max_rel_err_analytic_structured` / `_unstructured` / `_mindist_dat`)は criteria で**未承認の空欄**のまま。上の実測は合格判定に使わず、初測値から案を作って**第 2 回承認**を取ってから合格化する。
+- [x] 2.3 壁を持たない領域・入口/対称境界だけを持つ格子で、壁距離が未定義として検出されること、および暗黙のゼロや無限大が源項へ入らないことを Gate で確認する
+  - 完了 2026-11-21: Gate ケース 6/7 で確認。壁 patch 指定なしは**全セル未定義**(`n_undefined = n_cells`)。値は有限の sentinel `kWallDistanceUndefined = -1.0`(NaN・inf は使わない)で、`at()` は `SolverError(InvalidParameter)`、閉包組立前に呼ぶ `check_all_defined()` が `InvalidParameter` で例外を投げるため、暗黙の 0 / inf が源項へ流れない。未知 patch 名は `InvalidBc`、壁 patch への内部面混入は `InvalidMesh`、`n_candidate_faces < 1` は `InvalidParameter`。2D 押し出し格子の `zmin`/`zmax` は非壁なので `wall_patch_names` に含めない(平板ケースは `ymin`/`ymax` のみで全セル定義)。
+- [x] 2.4 再計算タイミング(初回 1 回の固定)をコードと文書に固定し、`wall_measures_` の既存使途と競合しないことを確認する
+  - 完了 2026-11-21: `compute()` は `(&mesh, n_cells, n_candidate_faces, 壁 patch 名集合)` のキャッシュキーで同一なら再計算しない。Gate で `compute_calls()==1`(3 回呼称)、`reset()` 後は 2 回目で `at(0)` がビット同一(0 誤差)であることを確認。壁集合を変えると再計算されることも、上端セルの最短壁が逆転する(1.4375 ↔ 0.0625)ことで確認した。
+  - `wall_measures_` との競合: 既存の `WallMeasure`(`programs/include/rans/bc/boundary_condition.hpp:29`)は面単位の `T_face / Q_w / tau_n / tau_t / mass_flux` など**壁面での熱流・応力の実測**で、`ViscousTerm` がステップごとに埋める別領域。セル中心の壁距離場とはデータも寿命も異なり競合しない。壁距離は新設の `WallDistanceField`(distance[]/defined[]/統計)が唯一の供給元で、**乱流輸送系(3 章)では閉包組立前に `check_all_defined()` を 1 回通す**運用で確定。
 
 ## 3. 乱流輸送系の骨格(A2)
 

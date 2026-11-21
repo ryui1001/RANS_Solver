@@ -51,7 +51,7 @@
   - `lusgs 128×64 (30 steps)`: `muscl_va+l2roe` `13.15 → 7.74 ms`（**1.70×**）— `residual_checksum`/`state_checksum` 17 桁完全一致。
 
 ### 検証状況（統合後・最新確定値）
-- **CTest**: `uvx --from cmake ctest --test-dir build --output-on-failure` — **8/8 PASS**（Gate 4 + verification 3 + `perf_bench_smoke`）。
+- **CTest**: `uvx --from cmake ctest --test-dir build --output-on-failure` — **8/8 PASS**（Gate 4 + verification 3 + `perf_bench_smoke`）。※S5 承認時点の実測。S6 で `s6_wall_distance_gate` を追加し現在は **9/9**（下記 S6 節）。
 - **Blasius 3格子系列（`results/S5/blasius.json`）**:
   - `64x48`: `steps=110`, `ratio=7.866e-9`, `bc_max=2.347e-11`, `e_max_u=0.004771`, `e_max_cf=0.021305`, `wall=381.9s`（統合前 `393.6s`）
   - `128x64`: `steps=72`, `ratio=1.055e-10`, `bc_max=2.134e-11`, `e_max_u=0.002808`, `e_max_cf=0.010846`, `wall=951.6s`（統合前 `879.2s`）
@@ -62,21 +62,23 @@
 
 ---
 
-## S6 の現在状態（`in_progress` — 1 章完了、criteria は部分承認済）
+## S6 の現在状態（`in_progress` — 1・2 章完了、criteria は部分承認済）
 
 ### 分割（2026-11-21）
 - S6 = **2D 乱流閉包（SA 1 式 + k-ω SST 1994 版・TMR 命名 SSTm）と 2D 検証**。3D TMR bump3d との数値比較・3D 前処理と高速化は **S6b** へ分離し、`nasa_tmr_bump3d.toml` は S6b が持つ（`docs/roadmap.md` の S6 / S6b）。
 
-### 完了済み（`openspec/changes/s6-turbulence-2d/tasks.md` 1 章）
+### 完了済み（`openspec/changes/s6-turbulence-2d/tasks.md` 1・2 章）
 - 出典登録: knowledge 036（TM-103975）/ 041（Menter 1994）/ 042（SST-2003 差分）と `datasets/knowledge/tmr_equations/`（tex）・`tmr_pages/`（HTML+画像）。
 - ベンチマーク収得: `datasets/benchmarks/nasa_tmr/{bump2d,flatplate2d,backstep2d,coflowingjet2d}` 原本 555 f（245.5 / 48.2 / 97.1 / 87.0 MB）。各 ID に README・acquisition.json・CHECKSUMS.sha256、SHA-256 照合全件 OK。
 - criteria `turbulence_2d.toml` を起案し、**2026-11-21 に部分承認を取得**（`approved_by = "inui (human chat 2026-11-21)"`、`approved_utc = 2026-11-21T10:01:06Z`、`content_sha256 = 8b06cc9d0a645500…00362719`）。書いた数値は TMR 収束 DAT から実測した量のみ（導出: `programs/tools/processing/s6_criteria_derivation.py` → `results/S6/criteria_derivation_2d.json`）。`criteria_lint` の判定は **pass（承認メタデータ＋本文ハッシュ一致）**。承認値は 平板 0.005/0.006 と y+ 上限 SST 0.2 / SA 1.0、bump2d SA .005/.008/.010/.010、SST .007/.005/.006/.006、後方段差 実測差 0.40（報告用）。合成則は RSS、平板 SST 参照は SSTm(1994) で確定。
 - 技術記録: `docs/s6_implementation.md`（方針と不採用案の理由、出典対応表、閾値導出の実測表、承認記録と残る未決事項）。
+- **壁距離(A1) 実装・Gate 通過（2.1〜2.4）**: `programs/{include/rans/mesh,src/mesh}/wall_distance.*` に `WallDistance`／`WallDistanceField`（最近傍壁面の内法線 + 周囲壁面中心の偶数次曲面 fit、k-d ツリー k=4 最近傍、未定義は sentinel `-1.0`）。Gate `s6_wall_distance_gate` は **ALL PASS**（ctest **9/9**）で、平板 1 壁・上下 2 壁・直角 corner・幾何級数伸縮格子・候補数 1 は**相対誤差 0.000e+00（機械精度）**、円筒壁（手組み O グリッド）は整列格子で 2.0e-16、シアー格子で order **2.861/2.244/2.063**。計画の「非構造は壁面交点探索＋節点内挿」は `Mesh` が節点座標を持たないため不採用し、構造・非構造で 1 経路へ変更（理由は記録済）。詳細は `docs/s6_implementation.md`「壁距離(A1)の実装と Gate 実測」。
 
 ### 未達・次の判断
-- **第 2 回承認（criteria 空欄 5 キー）**: 壁距離の 3 閾値、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。初測の実測値から案を作って提示し、承認されるまで該当比較は **skip**（pass にしない）。AI は数値を埋めない。
+- **第 2 回承認（criteria 空欄 5 キー）**: 壁距離の 3 閾値、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。初測の実測値から案を作って提示し、承認されるまで該当比較は **skip**（pass にしない）。AI は数値を埋めない。壁距離は初測が出揃ったため案を提示可能（構造格子は機械精度級で確定可能。曲壁は一致目標が面中心の載る円 `R_c=R\cos(\pi/n_\theta)` となり、理想円筒面との差が格子の多面化ゆがみ `sagitta=R(1-\cos(\pi/n_\theta))` で決まる → 相対誤差 1 本の立て方は出来ないと見込んでいる）。
+- **実格子の壁距離比較が BLOCKED**: `coflowingjet2d/mindist.dat` との 1 対 1 比較は、TMR 2D 格子が Plot3d 系で現行の読み込み経路（CGNS Unstructured のみ）から読めないため未実施。Plot3d→内部形式の変換手順の判断が必要で、**S6 の検証 4 ID すべてに効く**。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
-- 2 章以降（壁距離 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 2 章から実装・判定に進める**。壁距離そのものの合否判定は上記 5 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
+- 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離そのものの合否判定は上記 5 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
 
 ---
 
