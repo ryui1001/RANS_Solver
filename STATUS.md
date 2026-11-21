@@ -76,12 +76,13 @@
 
 ### 第 2 回承認の内、2 項目を確定（2026-11-21 人間 chat／**criteria 本文への反映は未実施**）
 - **曲壁（非構造／曲面）の壁距離判定**: 参照を「**格子自身の境界面（多面体）への厳密距離**」へ変更し、判定は `|d - d_mesh_wall| / h_local <= 0.25`（実測 worst 0.108@n_θ=32、fine 格子 ≤ 0.0042。`max(相対誤差)×2 上切り` 手順による）。理想円筒面との差は **報告専用**（`sagitta = R(1-cos(π/n_θ))` で支配され、節点座標を持たない `Mesh` 表現では越えられない）。→ `turbulence_2d.toml` への記入と Gate での合否化、`content_sha256` 再生成が次の作業。
-- **Plot3d 格子の扱い**: TMR 2D 格子（`coflowingjet2d/Grids` の `.nmf`+`.p3dfmt/.p2dfmt`、bump2d/backstep2d も同系列）の読み込み・変換経路を **AI 裁量で実装してよい**と承認。`mindist.dat` との 1 対 1 比較はこの経路が通り次第 BLOCKED 解除。**S6 の検証 4 ID すべてに効く**（現行 C++ は `cgns_reader.cpp` が Unstructured Zone のみ受け付け）。実装中も壁距離の実格子比較は skip のまま。
+- **Plot3d 格子の扱い**: TMR 2D 格子（`coflowingjet2d/Grids` の `.nmf`+`.p3dfmt/.p2dfmt`、bump2d/backstep2d も同系列）の読み込み・変換経路を **AI 裁量で実装してよい**と承認。`mindist.dat` との 1 対 1 比較はこの経路が通り次第 BLOCKED 解除。実装中も壁距離の実格子比較は skip のまま。
+- **メッシュ経路のギャップを調査・記録**（`docs/mesh_io_gap_20261121.md`）: 現行 `cgns_reader.cpp` は Structured zone を拒否（`:176-178`）、体積セルは HEXA_8/TETRA_4 のみで QUAD_4/TRI_3 は境界要素扱い（`:281-289`）、GridConnectivity 未読で多ゾーンを単一 census へ融合（`:272-279`、s1-mesh-io 仕様違反）、BC 型は保持されず PointList/PointRange boco は面 0 枚で `validate()` 落ち。**実データ走査で bump2d の CGNS も `Unstructured` + QUAD_4 と確定** → 壁距離だけでなく **S6 の実格子検証そのものがメッシュ経路の決定に依存**する。候補は A: Python で厚み 1 押し出し HEXA_8 化（現行リーダと `nz=1` 運用をそのまま使う／推奨）、B: リーダに 2D 要素を体積扱いで追加、C: Structured + GridConnectivity を仕様どおり実装（S6b にも効く）。CGNS をライブラリで実際に開いての ZoneType 確認は未実施。
 
 ### 未達・次の判断
 - **第 2 回承認の残り（criteria 空欄 4 キー）**: 壁距離の `max_rel_err_analytic_structured`（案 1e-12＝実測 0.0 に対し機械精度_band_として提示、未承認）、`max_rel_err_mindist_dat`（Plot3d 経路の実測後に案提示）、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。承認されるまで該当比較は **skip**（pass にしない）。AI は数値を埋めない。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
-- 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離そのものの合否判定は上記 5 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
+- 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離そのものの合否判定は上記 4 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
 
 ---
 
