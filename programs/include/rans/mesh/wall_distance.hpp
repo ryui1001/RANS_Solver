@@ -9,18 +9,26 @@
 //    - class  rans::WallDistance      (compute(mesh): 初回 1 回だけ計算しキャッシュ再利用)
 //    - rans::kWallDistanceUndefined = -1.0  (未定義マーカー。物理的にあり得ない負値)
 //    距離: 最近傍壁面 f の内法線 m = -n_f を取り
-//      d(c) = (x_c - x_f).m - ( a U^2 + b U V + c V^2 ),  U = (x_c - x_f).t1, V = (x_c - x_f).t2
+//      h = (x_c - x_f).m, q = a U^2 + b U V + c V^2, U = (x_c - x_f).t1, V = (x_c - x_f).t2
+//      h - q > 0(前面)の面: d(c) = max( h - q, L - R_f ) / h - q <= 0(背面)の面: 候補から除外
+//      U = (x_c - x_f).t1, V = (x_c - x_f).t2, L = sqrt(U^2 + V^2), R_f = 面実寸(face_radius)
 //      a,b,c は f の周囲壁面中心から最小二乗で決める偶数次曲面フィット
 //        z = a u^2 + b u v + c v^2 (観測できない方向は係数を落として解く)
 //        法線が 45 度以上変わる面 = 直墙角の相手側壁・折り返し面は stencil から除外する
 //        (混ぜると角の近傍で数 % の誤差になる。除外すれば角の両側が平面として厳密解)
+//      L - R_f の下限は面の実寸より横へ接平面を伸ばさないための拘束で、前面(t-q>0)の
+//      面だけに適用する。背面の面は従来どおり候補から落とす(同じ位置に法線反向の面が
+//      並ぶノズル板格子で、板裏の値が表へ漏れて min が壊れたため)。面直上では
+//      L <= R_f で従来式そのまま。面の延長線上の遠方で d → 0 になるのを防ぎ
+//      (SA 破壊項 ∝ 1/d²・SST F1 が遠方で暴れる)壁端の外では面端までの距離に近づく。
 //    → 平面壁では a=b=c=0 となり d = 平面への垂直距離(機械精度)。
 //      曲率のある壁では接平面距離に曲面の深さを補正(多面体近似格子では近似面への距離)。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §2, §6.1
 //    - openspec/changes/s6-turbulence-2d/specs/turbulence-closure/spec.md
 //      (壁距離は単一の定義で全モデルに供給される / 未定義セルの扱い)
-//    - programs/tests/criteria/turbulence_2d.toml [thresholds.wall_distance] (閾値は第 2 回承認待ち)
+//    - programs/tests/criteria/turbulence_2d.toml [thresholds.wall_distance]
+//      (第 2 回承認済み 2026-11-21: 格子自身の境界面への厳密距離 / max_err_vs_mesh_wall_over_cell_width = 0.25)
 // ============================================================================
 #include <string>
 #include <string_view>

@@ -1,11 +1,14 @@
 // ============================================================================
 // ① 役割 (Role):
-//    S6 壁距離部品 rans::WallDistance の統合 Gate テスト(A1 / tasks 2.1〜2.4)。
+//    S6 壁距離部品 rans::WallDistance の統合 Gate テスト(A1 / tasks 2.1〜2.4・2.6 の実寸クランプ)。
 //    解析可能な平板・直墙角・伸縮格子で機械精度を要求し、円筒壁(手組み O グリッド)で
 //    曲率補正の符号・規模・整合性を測る。壁なし格子の未定義検出と例外、キャッシュ挙動もここで見る。
+//    壁の一部だけpatch化(有限長壁)で接平面外挿が面実寸に留まることも厳密チェックする。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - WallDistance / WallDistanceSpec / WallDistanceField / kWallDistanceUndefined
 //    - 参照距離: 平板 d = y、上下 2 壁 d = min(y, Ly - y)、直墙角 d = min(x, y)
+//    - 有限長壁(床 4 面中 2 面だけ壁): d = max(面距離, 面中心距離 - 面半径)。
+//      壁実寸の外は接平面を伸ばさない(遠方で d → 0 になり乱流源項が暴れるため)
 //    - 円筒壁(R, n_θ 弦): 面中心は半径 R_c = R cos(π/n_θ) の円上周りに載るので、
 //      面中心だけを使う本アルゴリの一致目標は d = |x_c| - R_c。理想円筒面との差は
 //      格子自身の多面化ゆがみ sagitta = R(1 - cos(π/n_θ)) で決まる(アルゴリの誤差ではない)。
@@ -14,9 +17,10 @@
 //      適合曲率 curv_rms は 1/(2R) と符号・桁が一致し n_θ 2 倍で次数 ≥ 1.5、
 //      壁距離は半径方向に単調増加
 // ③ 対応する設計書セクション (Design Reference):
-//    - openspec/changes/s6-turbulence-2d/tasks.md 2.1〜2.4
+//    - openspec/changes/s6-turbulence-2d/tasks.md 2.1〜2.4・2.6
 //    - programs/tests/criteria/turbulence_2d.toml [thresholds.wall_distance]
-//      (3 閾値は未承認。よって本 Gate は閾値の合否を判定せず、実測値の記録まで行う)
+//      (max_err_vs_mesh_wall_over_cell_width=0.25 は 2026-11-21 第 2 回承認済み -> 円筒ケースで合否判定。
+//       max_rel_err_analytic_structured と max_rel_err_mindist_dat は未承認なので実測記録のみ)
 // ============================================================================
 #include <algorithm>
 #include <cmath>
@@ -31,6 +35,7 @@
 #include "rans/core/state.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/mesh.hpp"
+#include "rans/mesh/unstructured_builder.hpp"
 #include "rans/mesh/wall_distance.hpp"
 
 #define GATE_CHECK(cond)                                                       \
@@ -298,6 +303,8 @@ PolarMesh make_polar_annulus(const PolarFixture& input) {
     f.centroid[0] = 0.5 * (pa[0] + pb[0]);
     f.centroid[1] = 0.5 * (pa[1] + pb[1]);
     f.centroid[2] = 0.0;
+    // 厚み 1 の押し出し面なので内実寸 = 弦長 × 1。半径 = 対角の半分。
+    f.face_radius = 0.5 * std::hypot(f.area, 1.0);
     const std::size_t oi = static_cast<std::size_t>(cells.owner);
     f.d_owner = (f.centroid[0] - m.cell_centroid[3 * oi]) * f.normal[0] +
                 (f.centroid[1] - m.cell_centroid[3 * oi + 1]) * f.normal[1];
@@ -746,14 +753,84 @@ int main(int argc, char** argv) {
     }
   }
 
-  // 10. 未実施(task 2.2 の残り)。判定を先送りする理由を gate の出力にも残す。
+  // 10. 壁実寸外のクランプ: 床(ymin)を x∈[0,2] の 2 面だけ壁にして、それより右を
+  //     壁でない outlet に切り替えた箱格子。旧定義(接平面の無限外挿)だと壁延長線上の
+  //     遠方セルが d = 面距離(=セル高さ 0.083)に張り付き、SA 破壊項 ∝ 1/d² と
+  //     SST F1 が遠方で暴れる。新定義は面半径 R で横範囲を拘束し、面実寸の外側は
+  //     d = 面中心距離 - R(壁端までの距離に近づく)。解析値を厳密チェックする。
+  {
+    Mesh mesh = make_flat_box(FlatBoxFixture{4, 12, 4.0, {}});
+    auto patch_it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                 [](const BoundaryPatch& p) { return p.name == "ymin"; });
+    GATE_CHECK(patch_it != mesh.patches.end());
+    GATE_CHECK(patch_it->face_ids.size() == 4);
+    BoundaryPatch outlet{"outlet", {patch_it->face_ids[2], patch_it->face_ids[3]}};
+    patch_it->face_ids.resize(2);  // x∈[0,2] の 2 面だけ壁として残す
+    mesh.patches.push_back(std::move(outlet));
+    mesh.validate();
+    WallDistance engine = make_distance({"ymin"});
+    const WallDistanceField& field = engine.compute(mesh);
+    GATE_CHECK(field.all_defined());
+    const double dy = kLy / 12.0;
+    const double h = 0.5 * dy;                 // 全セル中心の y
+    const double r_face = 0.5 * std::hypot(1.0, 0.5);  // ymin 面 dx=1, dz=0.5 の対角半分
+    const double x_c[4] = {0.5, 1.5, 2.5, 3.5};
+    for (int i = 0; i < 4; ++i) {
+      const double lateral = std::min(std::abs(x_c[i] - 0.5), std::abs(x_c[i] - 1.5));
+      // 壁直上(lateral <= R)= 平面距離 h。壁端の外は max(h, 面中心距離 - 面半径)。
+      // (下限は接平面内の reach のみで法線成分を含まない = 真の斜め距離に対して
+      //  保守側(小)。旧定義の無限外挿だと h=0.083 に潰れて壁端情報を全く失う)
+      const double want = std::max(h, lateral - r_face);
+      const std::string tag = "finite-wall clamp cell i=" + std::to_string(i);
+      GATE_CHECK_NEAR(field.distance[static_cast<std::size_t>(i)], want, 1.0e-12, tag.c_str());
+    }
+    GATE_CHECK_NEAR(field.d_min, h, 1.0e-12, "finite-wall d_min(壁直上セル)");
+    GATE_CHECK_NEAR(field.d_max, 2.0 - r_face, 1.0e-12, "finite-wall d_max(壁端から最遠)");
+    std::cout << "  finite_wall_clamp            cells=4 max|d-exact|<1e-12 "
+              << "d=[" << field.d_min << ", " << field.d_max << "]\n";
+  }
+
+  // 10b. 同じ位置に法線反向の壁面が並ぶ格子(ノズル板)での背面漏れ回帰。
+  //      jet2d_3levdn 実測で、ノズル板 y=0.5, x∈[-10,0] に上下ゾーン側の壁面が別々に
+  //      存在(32 面)し、板の裏側のセルが板表の reach(= 横距離 - 面半径)で d を拾って
+  //      同一列の全セルが d=0.0351 に張り付いた(2026-11-22 実測)。背面(候補平面の裏)の
+  //      面を候補から落とせば直る。2 立方を対角に置いた最小再現時、両セル d=0.5 を厳密検証。
+  {
+    UnstructuredMeshBuilder b("s6_wall_gate_nozzle");
+    const double n[16][3] = {
+        {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1},
+        {1, 2, 0}, {2, 2, 0}, {2, 3, 0}, {1, 3, 0}, {1, 2, 1}, {2, 2, 1}, {2, 3, 1}, {1, 3, 1}};
+    for (const auto& p : n) b.add_node(p[0], p[1], p[2]);
+    const long long cell_a[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    const long long cell_b[8] = {8, 9, 10, 11, 12, 13, 14, 15};
+    b.add_cell(CellKind::Hex, cell_a);
+    b.add_cell(CellKind::Hex, cell_b);
+    const long long bottom_face[4] = {2, 3, 7, 6};  // A の上端面 y=1(板の下面)
+    b.add_patch_face("nozzle_bottom", bottom_face, 4);
+    const long long top_face[4] = {8, 9, 13, 12};   // B の下端面 y=2(板の上面)
+    b.add_patch_face("nozzle_top", top_face, 4);
+    const long long far_faces[10][4] = {
+        {0, 1, 5, 4}, {0, 4, 7, 3}, {1, 2, 6, 5}, {0, 1, 2, 3}, {4, 5, 6, 7},
+        {10, 11, 15, 14}, {8, 12, 15, 11}, {9, 10, 14, 13}, {8, 9, 10, 11}, {12, 13, 14, 15}};
+    for (const auto& f : far_faces) b.add_patch_face("far", f, 4);
+    Mesh mesh = b.build();
+    WallDistance engine = make_distance({"nozzle_bottom", "nozzle_top"});
+    const WallDistanceField& field = engine.compute(mesh);
+    GATE_CHECK(field.all_defined());
+    GATE_CHECK_NEAR(field.distance[0], 0.5, 1.0e-12, "nozzle plate cell A(板の下)");
+    GATE_CHECK_NEAR(field.distance[1], 0.5, 1.0e-12, "nozzle plate cell B(板の上)");
+    std::cout << "  nozzle_plate_backface        d=[0.500000, 0.500000] exact "
+                 "(背面の壁面は候補から除外)\n";
+  }
+
+  // 11. 未実施(task 2.2 の残り)。判定を先送りする理由を gate の出力にも残す。
   std::cout << "  BLOCKED (pass にしない):\n"
-            << "    - 実格子 coflowingjet2d/mindist.dat との 1 対 1 比較: TMR 2D 格子は Plot3d 系で\n"
-            << "      現行の読み込み経路(CGNS Unstructured のみ)から読めない。変換手順の決定が先。\n"
             << "    - criteria [thresholds.wall_distance] の max_rel_err_analytic_structured と\n"
             << "      max_rel_err_mindist_dat は未承認(承認待ち)なので、その 2 項目は実測記録のみ。\n"
             << "      max_err_vs_mesh_wall_over_cell_width=0.25 は 2026-11-21 第 2 回承認済みで、\n"
-            << "      上の円筒ケースで合否を判定した(実測 worst /h=1.080e-01 <= 0.25)。\n";
+            << "      上の円筒ケースで合否を判定した(実測 worst /h=1.080e-01 <= 0.25)。\n"
+            << "    - mindist.dat との 1 対 1 比較は .rmesh 変換(2.5)+ rmesh_field_dump(2.6)+\n"
+            << "      mindist_compare.py で定義差の診断実測まで完了(判定には未使用)。\n";
 
   if (!json_path.empty()) write_json(json_path);
   std::cout << "s6_wall_distance_gate: ALL PASS\n";

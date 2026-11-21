@@ -4,8 +4,12 @@
 //    1 本の経路で計算し、壁を持たない領域のセルを未定義として立てる。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - WallDistance::compute(mesh): 壁面集合 → 面ごとの接平面と曲率 fit → セルごとに
-//      最近傍 k 面のうち最小の正値 d を採用。d = t - (a U^2 + b U V + c V^2)
+//      最近傍 k 面のうち最小の正値 d を採用。d = max(t - (a U^2 + b U V + c V^2), L - R_f)
 //      t = (x_c - x_f).m, U = (x_c - x_f).t1, V = (x_c - x_f).t2, m = -n_f(内法線)
+//      L = |(x_c - x_f) - t m|(接平面内の横距離), R_f = 面実寸(FaceGeom::face_radius)。
+//      t - q > 0(候補平面の前側)の面に限り、横範囲(L > R_f)外では d を (L - R_f) まで
+//      引き上げる: 接平面外挿を面の実寸までに限定し、遠方で d → 0 になるのを防ぐ
+//      (SA 破壊項 ∝ 1/d²・SST F1 が遠方で暴れる)。背面(t - q <= 0)の面は従来どおり落す。
 //    - WallDistanceField::at() / check_all_defined() / check_finite_positive()
 //    探索は面中心の k-d ツリー(k 最近傍)。同距離の並び順は面 index で固定し決定論的。
 //    曲率 fit は周囲壁面中心の偶数次最小二乗。平面壁では係数 0 となり平面距離と一致する。
@@ -43,6 +47,7 @@ struct WallFaceLocal {
   double m[3]{};           // 内法線 = -n(流体側を向く単位ベクトル)
   double t1[3]{};          // 接平面の正規直交基底
   double t2[3]{};
+  double radius = 0.0;  // 面の実寸(max |vertex - centroid|)。接平面外挿の横範囲
   double a = 0.0;  // 曲面 z = a u^2 + b u v + c v^2 の係数(平面壁では 0)
   double b = 0.0;
   double c = 0.0;
@@ -396,6 +401,7 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
       w.x[d] = f.centroid[d];
       w.m[d] = -f.normal[d];  // 壁の外向き法線の反向 = 流体側
     }
+    w.radius = f.face_radius;  // 接平面外挿を限定する面実寸(0 = 面中心距離へフォールバック)
     build_tangent_frame(w.m, w.t1, w.t2);
   }
 
@@ -424,7 +430,19 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
       const double normal_gap = dot3(delta, w.m);
       const double u = dot3(delta, w.t1);
       const double v = dot3(delta, w.t2);
-      const double d = normal_gap - (w.a * u * u + w.b * u * v + w.c * v * v);
+      const double lateral = std::sqrt(u * u + v * v);
+      // 接平面・曲面外挿を面の実寸(radius)より横へは伸ばさない。面の横範囲の外では
+      // 「面中心距離 - 面半径」を下限として、遠方で d → 0 に潰れるのを防ぐ。
+      // 面上(横方向が面半径以内)は従来式そのままなので平面壁の厳密性は不変。
+      // radius = 0 の面(実寸未知)は面中心距離そのものへ落ちる(保守的・有界)。
+      double d = normal_gap - (w.a * u * u + w.b * u * v + w.c * v * v);
+      // 下限の引き上げは候補平面より**前で**のみ。背面(h-q<=0)は従来どおり候補から落とす。
+      // 裏側へ reach を適用すると、同じ位置へ法線反向の面が並ぶ格子(ノズル板の実測例)で
+      // 板の裏の値が表に漏れ、min が板裏の reach に張り付いて壊れる。
+      if (d > 0.0) {
+        const double reach = lateral - w.radius;
+        if (reach > d) d = reach;
+      }
       // 曲面の外挿が負になった候補(遠方候補・凸部の外挿暴れ)は壁距離として使わない。
       if (!(d > 0.0) || !std::isfinite(d)) continue;
       if (!found || d < best_d) best_d = d;
