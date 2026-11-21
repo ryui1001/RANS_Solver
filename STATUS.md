@@ -74,9 +74,12 @@
 - 技術記録: `docs/s6_implementation.md`（方針と不採用案の理由、出典対応表、閾値導出の実測表、承認記録と残る未決事項）。
 - **壁距離(A1) 実装・Gate 通過（2.1〜2.4）**: `programs/{include/rans/mesh,src/mesh}/wall_distance.*` に `WallDistance`／`WallDistanceField`（最近傍壁面の内法線 + 周囲壁面中心の偶数次曲面 fit、k-d ツリー k=4 最近傍、未定義は sentinel `-1.0`）。Gate `s6_wall_distance_gate` は **ALL PASS**（ctest **9/9**）で、平板 1 壁・上下 2 壁・直角 corner・幾何級数伸縮格子・候補数 1 は**相対誤差 0.000e+00（機械精度）**、円筒壁（手組み O グリッド）は整列格子で 2.0e-16、シアー格子で order **2.861/2.244/2.063**。計画の「非構造は壁面交点探索＋節点内挿」は `Mesh` が節点座標を持たないため不採用し、構造・非構造で 1 経路へ変更（理由は記録済）。詳細は `docs/s6_implementation.md`「壁距離(A1)の実装と Gate 実測」。
 
+### 第 2 回承認の内、2 項目を確定（2026-11-21 人間 chat／**criteria 本文への反映は未実施**）
+- **曲壁（非構造／曲面）の壁距離判定**: 参照を「**格子自身の境界面（多面体）への厳密距離**」へ変更し、判定は `|d - d_mesh_wall| / h_local <= 0.25`（実測 worst 0.108@n_θ=32、fine 格子 ≤ 0.0042。`max(相対誤差)×2 上切り` 手順による）。理想円筒面との差は **報告専用**（`sagitta = R(1-cos(π/n_θ))` で支配され、節点座標を持たない `Mesh` 表現では越えられない）。→ `turbulence_2d.toml` への記入と Gate での合否化、`content_sha256` 再生成が次の作業。
+- **Plot3d 格子の扱い**: TMR 2D 格子（`coflowingjet2d/Grids` の `.nmf`+`.p3dfmt/.p2dfmt`、bump2d/backstep2d も同系列）の読み込み・変換経路を **AI 裁量で実装してよい**と承認。`mindist.dat` との 1 対 1 比較はこの経路が通り次第 BLOCKED 解除。**S6 の検証 4 ID すべてに効く**（現行 C++ は `cgns_reader.cpp` が Unstructured Zone のみ受け付け）。実装中も壁距離の実格子比較は skip のまま。
+
 ### 未達・次の判断
-- **第 2 回承認（criteria 空欄 5 キー）**: 壁距離の 3 閾値、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。初測の実測値から案を作って提示し、承認されるまで該当比較は **skip**（pass にしない）。AI は数値を埋めない。壁距離は初測が出揃ったため案を提示可能（構造格子は機械精度級で確定可能。曲壁は一致目標が面中心の載る円 `R_c=R\cos(\pi/n_\theta)` となり、理想円筒面との差が格子の多面化ゆがみ `sagitta=R(1-\cos(\pi/n_\theta))` で決まる → 相対誤差 1 本の立て方は出来ないと見込んでいる）。
-- **実格子の壁距離比較が BLOCKED**: `coflowingjet2d/mindist.dat` との 1 対 1 比較は、TMR 2D 格子が Plot3d 系で現行の読み込み経路（CGNS Unstructured のみ）から読めないため未実施。Plot3d→内部形式の変換手順の判断が必要で、**S6 の検証 4 ID すべてに効く**。
+- **第 2 回承認の残り（criteria 空欄 4 キー）**: 壁距離の `max_rel_err_analytic_structured`（案 1e-12＝実測 0.0 に対し機械精度_band_として提示、未承認）、`max_rel_err_mindist_dat`（Plot3d 経路の実測後に案提示）、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。承認されるまで該当比較は **skip**（pass にしない）。AI は数値を埋めない。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
 - 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離そのものの合否判定は上記 5 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
 
