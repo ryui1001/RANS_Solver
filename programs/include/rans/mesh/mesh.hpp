@@ -26,6 +26,9 @@ struct FaceGeom {
   double centroid[3]{};
   double d_owner = 0.0;      // normal projection distance (x_f - x_owner).n
   double d_neighbour = 0.0;  // normal projection distance (x_neighbour - x_f).n
+  // 面の実寸(面内最遠頂点距離): max |vertex - centroid|。壁距離が接平面外挿を面の
+  // 横範囲に限定するときの半径に使う(0 = 実寸情報なし扱い = 面中心距離まで保守的)。
+  double face_radius = 0.0;
 };
 
 struct BoundaryPatch {

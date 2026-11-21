@@ -74,6 +74,10 @@ void Mesh::validate() const {
       throw SolverError(ErrCode::InvalidMesh, "invalid face area or d_owner",
                         "face=" + std::to_string(fi));
     }
+    if (!std::isfinite(f.face_radius) || f.face_radius < 0.0) {
+      throw SolverError(ErrCode::InvalidMesh, "invalid face_radius",
+                        "face=" + std::to_string(fi));
+    }
     for (int d = 0; d < 3; ++d) {
       if (!std::isfinite(f.area_vec[d]) || !std::isfinite(f.normal[d]) ||
           !std::isfinite(f.centroid[d])) {

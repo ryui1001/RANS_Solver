@@ -32,6 +32,8 @@ add_library(rans_solver_lib STATIC
   src/core/workspace.cpp
   src/core/parallel_for.cpp
   src/mesh/mesh.cpp
+  src/mesh/unstructured_builder.cpp
+  src/mesh/native_mesh_reader.cpp
   src/mesh/cgns_reader.cpp
   src/mesh/box_generator.cpp
   src/mesh/flat_plate_generator.cpp
@@ -79,12 +81,15 @@ endif()
 add_executable(flat_plate_main main/flat_plate_main.cpp)
 target_link_libraries(flat_plate_main PRIVATE rans_solver_lib)
 
+add_executable(rmesh_field_dump main/rmesh_field_dump.cpp)
+target_link_libraries(rmesh_field_dump PRIVATE rans_solver_lib)
+
 # ---------------------------------------------------------------------------
 # Integration Gate Tests (tests/gates/) — Primary Program Correctness Axis
 # ---------------------------------------------------------------------------
 enable_testing()
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate)
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})
