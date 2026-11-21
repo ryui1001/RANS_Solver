@@ -19,8 +19,11 @@
 // ③ 対応する設計書セクション (Design Reference):
 //    - openspec/changes/s6-turbulence-2d/tasks.md 2.1〜2.4・2.6
 //    - programs/tests/criteria/turbulence_2d.toml [thresholds.wall_distance]
-//      (max_err_vs_mesh_wall_over_cell_width=0.25 は 2026-11-21 第 2 回承認済み -> 円筒ケースで合否判定。
-//       max_rel_err_analytic_structured と max_rel_err_mindist_dat は未承認なので実測記録のみ)
+//      max_err_vs_mesh_wall_over_cell_width=0.25(2026-11-21 第 2 回承認)-> 円筒ケースで合否判定
+//      max_rel_err_analytic_structured=1.0e-12(2026-11-22 第 3 回承認)-> 平板・直墙角・伸縮格子で
+//      合否判定(各ケースの GATE_CHECK(s.max_rel < 1.0e-12)がそのまま該当キーの判定)
+//      mindist.dat との 1 対 1 比較はここでは判定しない(mindist_compare.py が担当し、
+//      第 4 回承認までは skip。2026-11-22 実測で承認時式の設計が無効と判明したため)
 // ============================================================================
 #include <algorithm>
 #include <cmath>
@@ -460,9 +463,10 @@ void write_json(const std::string& path) {
   os << std::setprecision(6);
   os << "{\n";
   os << "  \"gate\": \"s6_wall_distance_gate\",\n";
-  os << "  \"note\": \"曲壁の判定 max_err_vs_mesh_wall_over_cell_width=0.25 は 2026-11-21 第 2 回承認済"
-        "みで本ファイルで合否判定する。max_rel_err_analytic_structured と max_rel_err_mindist_dat は"
-        "未承認なので実測記録のみ\",\n";
+  os << "  \"note\": \"合否へ組み込んだ承認キー: max_err_vs_mesh_wall_over_cell_width=0.25"
+        "(2026-11-21 第 2 回承認・円筒ケースで判定)と max_rel_err_analytic_structured=1.0e-12"
+        "(2026-11-22 第 3 回承認・平板/角/伸縮で判定)。mindist.dat との比較は本 Gate 外"
+        "(mindist_compare.py。第 4 回承認まで skip)\",\n";
   os << "  \"cases\": [";
   for (std::size_t i = 0; i < g_stats.size(); ++i) {
     const Stats& s = g_stats[i];
@@ -823,14 +827,28 @@ int main(int argc, char** argv) {
                  "(背面の壁面は候補から除外)\n";
   }
 
-  // 11. 未実施(task 2.2 の残り)。判定を先送りする理由を gate の出力にも残す。
-  std::cout << "  BLOCKED (pass にしない):\n"
-            << "    - criteria [thresholds.wall_distance] の max_rel_err_analytic_structured と\n"
-            << "      max_rel_err_mindist_dat は未承認(承認待ち)なので、その 2 項目は実測記録のみ。\n"
-            << "      max_err_vs_mesh_wall_over_cell_width=0.25 は 2026-11-21 第 2 回承認済みで、\n"
-            << "      上の円筒ケースで合否を判定した(実測 worst /h=1.080e-01 <= 0.25)。\n"
-            << "    - mindist.dat との 1 対 1 比較は .rmesh 変換(2.5)+ rmesh_field_dump(2.6)+\n"
-            << "      mindist_compare.py で定義差の診断実測まで完了(判定には未使用)。\n";
+  // 11. 承認キーの判定状況を印字する(合否へ組み込んだ物と保留を混ぜて書かない)。
+  //     組み込み済み: 曲壁 0.25(第 2 回承認・上の円筒 8 本)、構造格子 1.0e-12
+  //     (第 3 回承認・平板 3 種/直墙角/伸縮格子の 5 ケース)。
+  //     保留: mindist.dat との比較(判定式の設計が無効と判明。第 4 回承認を依頼中)。
+  double worst_structured_rel = 0.0;
+  for (const Stats& s : g_stats) {
+    const bool structured = s.n_cells > 0 && (s.name.rfind("flatplate", 0) == 0 ||
+                                              s.name.rfind("stretched", 0) == 0 ||
+                                              s.name == "right_angle_corner");
+    if (structured) worst_structured_rel = std::max(worst_structured_rel, s.max_rel);
+  }
+  std::cout << "  criteria 判定の組み込み状況:\n"
+            << "    - 合否へ組み込み済み:\n"
+            << "      max_err_vs_mesh_wall_over_cell_width=0.25(第 2 回承認、円筒 worst /h=1.080e-01)\n"
+            << "      max_rel_err_analytic_structured=1.0e-12(第 3 回承認、実測 worst max_rel="
+            << std::scientific << worst_structured_rel << ")\n"
+            << "    - 判定保留(skip): mindist.dat との 1 対 1 比較。第 3 回承認の式は壁に接する"
+               "第一層セルを\n"
+            << "      混ぜており、参照側が壁面上節点に床値(第一セル高さ)を入れるため p95=0.500 で "
+               "fail。\n"
+            << "      壁接 32 / 非接 256 に分けた 3 キーの第 4 回承認を依頼中。実測と verdict は\n"
+            << "      mindist_compare.py --criteria の JSON に記録する(この Gate では判定しない)。\n";
 
   if (!json_path.empty()) write_json(json_path);
   std::cout << "s6_wall_distance_gate: ALL PASS\n";

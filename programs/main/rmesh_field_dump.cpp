@@ -7,6 +7,9 @@
 //   - main(--mesh x.rmesh --out stem.csv [--wall 名,名] [--json meta.json])
 //   - 壁距離は rans::WallDistance(A1 定義)。--wall 省略時は d 列は全セル未定義(-1)。
 //   - d は kWallDistanceUndefined(-1) をそのまま書き、定義フラグ列で区別する(補正しない)。
+//   - n_wall_faces 列 = そのセルが持つ壁 patch の面数。参照節点値(mindist.dat)は壁面上の
+//     節点に 0 でなく第一セル高さ(床値)を入れるため、壁に接するセルだけ比較式が変わる。
+//     接/非接を推測で分けず、格子から機械的に分類するための列(AI が位置を仮定しない)。
 // ③ 対応する設計書セクション (Design Reference):
 //   - openspec/changes/s6-turbulence-2d/tasks.md 2.6
 //   - docs/mesh_io_gap_20261121.md ⑦(残ギャップの mindist 定義差)
@@ -81,15 +84,29 @@ int main(int argc, char** argv) {
     WallDistance engine(spec);
     const WallDistanceField& field = engine.compute(mesh);
 
+    // セルごとの壁 patch 面数。壁に接するセルは参照側(mindist.dat)の節点値が床値刻みに
+    // なるため、比較式を分ける必要がある。位置を推測せず格子から分類する。
+    std::vector<long long> n_wall_faces(static_cast<std::size_t>(mesh.n_cells), 0);
+    for (const std::string& name : a.walls) {
+      const BoundaryPatch* patch = mesh.find_patch(name);
+      if (patch == nullptr) throw SolverError(ErrCode::InvalidBc, "wall patch not found", name);
+      for (long long fid : patch->face_ids) {
+        const FaceGeom& face = mesh.faces[static_cast<std::size_t>(fid)];
+        if (face.owner >= 0) ++n_wall_faces[static_cast<std::size_t>(face.owner)];
+        if (face.neighbour >= 0) ++n_wall_faces[static_cast<std::size_t>(face.neighbour)];
+      }
+    }
+
     std::ofstream csv(a.out);
     if (!csv) throw SolverError(ErrCode::InvalidMesh, "cannot open output CSV", a.out);
-    csv << "cell,x,y,z,volume,h,d,d_defined\n";
+    csv << "cell,x,y,z,volume,h,d,d_defined,n_wall_faces\n";
     csv.precision(17);
     for (long long c = 0; c < mesh.n_cells; ++c) {
       const std::size_t i = static_cast<std::size_t>(c);
       csv << c << ',' << mesh.cell_centroid[3 * i] << ',' << mesh.cell_centroid[3 * i + 1] << ','
           << mesh.cell_centroid[3 * i + 2] << ',' << mesh.cell_volume[i] << ',' << mesh.cell_h[i]
-          << ',' << field.distance[i] << ',' << (field.defined[i] ? 1 : 0) << '\n';
+          << ',' << field.distance[i] << ',' << (field.defined[i] ? 1 : 0) << ','
+          << n_wall_faces[i] << '\n';
     }
     csv.close();
     if (!csv) throw SolverError(ErrCode::InvalidMesh, "failed writing CSV", a.out);
