@@ -9,6 +9,9 @@ Stage S5.5（OpenSpec change: `s5-5-preconditioning`）の前処理感度スキ�
 - 測定環境: RANS_THREADS=6。性能比較（wall 系）はローカル LLM 等が停まった静穏環境で実施する。
   probe 実行中に並走があった点は matvec 統計のみ可信、秒/デケードは参考値
 
+**最終判定（2026-11-21）: 採用候補 rb lm0 nsw2 + restart 80 は C1/C3 不成立 → 現既定維持**
+（restart 120・SymmetricLineGS・low_mach on・nsweeps 1。詳細は文末「採用判定」節）。
+
 ## 測定系の位置づけ（誤用防止）
 
 - **probe** = `perf_bench --mode newton --warm 50`（LUSGS 50 近似起動・256×96・tol 1e-8・120 steps 上限）。
@@ -88,7 +91,7 @@ omega を下げても matvec/step は下がらず（117〜120）、秒/デケー
 → nsweeps は既定 1 を維持。改善余地は方式（P3）・ヤコビアン忠実度（P4・対象外）・
 解析的 J·v（別変更）側の話と確定。
 
-## P3: 主流方向 赤黒 Gauss-Seidel（TCPGS-RBGS 系）— 実装済み・probe 走行中
+## P3: 主流方向 赤黒 Gauss-Seidel（TCPGS-RBGS 系）— 2026-11-21 実施
 
 - 実装（Task 4.1）: `PrecondOptions.scheme = {SymmetricLineGS, RedBlackGS}`（既定 sym＝現行）。
   RBGS の列求解は SGS と同一の `gs_col_full`（完全残差 GS 更新）を使い、違いは走査順のみ:
@@ -142,6 +145,53 @@ probe 系差の確認目的（`blasius_verification --nx 256 --ny 96 --steps 300
   出ないかが本番受入での唯一のぜい弱性候補。出た場合は ① 不成立として機械判定に現れ、
   low_mach on と交差して再評価する
 
+## 採用判定（Task 5.1〜5.3）— 2026-11-21 実施・**不成立（現既定維持）**
+
+### 実行内容と結果
+
+勝者構成 `--scheme rb --nsweeps 2 --low-mach 0 --gmres-restart 80` でフル受入
+1 点を実行（`results/S5/precond/accept_rb_lm0_nsw2_r80.json`）。判定は
+`programs/tools/judge_s55.py`（機械判定・結果 JSON `accept_rb_lm0_nsw2_r80_judge.json`）。
+restart ラダー {60, 40} は**不実行**（80 で既に 64×48 が 300 steps 内未収束で、
+restart を下げるほど step あたり線形予算が減り単調に悪化するため。事前宣言の
+「C3 で 80 が割れば 60/40 は実行せず機序記録」に沿う）。
+
+| 基準 | 判定 | 実測 |
+| --- | --- | --- |
+| C1（①〜④全格子） | **不成立** | ① 全格子 FAIL（64×48 が 300 steps で 3.01e-05・上限打ち切り。128×64 2.78e-08・256×96 4.31e-08 も 1e-8 未達）。② ①の帰結で全格子 FAIL（bc_max 1.10e-07/2.34e-09/1.97e-09 > 5e-11）。③④は全格子 PASS |
+| C2（合計 wall ≤ 1344 s） | 数値充足だが**無効** | 1008.9 s だが**未収束 300 steps 打ち切りの wall**（収束 wall でない）ため採否の根拠にしない |
+| C3（採用 restart ≤ 80 かつ 64×48 が 300 steps 内収束） | **不成立** | restart 80 で 64×48 が step 300 まで低下継続のまま未収束 |
+| C4（e_max_cf 一致・事前宣言差 ≤ 0.1pt） | 成立 | 2.2685/1.1001/0.7102% が基準線と全格子一致（桁落ちなし） |
+
+### 不成立機序（基準は動かさない）
+
+1. **線形解の品質限界がそのまま効いた**。`matvecs_max_step = 81 = restart 80+1` が
+   全格子・ほぼ全 step で、GMRES は予算を使い切り続けている（消化率 1.01・P1〜P3 の
+   どの構成でも不変）。step あたりの ratio 低下量は線形収束度で決まり、
+   rb の実時間利点（apply 17%→10%）は「step 自体が速くなる」だけで「1 step の低下量」は
+   増えない。64×48 の低下は step 60→300 で 1.7e-2 → 3.0e-5（60 steps で約 2 倍低下＝
+   約 0.25 dec/step×60）で、1e-8 まで残り約 3.5 dec → 概算 +900 steps 相当。300 steps は構造的に足りない。
+2. **restart 低減は Newton 進行を直接削る**。基準線 r120 の 64×48 は 282 steps で
+   9.77e-9 に到達している。step あたり matvec 予算 120→80 で基底が浅くなり
+   step あたり低下量が減るため、300 steps 収束は r120 でも余裕が小さかった 64×48 から
+   最初に破れる（round 2 restart スキャンで xgs 系 r80 が同じ破れ方をしたのと同一機序）。
+3. **rb の step あたり品質は xgs よりわずかに劣る**（probe final ratio 4.8e-5 vs 1.15e-5）。
+   実時間 s/dec では勝っても「300 steps 以内収束」という**ステップ数基準**では不利で、
+   C3（80）と rb（実時間最適化）は要求が相反していた。
+4. 低マッハ補正 off（lm0）の寄与は今回の破れに対しては確認できず（probe では lm0 が
+   わずかに良。破れは restart 80 側の支配要因）。単独 256×96 uniform 起動で xgs lm0 が
+   見せた滞空はラダー（格子連続シード）では未発生（rb・xgs とも低下継続）。
+
+### 結論（Task 5.3）
+
+**既定は現行のまま維持**（`GmresConfig.restart = 120`・`SymmetricLineGS`・
+low_mach on・nsweeps 1・omega 1.0）。変更は行わない（既定化の条件「全充足」に
+届かなかったため）。RedBlackGS・nsweeps は**選択可能部品として維持**（既定不変・
+`--scheme rb --nsweeps N` で利用可・JSON に実効値記録）。C3 の restart 80 は
+「前処理の品質改善が matvec 消化率 1.01 を破る（＝ヤコビアン忠実度の改善）」ことが
+前提で、それは本 change の対象外とした P4（ヤコビアン忠実度）・解析的 J·v の領野。
+次の着手は人間判断事項とする。
+
 ## 再現コマンド
 
 ```
@@ -149,6 +199,14 @@ bash /tmp/opencode/run_precond_scan.sh    # P1 12 点（結果は results/S5/pre
 bash /tmp/opencode/run_precond_scan2.sh   # P1 追加 omega0.8 + P2 nsweeps probe
 bash /tmp/opencode/run_precond_scan3.sh   # P3 RedBlackGS probe
 python3 /tmp/opencode/analyze_probe.py results/S5/precond   # 順位表再生成
+
+# 採用判定（Task 5.1/5.2・フル受入 1 点 + 機械判定）
+/usr/bin/time -v env RANS_THREADS=6 ./build/blasius_verification --acceptance --no-field \
+  --steps 300 --scheme rb --nsweeps 2 --low-mach 0 --gmres-restart 80 \
+  --out results/S5/precond/accept_rb_lm0_nsw2_r80.json \
+  > results/S5/precond/accept_rb_lm0_nsw2_r80.log 2>&1
+python3 programs/tools/judge_s55.py results/S5/precond/accept_rb_lm0_nsw2_r80.json 80 \
+  --json results/S5/precond/accept_rb_lm0_nsw2_r80_judge.json   # 終了コード: 0=全充足 1=不成立
 ```
 
 probe の再現は perf_bench の同一バイナリが必要（git の該当コミットでビルドし直す）。

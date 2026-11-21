@@ -28,13 +28,13 @@
 
 ## 5. 採用判定と既定化
 
-- [ ] 5.1 勝者構成で restart ラダー {80, 60, 40} を本番受入で再演（C3 判定: 80 で 64×48 が 300 steps 内収束）
-- [ ] 5.2 最終候補でフル受入 3 格子を走行し、C1（①〜④全格子 PASS）／C2（合計 wall ≤ 1344 s）／C4（e_max_cf 一致）を機械判定（判定スクリプトと JSON を `results/S5/precond/` に保存）
-- [ ] 5.3 全充足時のみ: 既定（`GmresConfig.restart`・`PrecondOptions`・scheme）を確定値へ変更し、既定形状のまま受入を再実行して①〜④再確認。不充足時は現既定維持と不成立機序の記録で終了（基準は動かさない）
+- [x] 5.1 勝者構成で restart ラダー {80, 60, 40} を本番受入で再演（C3 判定: 80 で 64×48 が 300 steps 内収束）→ 80 実行で 64×48 が 300 steps 未収束（ratio 3.01e-05）・C3 不成立を確定。restart 低減は step あたり線形予算を単調に減らすため 60/40 は不実行（機序記録）
+- [x] 5.2 最終候補でフル受入 3 格子を走行し、C1（①〜④全格子 PASS）／C2（合計 wall ≤ 1344 s）／C4（e_max_cf 一致）を機械判定（判定スクリプトと JSON を `results/S5/precond/` に保存）→ C1 不成立（①②全格子 FAIL）。C2 1008.9 s は未収束打ち切り wall のため無効。C4 全格子一致。判定: `programs/tools/judge_s55.py`＋`accept_rb_lm0_nsw2_r80_judge.json`
+- [x] 5.3 全充足時のみ: 既定（`GmresConfig.restart`・`PrecondOptions`・scheme）を確定値へ変更し、既定形状のまま受入を再実行して①〜④再確認。不充足時は現既定維持と不成立機序の記録で終了（基準は動かさない）→ **不充足のため既定維持**（restart 120・SymmetricLineGS・low_mach on・nsweeps 1）。不成立機序を `docs/s5_5_preconditioning.md` 採用判定節に記録。rb/nsweeps は選択可能部品として維持
 
 ## 6. 記録と統合
 
-- [ ] 6.1 `docs/s5_5_preconditioning.md` 完成（感度表・不成立構成の機序・採用表・再現コマンド）
-- [ ] 6.2 STATUS.md へ既定ソルバ項の更新（restart・前処理方式・matvec/step 実測）
+- [x] 6.1 `docs/s5_5_preconditioning.md` 完成（感度表・不成立構成の機序・採用表・再現コマンド）
+- [x] 6.2 STATUS.md へ既定ソルバ項の更新（restart・前処理方式・matvec/step 実測）
 - [ ] 6.3 コミット（分割可・検証コマンドと結果をメッセージに明記）・push・PR または Stage 記録への反映
-- [ ] 6.4 余力があれば RedBlackGS 採用時限定で RANS_THREADS {6,12,24} 簡易スキャン（列並列化の実効確認）を記録
+- [x] 6.4 余力があれば RedBlackGS 採用時限定で RANS_THREADS {6,12,24} 簡易スキャン（列並列化の実効確認）を記録 → **条件不成立のため不実行**（RedBlackGS は 5.3 で不採用・既定は SymmetricLineGS のまま）。決定論（スレッド数非依存・ビット一致）は Task 4.1 で 1/6 スレッド実測済み
