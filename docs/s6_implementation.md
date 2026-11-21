@@ -103,6 +103,7 @@ python3 programs/tools/processing/s6_criteria_derivation.py \
 **未承認のまま（空欄 5 キー。該当比較は skip）**。いずれも導出根拠がまだ生成できていないため、初測値から案を作って**第 2 回承認**を取る。AI が数値を埋めない。
 
 1. 壁距離の 3 閾値（`max_rel_err_analytic_structured` / `_unstructured` / `_mindist_dat`）。初測の実測分布から導き直す。TMR 値の生成アルゴリズムは不明
+   → **2026-11-21 第 2 回承認で曲壁 1 項目を確定**（`_unstructured` を `max_err_vs_mesh_wall_over_cell_width = 0.25` へ置き換え。下記「曲壁の判定を criteria へ反映」）。残りは `_structured` と `_mindist_dat` の 2 項目
 2. 後方段差の同一モデル参照との差（`reattach_vs_same_model_ref_abs_tol`）。自前 3 段階の格子収束残余 $d_{grid}$ の実測が前提で、案は `max(2*d_grid, 0.10)`
 3. 乱流 MMS の `tol_p`。S5 の既存 MMS 実測と揃えるか別値にするか
 
@@ -162,7 +163,7 @@ PYTHONPATH=programs/tools/scripts .venv/bin/python -m pytest \
 sagitta = R (1 - cos(π/n_θ))     n_θ=32: 4.815e-3  64: 1.205e-3  128: 3.012e-4  256: 7.530e-5
 ```
 
-で決まり、**節点座標を持たない `Mesh` 表現ではこれを越えられない**（アルゴリの誤差ではなく格子の定義差）。よって曲壁の閾値は「相対誤差の実測 2 倍上切り」をそのまま当てると格子依存になり、第 2 回承認で定義を詰める必要がある。
+で決まり、**節点座標を持たない `Mesh` 表現ではこれを越えられない**（アルゴリの誤差ではなく格子の定義差）。よって曲壁の閾値は「相対誤差の実測 2 倍上切り」をそのまま当てると格子依存になり、第 2 回承認で定義を詰める必要がある（**2026-11-21 に承認完了。下記「曲壁の判定を criteria へ反映」のとおり参照を格子自身の壁面へ変更した**）。
 
 ### Gate 実測（`s6_wall_distance_gate`、2026-11-21、ALL PASS）
 `ctest` は **9/9 PASS**（gate 5 本 + verification quick 3 + `perf_bench_smoke`）。JSON 証拠: `results/S6/wall_distance_gate.json`（14 cases、非登録）。
@@ -188,6 +189,23 @@ sagitta = R (1 - cos(π/n_θ))     n_θ=32: 4.815e-3  64: 1.205e-3  128: 3.012e-
 
 付随する判定: 全ケースで `n_curvature_fit_fallback = 0`（平面化フォールバック無し）、壁距離は全方位列で半径方向に単調増加、シアー格子の誤差は sagitta/2 以内。Gate 側の実装要件は平板系が max 相対誤差 < 1e-12、整列格子が < 1e-11·(d_max+1)、シアー格子が < sagitta/2 かつ n_θ 倍で order ≥ 1.5（期待値 2、丸め項を見込んだ下限で、**実測へ合わせていない**）。
 
+### 曲壁の判定を criteria へ反映（2026-11-21 第 2 回承認）
+`programs/tests/criteria/turbulence_2d.toml` の `[thresholds.wall_distance]` で、**`max_rel_err_analytic_unstructured` を `max_err_vs_mesh_wall_over_cell_width = 0.25` へ置き換えた**（人間 chat 2026-11-21・`second_round_utc = 2026-11-21T14:06:52Z`）。承認の要点は「参照を理想円筒面ではなく**格子自身の境界面（多面体）への厳密距離**へ変更し、絶対誤差を壁面法線方向の局所セル幅 `h_local` で割って判定する。理想円筒面との差は報告専用」。
+
+判定量の定義: `max_c |d(c) - d_mesh_wall(c)| / h_local(c)`。`d_mesh_wall` は格子の境界面（ここでは弦分節）までの厳密距離、`h_local` は `Mesh::cell_h`（本 fixture では dr = 厚み/n_r = 0.025）。
+
+| n_θ | max\|d−d_mesh_wall\| | /h_local | 判定（0.25） |
+|---|---|---|---|
+| 32 | 2.699e-3 | **1.080e-01** | pass |
+| 64 | 4.707e-4 | 1.883e-02 | pass |
+| 128 | 1.067e-4 | 4.269e-03 | pass |
+| 256 | 2.603e-5 | 1.041e-03 | pass |
+
+- 閾値 0.25 は `criteria/README.md` の手順（worst 実測 0.108 を 2 倍して上切り）で、承認済みの値。Gate 側の実測は 0.108 で**閾値へ合わせて緩めていない**。
+- Gate `s6_wall_distance_gate` が円筒ケース 8 本すべてでこの判定を通し、JSON へ `polar_cases` 配列（`max_abs_vs_target` / `max_abs_vs_mesh_wall` / `max_vs_mesh_wall_over_h` / `max_abs_vs_circle` / `h_local` / `sagitta` / `r_face` / `curv_rms` / `curv_exact` / `n_curvature_fit_fallback`）を記録した。acceptance 側はここ読んで criteria と照合する。
+- `criteria_lint` は **pass**（承認メタデータ＋本文ハッシュ一致）。新 `content_sha256 = 4dd219f4419ea69dd31d9803652346dd4d3a65159a44a3fc4800efd8e9cb02f3`。第 1 回承認時の本文ハッシュ `8b06cc9d…00362719` は git commit `921af65` に残る。回帰テスト `test_criteria_lint.py` 7 passed。
+- **残る未承認は壁距離 2 キー**（`max_rel_err_analytic_structured`…案 1e-12、`max_rel_err_mindist_dat`…Plot3d 経路の実測後）と後方段差 1 キー、MMS `tol_p`。これらを含む比較は skip を続ける。
+
 ### Gate で確認した例外とキャッシュ（tasks 2.3 / 2.4）
 - 壁 patch 指定なし → 全セル未定義（`n_undefined = n_cells`、値は `-1.0` の有限値）。`at()` は `InvalidParameter`、`check_all_defined()` は閉包組立前に `InvalidParameter` で弾く（暗黙の 0 / inf が源項へ流れない）。`check_finite_positive()` は未定義のみなら通す。
 - 未知 patch 名 `InvalidBc` / 壁 patch への内部面混入 `InvalidMesh` / `n_candidate_faces < 1` は `InvalidParameter`。
@@ -196,7 +214,7 @@ sagitta = R (1 - cos(π/n_θ))     n_θ=32: 4.815e-3  64: 1.205e-3  128: 3.012e-
 
 ### BLOCKED（pass にしていない）
 - `datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat` との 1 対 1 比較（tasks 2.2 の実格子参照）: TMR 2D 格子は Plot3d 系で、現行の読み込み経路は CGNS Unstructured のみ（`src/mesh/cgns_reader.cpp` の `only Unstructured CGNS zones are supported` で拒否）。**Plot3d→内部形式の変換手順の決定が先**。Gate 出力にも BLOCKED を印字している。S6 の検証 4 ID すべてに効く問題なので、判断を優先して諮る。
-- 壁距離 3 閾値を含む比較は criteria 未承認のため skip 継続。上の実測は合格判定に使わない。
+- 壁距離のうち `max_rel_err_analytic_structured` と `max_rel_err_mindist_dat` は未承認なので実測記録のみ（曲壁の `max_err_vs_mesh_wall_over_cell_width = 0.25` は 2026-11-21 第 2 回承認済みで、Gate 側の円筒ケースで合否判定した）。
 
 ### 再現コマンド
 ```
