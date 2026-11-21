@@ -62,5 +62,22 @@
 
 ---
 
+## S6 の現在状態（`in_progress` — 前提の 1 章完了、criteria は draft）
+
+### 分割（2026-11-21）
+- S6 = **2D 乱流閉包（SA 1 式 + k-ω SST 1994 版・TMR 命名 SSTm）と 2D 検証**。3D TMR bump3d との数値比較・3D 前処理と高速化は **S6b** へ分離し、`nasa_tmr_bump3d.toml` は S6b が持つ（`docs/roadmap.md` の S6 / S6b）。
+
+### 完了済み（`openspec/changes/s6-turbulence-2d/tasks.md` 1 章）
+- 出典登録: knowledge 036（TM-103975）/ 041（Menter 1994）/ 042（SST-2003 差分）と `datasets/knowledge/tmr_equations/`（tex）・`tmr_pages/`（HTML+画像）。
+- ベンチマーク収得: `datasets/benchmarks/nasa_tmr/{bump2d,flatplate2d,backstep2d,coflowingjet2d}` 原本 555 f（245.5 / 48.2 / 97.1 / 87.0 MB）。各 ID に README・acquisition.json・CHECKSUMS.sha256、SHA-256 照合全件 OK。
+- criteria `turbulence_2d.toml` を **draft** で起案。書いた数値は TMR 収束 DAT から実測した量のみ（導出: `programs/tools/processing/s6_criteria_derivation.py` → `results/S6/criteria_derivation_2d.json`）。`criteria_lint` の判定は **skip（人間承認前）**。
+- 技術記録: `docs/s6_implementation.md`（方針と不採用案の理由、出典対応表、閾値導出の実測表、未決事項）。
+
+### 未達・人間の承認待ち
+- criteria の承認。未決 6 項目: 壁距離の 3 閾値、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`、平板 SST の参照（SSTm か SST-Vm か）、bump2d の $S_{ref}/C_{ref}$ 定義、RSS か線型和か。承認後に `[approval]` へ承認者・承認日・`content_sha256` を記入（AI は自己承認しない）。
+- 2 章以降（壁距離 → SA → SST → 交差検証）は未着手。実装は裁量で進めるが、criteria 承認までの 2D 検証判定は **skip** のまま（pass にしない）。
+
+---
+
 ## 環境・運用制約
 - S10 前で停止、GPPS は S1〜S9 工程から不可視、datasets 読取専用（`datasets/`・`results/` の Git 登録禁止、force push 禁止）、S1–S4 保護。開発途中でも検証済みコードの `git push` は許可（2026-11-19改訂）。

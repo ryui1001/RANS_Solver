@@ -2,9 +2,12 @@
 
 ## 1. 前提: criteria 分割と文献収得
 
-- [ ] 1.1 `programs/tests/criteria/turbulence_2d.toml` を **draft** で起案する(判定項目・比較量・測点・正規化・閾値案・未決事項を明記。既知の未決は数値を埋めない)
-- [ ] 1.2 `docs/roadmap.md` の S6 記述を分割後定義へ更新する(S6 = 2D 乱流閉包と 2D 検証、3D TMR bump3d は別段の判定として `nasa_tmr_bump3d.toml` を移す)。S7 の S6 依存が新定義で意味を保つことを明記する
-- [ ] 1.3 `openspec/specs/criteria-protection` の要求どおり、criteria ファイルの追加がハッシュ記録・承認メタデータの手順に乗っているかを確認する(承認は人間のみ。未承認の間は 2D 検証の判定を skip と記録する)
+- [x] 1.1 `programs/tests/criteria/turbulence_2d.toml` を **draft** で起案する(判定項目・比較量・測点・正規化・閾値案・未決事項を明記。既知の未決は数値を埋めない)
+  - 完了 2026-11-21: `turbulence_2d.toml` を draft で追加(`dataset = "nasa_tmr_bump2d"` をアンカーに `datasets` 4 ID、`[thresholds]` 6 テーブル、`[comparison_protocol]`、`[model_form_report]`、`[draft_notes]` 6 項目)。数値を書いたのは TMR 収束 DAT から実測した量だけ(平板 Cf 0.5%・Cd 0.6%、bump2d SA .5/.8/1.0/1.0%、SST .7/.5/.6/.6%、y+ 上限 SST 0.2 / SA 1.0、再付着点 0.40)。導出できない壁距離 3 項目・後方段差の同一モデル参照差・MMS `tol_p` は空欄のまま導出手順を記載。
+- [x] 1.2 `docs/roadmap.md` の S6 記述を分割後定義へ更新する(S6 = 2D 乱流閉包と 2D 検証、3D TMR bump3d は別段の判定として `nasa_tmr_bump3d.toml` を移す)。S7 の S6 依存が新定義で意味を保つことを明記する
+  - 完了 2026-11-21: S6 を「2D 乱流閉包(SA・k-ω SST)・壁距離・2D 検証」へ書き換え、3D bump3d 検証と 3D 高速化を **S6b** として新設(段表・criteria 対応表・未決事項表を分割し、`nasa_tmr_bump3d.toml` は S6b が持つ)。S7 の依存は「乱流閉包の実装」を待つ意味なので不変とし、S6b 未完了のあいだは S7 以降の結果に「3D 乱流は未検証」を明記すると書いた。S6b は `stages.toml` 未登録である旨も明記。
+- [x] 1.3 `openspec/specs/criteria-protection` の要求どおり、criteria ファイルの追加がハッシュ記録・承認メタデータの手順に乗っているかを確認する(承認は人間のみ。未承認の間は 2D 検証の判定を skip と記録する)
+  - 完了 2026-11-21: `criteria/README.md` の必須キー(`schema_version`/`status`/`dataset`)と承認手順(`[approval]` の `approved_by`/`approved_utc`/`basis`/`content_sha256`)に沿って起案し、承認欄は空のまま。`validation_runner.criteria_lint` で `criteria:turbulence_2d` は **skip**(`status=draft(人間承認前)`)になり、合格判定に使われないことを実測で確認。契約の回帰は `test_criteria_lint.py` 7 passed。`content_sha256` の生成コマンドは README の手順どおり人間承認後に記入(AI は自己承認しない)。
 - [x] 1.4 SST の実装根拠を `datasets/knowledge/` に登録する。正典は Menter (1994) doi:10.2514/3.12149 だが、**保存形式(保存形)の式・全定数・SST-2003 の変更点(誤記の訂正を含む)は TMR の SST 頁に公開されているので、これを 1 次資料として登録する**: `https://tmbwg.github.io/turbmodels/sst.html`(旧 turbmodels.larc.nasa.gov/sst.html)。併せて全文が無料公開されている Menter, NASA TM-103975 (1992) `https://ntrs.nasa.gov/citations/19930013620` を保存形の根拠として登録し、`MISSING.md` の該当項目を更新する。**これが済むまで 6 章に着手しない**
   - 完了 2026-11-21: knowledge 041(Menter 1994 誌面版・第三者ミラー由来)/042(SST-2003 Begell 章)/036(TM-103975)を登録し、`MISSING.md` 更新。式の一次資料は `datasets/knowledge/tmr_equations/temp1sst.tex`(1994) と `temp4sst.tex`(2003 差分・誤記訂正)。**6 章に着手可能**。
 - [x] 1.5 圧縮性 RANS への乱流モデル実装手順(`https://tmbwg.github.io/turbmodels/implementrans.html`、`Pr=0.72` / `Pr_t=0.90` / Sutherland、$(2/3)\rho k$ 項と生成項 $P=\mu_t S^2$ 近似の扱いは `noteonrunning.html`)と、SA 変種の一覧(`spalart.html`)を knowledge に登録する。**m / s / e 変種の命名は本プロジェクトの記録でも TMR の表記に揃える**
@@ -13,7 +16,12 @@
   - 完了 2026-11-21: `datasets/benchmarks/nasa_tmr/bump2d/` に 184 ファイル 245.5 MB(参照解 13 モデル別 + CGNS/UGRID/PLOT3D 格子 5 段階)。README / acquisition.json / CHECKSUMS.sha256 作成済。格子は NASA zip 配布のみと判明(`TMBWG/turbmodels` に `.cgns.gz` は無い)。
 - [x] 1.7 2D 検証ケースを収得する: 2DBFS 「2D Backward Facing Step」`https://tmbwg.github.io/turbmodels/backstep_val.html`(格子は `backstep_grids.html`、実測は `Backstep_validation/cp.expnew.dat` / `cf.exp.dat` / `profiles.exp.dat`。Driver & Seegmiller 1985 doi:10.2514/3.8890、ERCOFTAC Classic C.30)。はく離点の公称値 $x/H_{reattach}=6.26\pm0.10$、$Re_H \approx 36000$ を基準記録へ転記する
   - 完了 2026-11-21: `datasets/benchmarks/nasa_tmr/backstep2d/` に 69 ファイル 97.1 MB(実測 cp/cf/profiles + CFL3D 参照 SA/SST/SSTV + Bradshaw d4 + 格子 4 zone 5 段階)。README に $x/H_{reattach}=6.26\pm0.10$、$Re_\theta=5000$($Re_H\approx36000$、旧版 50000 は訂正済み)を転記。
-- [ ] 1.8 `docs/s6_implementation.md` を作成し、方針(分離解・壁距離定義・負値対策・壁処理)と不採用案の理由、および 1.4〜1.7 の出典対応表を記入する
+- [x] 1.9 (2026-11-21 追記・実施済み) 2D 検証ケースを収得する: VERIF/2DZP 平板 `https://tmbwg.github.io/turbmodels/flatplate.html`(実装検証)と `flatplate_val.html`(壁則・実験との比較)。格子は `FlatPlate/` quad 545x385、参照は $C_f$・抗力・$u^+$–$y^+$、`Effect_of_yplus` の $y^+$ 感度。**bump 系列に壁距離の数値配布が無いので、壁則適合の第 1 例は平板が主軸になる**
+  - 完了 2026-11-21: `datasets/benchmarks/nasa_tmr/flatplate2d/` に原本 211 ファイル 48.2 MB(`FlatPlate/SA`・`FlatPlate/SST`・`FlatPlate_validation/` のモデル別 Cf/$u^+$–$y^+$・`Effect_of_yplus/effect_yplus.dat`)。README / acquisition.json / CHECKSUMS.sha256 作成済、SHA 照合全件 OK。plain SST(1994) の参照が `FlatPlate_validation/sst-cf_cfl3d.dat` にしか無い点(現行 `FlatPlate/SST/` は SST-Vm)を README と criteria `draft_notes` 4 に記録。
+- [x] 1.10 (2026-11-21 追記・実施済み) 壁距離の実格子参照を収得する: VERIF/2DCJ 「2D Co-Flowing Jet」`https://tmbwg.github.io/turbmodels/shear.html`(旧称 2D Planar Shear。格子は `shear_grids.html`)の `mindist.dat`(節点ごとの `MinDistancetoNearestWall`。bump/flatplate/backstep 系列には壁距離の数値配布が無い)
+  - 完了 2026-11-21: `datasets/benchmarks/nasa_tmr/coflowingjet2d/` に原本 91 ファイル 87.0 MB。`mindist.dat` は Tecplot 3 zone(`17x33, 17x33, 65x65` = 3 段階下の格子に対応)。README / acquisition.json / CHECKSUMS.sha256 作成済、SHA 照合全件 OK。生成アルゴリズムは不明なので **criteria の壁距離閾値は空欄のまま**、実測分布から導き直す運用にした(tasks 2.2)。
+- [x] 1.8 `docs/s6_implementation.md` を作成し、方針(分離解・壁距離定義・負値対策・壁処理)と不採用案の理由、および 1.4〜1.7 の出典対応表を記入する
+  - 完了 2026-11-21: 方針 7 論点と不採用理由(モノリシック 6×6 棄却の根拠=既存 44 箇所が 5×5 前提、SA-neg 不採用、SST-2003 は差分記録のみ、壁関数不採用、リミッタ定数 20 と 10 の対応)、出典対応表(knowledge 001/002/007/036/041/042 と tmr_equations/tmr_pages、ベンチマーク 4 ID)、閾値導出の実測表と再現コマンド、導出中に判明した注意点、未決 6 項目を記載。
 
 ## 2. 壁距離(A1)
 
