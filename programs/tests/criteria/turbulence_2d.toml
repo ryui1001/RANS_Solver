@@ -1,7 +1,9 @@
-# turbulence_2d(S6: 2D 乱流閉包 SA / k-omega SST)合否基準 — 承認前 draft(値は案。承認は人間のみ)
+# turbulence_2d(S6: 2D 乱流閉包 SA / k-omega SST)合否基準
+# 2026-11-21 人間承認(部分承認)。数値の入った項目は approved、空欄 5 項目は未承認のまま
+# (該当比較は skip。第 2 回承認の扱いは [approval_decisions] と [pending_second_approval] を参照)
 schema_version = 1
-status = "draft"
-dataset = "nasa_tmr_bump2d"          # 主対象(アンカー)。判定に使う 4 ID は [datasets] を参照
+status = "approved"
+dataset = "nasa_tmr_bump2d"          # 主対象(アンカー)。判定に使う 4 ID は [dataset_roles] を参照
 datasets = ["nasa_tmr_bump2d", "nasa_tmr_flatplate2d", "nasa_tmr_backstep2d", "nasa_tmr_coflowingjet2d"]
 criteria_file_reviewed_utc = "2026-11-21"
 kind = "verification+validation"      # 3 例は verification、後方段差のみ実測 validation
@@ -11,8 +13,8 @@ kind = "verification+validation"      # 3 例は verification、後方段差の�
 # (既存 nasa_tmr_bump3d.toml が別段として持つ)。
 
 [approval]
-approved_by = ""      # 人間承認後に記入
-approved_utc = ""
+approved_by = "inui (human chat 2026-11-21)"
+approved_utc = "2026-11-21T10:01:06Z"
 basis = """
 【導出手順】criteria/README.md「閾値の定め方」に沿う。
  (1) 参照側の不確かさ = 同一格子レベルでの TMR 公式コード間ばらつき(CFL3D ↔ FUN3D)
@@ -52,7 +54,18 @@ basis = """
  含まないため、同一格子系列 3 段階以上の Richardson 差分が参照側の実測ばらつき以下である
  ことを先に実測で示す。超えた場合は基準を勝手に広げず、実測値から導き直して人間の承認を
  取り直す(criteria/README.md 3)。
+
+【承認記録(2026-11-21 chat)】
+ 承認範囲: 数値の入った項目のみ。flatplate2d(cf_x097_rel_tol=0.005, cd_rel_tol=0.006,
+ yplus_max_sst=0.2, yplus_max_sa=1.0)、bump2d_sa(.005/.008/.010/.010)、bump2d_sst
+ (.007/.005/.006/.006)、backstep2d.reattach_vs_exp_abs_tol=0.40(報告用)。
+ 併せて確定した判断: 許容値の合成は RSS のまま(線型和にしない)、平板 SST の合格判定基準は
+ SSTm(1994 版・plain SST)で SST-Vm との差は報告のみ。
+ 未承認(空欄のまま): 壁距離 3 項目と backstep2d.reattach_vs_same_model_ref_abs_tol と
+ mms.tol_p。これらを含む比較は skip とし、初測値から導いた案で第 2 回承認を取る。
+ AI はこの承認記録を自分で変更しない(criteria-protection)。
 """
+content_sha256 = "8b06cc9d0a6455006c00bb9372d9c90689b1ecc1156a1bd8c0e0cfa300362719"
 
 [dataset_roles]
 # 各 ID の役割と、比較に使う参照ファイル(パスは datasets/benchmarks/ からの相対)
@@ -123,6 +136,7 @@ reattach_vs_same_model_ref_abs_tol = ""   # 未決
 # NS+SA(1 追加場)と NS+k+omega(2 追加場)の壁なし Dirichlet 囲い MMS、3 格子系列。
 # p_obs = ln(E(h1)/E(h2))/ln(h1/h2) を場ごとに測定。期待値は設計次数。
 # 判定式(案): |p_obs - p_design| <= tol_p。tol_p は初測後に人間が確定(数値は書かない)。
+tol_p = ""   # 未決(第 2 回承認)
 
 [comparison_protocol]
 # 正本手順(実装・判定で守らせる。破った実行は pass にしない)
@@ -144,13 +158,19 @@ evidence = "results/S6/ に acceptance.json と診断プロット、再現コマ
 # 後方段差 再付着点: SA 6.066 / SST 6.543(差 0.477)
 # これはモデル形式の差であり、実装誤差と混同しないこと(SA と SST が一致することを要求しない)。
 
-[draft_notes]
-# 未決事項(人間が承認時に決める。AI が埋めない):
-# 1) 壁距離 3 閾値(max_rel_err_*)。初測後の実測分布から導き直す。TMR 値の生成アルゴリズム不明
-# 2) 後方段差の同一モデル参照との差。自前 3 段階の格子収束残余 d_grid 実測が前提
-# 3) MMS の tol_p。S5 の既存 MMS 実測と揃えるか別値にするか
-# 4) 平板 SST の参照を SST-Vm(FlatPlate/SST/cf_plate_sstv.dat)にするか plain SST
-#    (FlatPlate_validation/sst-cf_cfl3d.dat)にするか。本 change の実装は SSTm(1994)なので
-#    同一形式の plain SST が筋だが、TMR が現行推奨とする SST-Vm との差も報告する必要あり
-# 5) bump2d の参照面積・基準量(Sref/Cref)の公式定義。典型入力との突き合わせが未完了
-# 6) 許容値の合成を RSS でなく線型和(安全側)にするか(bump3d.toml と同じ論点)
+[approval_decisions]
+# 2026-11-21 の人間承認で確定した判断(閾値の数値自体は [thresholds] と [approval].basis が正本)
+synthesis_rule = "RSS(二乗和平方根)。コード間ばらつき ⊥ 格子 1 レベル差分 を独立として合成し、上切りする"
+flatplate_sst_reference = "SSTm(1994 版・plain SST)を合格判定の基準へ使う(FlatPlate_validation/sst-cf_cfl3d.dat)。TMR 現行推奨の SST-Vm(FlatPlate/SST/cf_plate_sstv.dat)との差は [model_form_report] として報告し、判定には使わない"
+approval_scope = "数値が入った項目のみ承認。空欄の 5 項目([thresholds.wall_distance] の 3 項目と [thresholds.backstep2d].reattach_vs_same_model_ref_abs_tol、[thresholds.mms] の tol_p)は未承認のまま"
+second_approval_rule = "未承認の 5 項目を含む比較は skip とし、pass にしない。初測値から導いた案を第 2 回承認として提示し、承認された時点でその比較だけを合否へ組み込む"
+
+[pending_second_approval]
+# 人間が承認できない状態(導出根拠が未生成)のまま残す項目。AI が数値を埋めない。
+wall_distance_max_rel_err_analytic_structured = "未承認。解析形状 Gate の初測後、max(相対誤差)を 2 倍して上切りした値を案として提示"
+wall_distance_max_rel_err_analytic_unstructured = "未承認。非構造格子の探索+内挿の離散誤差は壁メッシュ品質に依存するため実測必須"
+wall_distance_max_rel_err_mindist_dat = "未承認。TMR の mindist.dat の生成アルゴリズムが不明なので、実測分布から導く"
+backstep_reattach_vs_same_model_ref_abs_tol = "未承認。自前 3 段階の Richardson 差分 d_grid を実測後、max(2*d_grid, 0.10) を案として提示"
+mms_tol_p = "未承認。S5 の既存 MMS 実測(p_obs 系)と揃えるか別値にするかも初測後に決める"
+# 参考(判定に使わない未決): bump2d の Sref/Cref 公式定義は典型入力との突き合わせが未完了。
+# 突き合わせが済むまで bump2d の絶対値比較は相対比較(C_D,ref を同一定義で揃える)に限定する。
