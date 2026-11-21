@@ -79,9 +79,18 @@
 - **Plot3d 格子の扱い**: TMR 2D 格子（`coflowingjet2d/Grids` の `.nmf`+`.p3dfmt/.p2dfmt`、bump2d/backstep2d も同系列）の読み込み・変換経路を **AI 裁量で実装してよい**と承認。`mindist.dat` との 1 対 1 比較はこの経路が通り次第 BLOCKED 解除。実装中も壁距離の実格子比較は skip のまま。
 - **メッシュ経路のギャップを調査・記録**（`docs/mesh_io_gap_20261121.md`）: 現行 `cgns_reader.cpp` は Structured zone を拒否（`:176-178`）、体積セルは HEXA_8/TETRA_4 のみで QUAD_4/TRI_3 は境界要素扱い（`:281-289`）、GridConnectivity 未読で多ゾーンを単一 census へ融合（`:272-279`、s1-mesh-io 仕様違反）、BC 型は保持されず PointList/PointRange boco は面 0 枚で `validate()` 落ち。**実データ走査で bump2d の CGNS も `Unstructured` + QUAD_4 と確定** → 壁距離だけでなく **S6 の実格子検証そのものがメッシュ経路の決定に依存**する。候補は A: Python で厚み 1 押し出し HEXA_8 化（現行リーダと `nz=1` 運用をそのまま使う／推奨）、B: リーダに 2D 要素を体積扱いで追加、C: Structured + GridConnectivity を仕様どおり実装（S6b にも効く）。CGNS をライブラリで実際に開いての ZoneType 確認は未実施。
 
+### メッシュ経路（A 案）— Python 側は完了、C++ 側リーダは未着手（2026-11-21）
+- TMR 2D 格子（PLOT3D `.p2dfmt(.gz)` + V2k `.nmf`）を **厚み 1 層 HEXA_8 の内部バイナリ `.rmesh`** へ変換する経路を作った（A 案・承認済み）。追加: `programs/tools/processing/{mesh_reader,grid2d,rmesh}.py`、`programs/tools/scripts/tmr_grid_to_rmesh.py`、テスト `programs/tests/verification/test_mesh_reader.py`（**17 passed** = 合成 13 + 実データ 4）。ruff・mypy は新規 4 ファイル無警告。
+- **融合は座標一致では作れない**（ノズル壁 y=0.5 の両側で節点座標が完全一致するが両側とも壁）。**.nmf の one-to-one 宣言だけで**融合し、宣言のない一致節点は統合しない。coflowingjet2d 3levdn: 5347→5281 節点、接続面の節点差 **0.0**、宣言面の内部面化 32/32・32/32。
+- **.nmf 面番号の対応を実測確定**（面 1,2=第 3 軸垂直／3,4=退化軸垂直／5,6=第 2 軸垂直。PLOT3D 標準 I/J/K 番号とはズレる）。独立性の確認として `mindist.dat` と突き合わせ、**.nmf が `viscous_solid` とする面 = x∈[-10,0], y=0.5 で全 17 節点が床値 2.003073692e-03**、壁でない面の中央値は 0.225〜201.5。
+- 実測（`results/S6/mesh/*.report.json`）: jet 3levdn 5281 節点・5120 セル・ΣV 21000、bump 1levdn 226305・225280・257.4831254、backstep 3levdn 20297・19968・1490。3 例とも全セル正体積・内部面 1 対 1・境界面 1 回だけ・パッチ被覆完了を検査通過。`.nmf` 配付の変種（backstep2d の `Block#` 全行 1 → 振替 **+ warning・exit 1**、LS89 のクォート無し境界名、bump/backstep の範囲分割面）も吸収。詳細は `docs/mesh_io_gap_20261121.md` ⑦。
+- **新規ギャップ**: `flatplate2d` には格子が添付されていない（結果 .dat/.nml のみ）→ criteria の「flatplate=quad 545x385」は未充足。平板検証は既存 `flat_plate_generator` の自作格子か別途入手が必要。
+
 ### 未達・次の判断
 - **第 2 回承認の残り（criteria 空欄 4 キー）**: 壁距離 2 キー（`max_rel_err_analytic_structured`＝案 1e-12、実測 0.0 に対し機械精度_band_として提示／`max_rel_err_mindist_dat`＝メッシュ経路の実測後に案提示）、後方段差の同一モデル参照との差、乱流 MMS の `tol_p`。承認されるまで該当比較は **skip**（pass にしない）。AI は数値を埋めない。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
+- **次の実装は tasks 2.6**（C++ 側 `.rmesh` リーダ + centroid/d ダンプ CLI）。これがないと `mindist.dat` との実測比較（定義差 2 件＝TMR は節点値・分節限定距離／当方はセル中心・平面上距離）を進められず、`max_rel_err_mindist_dat` の案も出せない。
+- **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（現状 `test_python.sh` は 37 passed / 3 failed）。
 - 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離そのものの合否判定は上記 4 キーの承認が取れてから行う（それまでは測定値の記録のみ）。
 
 ---

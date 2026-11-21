@@ -215,6 +215,7 @@ sagitta = R (1 - cos(π/n_θ))     n_θ=32: 4.815e-3  64: 1.205e-3  128: 3.012e-
 ### BLOCKED（pass にしていない）
 - `datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat` との 1 対 1 比較（tasks 2.2 の実格子参照）: TMR 2D 格子は Plot3d 系で、現行の読み込み経路は CGNS Unstructured のみ（`src/mesh/cgns_reader.cpp` の `only Unstructured CGNS zones are supported` で拒否）。**Plot3d→内部形式の変換手順の決定が先**。Gate 出力にも BLOCKED を印字している。S6 の検証 4 ID すべてに効く問題なので、判断を優先して諮る。
 - 壁距離のうち `max_rel_err_analytic_structured` と `max_rel_err_mindist_dat` は未承認なので実測記録のみ（曲壁の `max_err_vs_mesh_wall_over_cell_width = 0.25` は 2026-11-21 第 2 回承認済みで、Gate 側の円筒ケースで合否判定した）。
+- **進捗（2026-11-21）**: 変換経路は A 案で実装開始。**Python 側（形式 reader・ゾーン融合・厚み 1 層 HEXA_8 化・品質検査・`.rmesh` 書き出し・CLI）は完了**し、coflowingjet2d / bump2d / backstep2d の 3 格子を実際に変換して全検査を通過させた。C++ 側に `.rmesh` リーダ（tasks 2.6）が無いので `mindist.dat` との 1 対 1 比較は **引き続き BLOCKED**。定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・平面上距離）も同じ段で実測する。詳細と実測表は `docs/mesh_io_gap_20261121.md` ⑦。
 
 ### 再現コマンド
 ```
