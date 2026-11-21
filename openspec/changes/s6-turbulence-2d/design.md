@@ -66,12 +66,34 @@ S5 で承認済みの Blasius 検証・格子系列と同じ流儀に揃え、$\
 - 標準: Menter (1994) doi:10.2514/3.12149。保存形での書き直しが必要で、その根拠は Menter NASA TM-103975 (1992、NTRS で全文公開) と TMR の SST 頁が示す保存形表記を用いる
 - 2003 版(Menter, Kuntz, Langtry, "Ten Years of Industrial Experience with the SST Turbulence Model," *Turbulence, Heat and Mass Transfer 4*, Begell House, 2003, pp.625-632)は (i) $\mu_t$ の定義が $\Omega$ から $S$ へ、(ii) 生成項のリミッタを $k$・$\omega$ 両式に適用し定数 20→10、(iii) $CD_{k\omega}$ の下限を $10^{-20}\to10^{-10}$、(iv) $\gamma_1=5/9$、$\gamma_2=0.44$、という差分を持つ。**原論文には $\omega$ 式の生成項に誤記があり、訂正版は $\alpha \tilde{\cal P}_k/\nu_t$** であることも TMR 頁に明記されているため、原論文の誤記を実装しないための担保が得られている
 - 実装は **1 種類**(標準 1994 版)を本番既定とし、2003 版との差分が解に与える影響は記録のみ行う(両方を切り替え可能にしない、という D4 の方針は乱流モデルの**変種**にも適用する)
-- 生成項のリミッタ(`min(P, 10 β*ρωk)`)と、$(2/3)\rho k \delta_{ij}$ 項・$P=\mu_t S^2$ 近似の扱いは TMR の命名(m / s / e)で記録する。本プロジェクトでは **(SSTm)**(慣用形)を既定候補とする
+- 生成項のリミッタは 1994 頁が `min(P, 20 β*ρωk)`、2003 頁が `min(P, 10 β*ρωk)`(`temp1sst.tex` / `temp4sst.tex` で確認)。$(2/3)\rho k \delta_{ij}$ 項・$P=\mu_t S^2$ 近似の扱いは TMR の命名(m / s / e)で記録する。本プロジェクトでは **(SSTm)**(慣用形)を既定候補とする
 - Klinker 等の追加補正、遷移モデル、SST-RC は入れない。入口条件は 1.6 で収得する bump2d ケースの定義を正典とする
 
 ### D9: 乱流モデルの自由流条件は収得ケースの定義に合わせる
 
 SA の入口 $\tilde\nu/\nu$ と SST の $k_\infty, \omega_\infty$ は、VERIF/2DB と 2DBFS のページが定める値をそのまま使う。Menter (1994) の自由流条件は幅のある範囲提示($10^{-5}U_\infty^2/Re_L < k_\infty < 0.1 U_\infty^2/Re_L$ など)で、これだけでは 1 通りに決まらないため、**ケース定義を正典とする判断が交差検証の成否を分ける**。Spalart & Rumsey (2007) doi:10.2514/1.29373 の sustaining 項(SST-sust)は本 change では入れず、外部流で自由流が崩れる場合は別タスクとして起案する
+
+**収得済みデータで具体値が確定した**(出典: `datasets/knowledge/tmr_equations/tempsstbump.tex` と `tempsstflat.tex`。TMR の式は画像だけでなく LaTeX ソースが `TMBWG/turbmodels` の `Equation_tex_files/` に公開されており、これを収得済み)。
+
+VERIF/2DB bump2d (SST):
+
+```
+k_farfield     = 9e-9 * a_inf^2
+omega_farfield = 1e-6 * rho_inf * a_inf^2 / mu_inf
+mu_t/mu_inf    = 0.009          (B=1)
+```
+
+VERIF/2DZP 平板 (SST、$Re_L = 5\times10^6$)。TMR は 2 組を載せており、自由流感度をそのまま見られる:
+
+```
+基準:     k = 9e-9  a^2 = 1.125 U^2/Re_L ,  omega = 1e-6 rho a^2/mu = 125 U/L
+別セット: k = 4e-10 a^2 = 0.05  U^2/Re_L ,  omega = 4e-8 rho a^2/mu = 5   U/L
+```
+
+SST 壁境界は `temp1sst.tex` に $\omega_{wall} = 10\cdot 6\nu/(\beta_1(\Delta d_1)^2)$、$k_{wall}=0$。
+生成項リミッタは 1994 頁が $\min(\mathcal{P}, 20\beta^*\rho\omega k)$、2003 頁(`temp4sst.tex`)が $10$。
+定数は $\beta^*=0.09$、$\kappa=0.41$、$a_1=0.31$、$\gamma_2=\beta_2/\beta^*-\sigma_{\omega2}\kappa^2/\sqrt{\beta^*}$。
+**SA の入口条件(bump・平板で $\tilde\nu_\infty/\nu = 3$ 系)と SST 上表を同一のケース表に並べて criteria へ書く。**
 
 ### D7: MMS は壁を含まない製造解で設計する
 

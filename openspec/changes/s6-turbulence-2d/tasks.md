@@ -5,16 +5,21 @@
 - [ ] 1.1 `programs/tests/criteria/turbulence_2d.toml` を **draft** で起案する(判定項目・比較量・測点・正規化・閾値案・未決事項を明記。既知の未決は数値を埋めない)
 - [ ] 1.2 `docs/roadmap.md` の S6 記述を分割後定義へ更新する(S6 = 2D 乱流閉包と 2D 検証、3D TMR bump3d は別段の判定として `nasa_tmr_bump3d.toml` を移す)。S7 の S6 依存が新定義で意味を保つことを明記する
 - [ ] 1.3 `openspec/specs/criteria-protection` の要求どおり、criteria ファイルの追加がハッシュ記録・承認メタデータの手順に乗っているかを確認する(承認は人間のみ。未承認の間は 2D 検証の判定を skip と記録する)
-- [ ] 1.4 SST の実装根拠を `datasets/knowledge/` に登録する。正典は Menter (1994) doi:10.2514/3.12149 だが、**保存形式(保存形)の式・全定数・SST-2003 の変更点(誤記の訂正を含む)は TMR の SST 頁に公開されているので、これを 1 次資料として登録する**: `https://tmbwg.github.io/turbmodels/sst.html`(旧 turbmodels.larc.nasa.gov/sst.html)。併せて全文が無料公開されている Menter, NASA TM-103975 (1992) `https://ntrs.nasa.gov/citations/19930013620` を保存形の根拠として登録し、`MISSING.md` の該当項目を更新する。**これが済むまで 6 章に着手しない**
-- [ ] 1.5 圧縮性 RANS への乱流モデル実装手順(`https://tmbwg.github.io/turbmodels/implementrans.html`、`Pr=0.72` / `Pr_t=0.90` / Sutherland、$(2/3)\rho k$ 項と生成項 $P=\mu_t S^2$ 近似の扱いは `noteonrunning.html`)と、SA 変種の一覧(`spalart.html`)を knowledge に登録する。**m / s / e 変種の命名は本プロジェクトの記録でも TMR の表記に揃える**
-- [ ] 1.6 2D 検証ケースを収得する: VERIF/2DB 「2D Bump-in-channel」`https://tmbwg.github.io/turbmodels/bump.html`(格子と参照解。SA 8 コード、SSTm 4、SST-Vm 3、SST-2003m 3)。既存の `benchmarks/nasa_tmr/bump3d` と同系列なので `benchmarks/nasa_tmr/bump2d/` に置き、取得記録と SHA-256 を付ける
-- [ ] 1.7 2D 検証ケースを収得する: 2DBFS 「2D Backward Facing Step」`https://tmbwg.github.io/turbmodels/backstep_val.html`(格子は `backstep_grids.html`、実測は `Backstep_validation/cp.expnew.dat` / `cf.exp.dat` / `profiles.exp.dat`。Driver & Seegmiller 1985 doi:10.2514/3.8890、ERCOFTAC Classic C.30)。はく離点の公称値 $x/H_{reattach}=6.26\pm0.10$、$Re_H \approx 36000$ を基準記録へ転記する
+- [x] 1.4 SST の実装根拠を `datasets/knowledge/` に登録する。正典は Menter (1994) doi:10.2514/3.12149 だが、**保存形式(保存形)の式・全定数・SST-2003 の変更点(誤記の訂正を含む)は TMR の SST 頁に公開されているので、これを 1 次資料として登録する**: `https://tmbwg.github.io/turbmodels/sst.html`(旧 turbmodels.larc.nasa.gov/sst.html)。併せて全文が無料公開されている Menter, NASA TM-103975 (1992) `https://ntrs.nasa.gov/citations/19930013620` を保存形の根拠として登録し、`MISSING.md` の該当項目を更新する。**これが済むまで 6 章に着手しない**
+  - 完了 2026-11-21: knowledge 041(Menter 1994 誌面版・第三者ミラー由来)/042(SST-2003 Begell 章)/036(TM-103975)を登録し、`MISSING.md` 更新。式の一次資料は `datasets/knowledge/tmr_equations/temp1sst.tex`(1994) と `temp4sst.tex`(2003 差分・誤記訂正)。**6 章に着手可能**。
+- [x] 1.5 圧縮性 RANS への乱流モデル実装手順(`https://tmbwg.github.io/turbmodels/implementrans.html`、`Pr=0.72` / `Pr_t=0.90` / Sutherland、$(2/3)\rho k$ 項と生成項 $P=\mu_t S^2$ 近似の扱いは `noteonrunning.html`)と、SA 変種の一覧(`spalart.html`)を knowledge に登録する。**m / s / e 変種の命名は本プロジェクトの記録でも TMR の表記に揃える**
+  - 完了 2026-11-21: `datasets/knowledge/tmr_pages/` に implementrans / noteonrunning / spalart 頁をミラーし、`tmr_pages/README.md` §3 に Pr=0.72 / Pr_t=0.90 / Sutherland と m/s/e 命名を転記。
+- [x] 1.6 2D 検証ケースを収得する: VERIF/2DB 「2D Bump-in-channel」`https://tmbwg.github.io/turbmodels/bump.html`(格子と参照解。SA 8 コード、SSTm 4、SST-Vm 3、SST-2003m 3)。既存の `benchmarks/nasa_tmr/bump3d` と同系列なので `benchmarks/nasa_tmr/bump2d/` に置き、取得記録と SHA-256 を付ける
+  - 完了 2026-11-21: `datasets/benchmarks/nasa_tmr/bump2d/` に 184 ファイル 245.5 MB(参照解 13 モデル別 + CGNS/UGRID/PLOT3D 格子 5 段階)。README / acquisition.json / CHECKSUMS.sha256 作成済。格子は NASA zip 配布のみと判明(`TMBWG/turbmodels` に `.cgns.gz` は無い)。
+- [x] 1.7 2D 検証ケースを収得する: 2DBFS 「2D Backward Facing Step」`https://tmbwg.github.io/turbmodels/backstep_val.html`(格子は `backstep_grids.html`、実測は `Backstep_validation/cp.expnew.dat` / `cf.exp.dat` / `profiles.exp.dat`。Driver & Seegmiller 1985 doi:10.2514/3.8890、ERCOFTAC Classic C.30)。はく離点の公称値 $x/H_{reattach}=6.26\pm0.10$、$Re_H \approx 36000$ を基準記録へ転記する
+  - 完了 2026-11-21: `datasets/benchmarks/nasa_tmr/backstep2d/` に 69 ファイル 97.1 MB(実測 cp/cf/profiles + CFL3D 参照 SA/SST/SSTV + Bradshaw d4 + 格子 4 zone 5 段階)。README に $x/H_{reattach}=6.26\pm0.10$、$Re_\theta=5000$($Re_H\approx36000$、旧版 50000 は訂正済み)を転記。
 - [ ] 1.8 `docs/s6_implementation.md` を作成し、方針(分離解・壁距離定義・負値対策・壁処理)と不採用案の理由、および 1.4〜1.7 の出典対応表を記入する
 
 ## 2. 壁距離(A1)
 
 - [ ] 2.1 壁距離部品(2D)を追加する。構造格子は解析幾何で厳密、非構造格子は壁面交点探索 + 内挿。定義は「セル中心から最近傍壁面までの距離」に固定する
 - [ ] 2.2 壁距離の幾何 Gate を追加する。既知形状(平板・円筒断面)で内部セルの相対誤差が許容値以内であることを判定する
+  - 実格子に対する外部参照として `datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat` を使う。TMR が公式に配布する節点ごとの `MinDistancetoNearestWall`(Tecplot 3 zone、`17x33, 17x33, 65x65` = 3 段階下の格子に対応)。bump 系列には壁距離の数値配布が無い(`bump_mindist.jpg` 等の図のみ)ため、実格子での検証はこの 1 件が唯一の参照になる
 - [ ] 2.3 壁を持たない領域・入口/対称境界だけを持つ格子で、壁距離が未定義として検出されること、および暗黙のゼロや無限大が源項へ入らないことを Gate で確認する
 - [ ] 2.4 再計算タイミング(初回 1 回の固定)をコードと文書に固定し、`wall_measures_` の既存使途と競合しないことを確認する
 
