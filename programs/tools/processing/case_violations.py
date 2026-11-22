@@ -164,16 +164,10 @@ def local_field(
         result = np.full(len(frame), np.nan, dtype=np.float64)
         result[mask] = values
         return result
-    if fd is not None and quantity in ("yplus_sa", "yplus_sst"):
+    if fd is not None and quantity.startswith("yplus_"):
         model = str(fd.meta.get("turbulence_model", "")).lower()
-        if (model == "laminar" and quantity in ("yplus_sa", "yplus_sst") and
-                np.any(~np.isnan(fd.wall["y_plus"]))):
-            return fd.wall["y_plus"].copy()
         if quantity == f"yplus_{model}":
             return fd.wall["y_plus"].copy()
-        if (model == "laminar" and quantity in ("yplus_sa", "yplus_sst")):
-            used = fd.wall["y_plus"][~np.isnan(fd.wall["y_plus"])]
-            return float(used.max()) if used.size else None
     # 解析形状・格子境界への厳密参照は現行ダンプに無い。d 自身を誤差の代わりにしない。
     return None
 

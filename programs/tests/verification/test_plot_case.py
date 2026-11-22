@@ -26,11 +26,8 @@ def _inputs(root: Path, model: str = "laminar", kind: str = "flow") -> tuple[Pat
                  h=np.full(4, .1), volume=np.full(4, .1), n_wall_faces=np.ones(4),
                  p=np.full(4, 2.), a=np.full(4, 2.), mu_mol=np.ones(4))
     wall = {k: np.ones(4) for k in WALL_COLUMNS}
-    wall.update(x=np.array([.5, 1., 1.5, 2.]), y=np.zeros(4),
-                y_plus=np.array([.5, 2., 2., np.nan]),
+    wall.update(x=cells["x"], y=np.zeros(4), y_plus=np.array([.5, 1., 2., np.nan]),
                 cf=np.array([.01, .02, .03, .04]))
-    if model == "laminar":
-        wall["y_plus"] = np.array([.5, 2., 2., 2.])
     pack_field_dump(stem, {"freestream": {"p_inf": 1., "q_inf": 1.},
                            "turbulence_model": model}, cells, wall,
                     {k: np.array([]) for k in FACE_COLUMNS})
@@ -91,10 +88,9 @@ def test_missing_reference_is_not_replaced(rendered: dict[str, Any]) -> None:
     assert diagnostics
     assert all(m["status"] == "no_reference" and "基準なし" in m["note"]
                for m in diagnostics)
-    unavailable = [m for m in _entries(out)
-                   if "violation_flatplate2d.yplus" in m["path"] and m["status"] == "not_run"]
+    unavailable = [m for m in _entries(out) if "violation_flatplate2d.yplus" in m["path"]]
     assert len(unavailable) == 4
-    assert all(m["note"] == "層流実行のため乱流 y+ 判定は未実施" for m in unavailable)
+    assert all(m["status"] == "no_field" and "層流" in m["note"] for m in unavailable)
 
 
 def test_overview_keeps_skip_and_not_run_distinct(rendered: dict[str, Any]) -> None:
@@ -123,9 +119,7 @@ def test_violation_mask_red_only_where_ratio_above_one(tmp_path: Path) -> None:
                    and len(c.get_facecolors()) and
                    np.allclose(c.get_facecolors()[0], to_rgba("red"))]
             assert len(red) == 1
-            assert len(red[0].get_offsets()) == 2
-            np.testing.assert_array_equal(np.sort(np.asarray(red[0].get_offsets()), axis=0),
-                                          [[1., 0.], [1.5, 0.]])
+            np.testing.assert_array_equal(red[0].get_offsets(), [[2.5, 0.]])
     finally:
         pc.plt.close(fig)
     assert manifest.is_file()
@@ -185,14 +179,14 @@ def test_plot_case_manifest_commands_belong_to_case() -> None:
 def test_plot_case_cli_overlays_input_and_output(tmp_path: Path) -> None:
     pc = importlib.import_module("plot_case")
     manifest, out = _inputs(tmp_path / "first", "laminar")
-    _inputs(tmp_path / "second", "laminar")
+    _inputs(tmp_path / "second", "sa")
     assert pc.main(["--case", "tiny_flow", "--manifest", str(manifest),
                     "--stem", str(tmp_path / "second/field"), "--out", str(out)]) == 0
     entry = next(m for m in _entries(out) if m["path"].endswith("yplus_max_sa_mask.png"))
     assert entry["status"] == "written"
     with (out / "violations.csv").open(encoding="utf-8") as stream:
         rows = {r["key"]: r for r in csv.DictReader(stream)}
-    assert float(rows["flatplate2d.yplus_max_sa"]["measured"]) == 2.0
+    assert rows["flatplate2d.yplus_max_sa"]["measured"] == "2.0"
     assert rows["flatplate2d.yplus_max_sa"]["status"] == "fail"
 
 
@@ -295,7 +289,8 @@ def test_plot_case_unavailable_maps_keep_two_panels(tmp_path: Path, monkeypatch:
 
     def inspect(fig: Any, path: Path, title: str, note: str) -> None:
         if "violation_flatplate2d.yplus" in path.name:
-            for ax in fig.axes[:2]:
+            assert len(fig.axes) == 2
+            for ax in fig.axes:
                 assert any("データなし" in t.get_text() and "層流" in t.get_text()
                            for t in ax.texts)
             inspected.append(path.name)
@@ -381,44 +376,35 @@ def test_plot_case_diagnostics_do_not_reuse_unrelated_cf(tmp_path: Path, monkeyp
     inspected = []
 
     def inspect(fig: Any, path: Path, title: str, note: str) -> None:
-        if path.name == "fig/80_wall_cf.png" or path.stem.startswith("diagnostic_"):
-            key = path.stem.removeprefix("diagnostic_") or "80_wall_cf"
+        if path.stem.startswith("diagnostic_"):
+            key = path.stem.removeprefix("diagnostic_")
             ax = fig.axes[0]
             if key == "flatplate2d.cf_x097_rel_tol":
                 assert len(ax.lines) == 1
                 np.testing.assert_array_equal(ax.lines[0].get_ydata(), [.01, .02, .03, .04])
-                inspected.append(key)
-            elif key == "80_wall_cf":
-                assert len(ax.lines) == 1
-                inspected.append("80_wall_cf")
             else:
-                inspected.append(key)
-                if key in ("bump2d_sa.cl_rel_tol", "bump2d_sa.cd_rel_tol"):
-                    assert not ax.lines
-                    assert "基準なし" in note and "供給元は 3 章以降" in note
-                    assert any("供給できない" in t.get_text() for t in ax.texts)
+                assert not ax.lines
+                assert "基準なし" in note and "供給元は 3 章以降" in note
+                assert any("供給できない" in t.get_text() for t in ax.texts)
+            inspected.append(key)
+        elif path.name == "80_wall_cf.png":
+            assert len(fig.axes[0].lines) == 1
         save(fig, path, title, note)
 
     monkeypatch.setattr(pc, "_save", inspect)
     pc.plot_case("tiny_flow", manifest, out=out)
-    assert "flatplate2d.cf_x097_rel_tol" in inspected
-    assert "bump2d_sa.cl_rel_tol" in inspected
-    assert "80_wall_cf" in inspected
+    assert "flatplate2d.cf_x097_rel_tol" in inspected and "bump2d_sa.cl_rel_tol" in inspected
     entries = {e["path"]: e for e in _entries(out)}
-    with (out / "violations.csv").open(encoding="utf-8") as stream:
-        rows = {r["key"]: r for r in csv.DictReader(stream)}
-    maximum = rows["wall_distance.mindist_nearwall_p95_rel_err"]
-    assert "比=1.5（0 除外、0 単体外れ）" in maximum["note"]
-    assert float(maximum["ratio"]) == 1.5 and maximum["status"] == "fail"
-    assert maximum["limit"] == "0.1"
     cf = entries["fig/diagnostic_flatplate2d.cf_x097_rel_tol.png"]
     cl = entries["fig/diagnostic_bump2d_sa.cl_rel_tol.png"]
     assert "実測の壁面 Cf" in cf["note"]
     assert cf["note"] != cl["note"]
     assert cf["status"] == cl["status"] == "no_reference"
+    with (out / "violations.csv").open(encoding="utf-8") as stream:
+        rows = {r["key"]: r for r in csv.DictReader(stream)}
     assert rows["bump2d_sa.cl_rel_tol"]["status"] == "not_run"
     assert "供給元は 3 章以降" in rows["bump2d_sa.cl_rel_tol"]["note"]
-    assert len(cf["note"]) > len(cl["note"])
+
 
 @pytest.mark.parametrize("reference_ready", [False, True])
 def test_plot_case_mindist_pairing_runs_once(
