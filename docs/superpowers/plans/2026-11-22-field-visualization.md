@@ -601,13 +601,16 @@ name = "jet2d_mesh"
 kind = "mesh"
 stem = "results/S6/mesh/jet2d_3levdn.cells.csv"
 criteria = "programs/tests/criteria/turbulence_2d.toml"
-[case.references]
-mindist = "datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat"
 cmd = ["./build/rmesh_field_dump", "--mesh", "results/S6/mesh/jet2d_3levdn.rmesh",
        "--out", "results/S6/mesh/jet2d_3levdn.cells.csv", "--wall", "viscous_solid",
        "--json", "results/S6/mesh/jet2d_3levdn.dump.json"]
 timeout_s = 300
+
+[case.references]
+mindist = "datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat"
 ```
+
+> **TOML の並びに注意**: `[case.references]` はケースブロックの**最後**に置く。間に `cmd = ...` を置くと、そのキーは `case` ではなく `case.references` の下位キーとして読まれてしまい、実行コマンドが失われる（TOML は以降の key を直前のテーブルへ帰属させる）。ローダは `case["cmd"]` を読み、`case["references"]` に `cmd` が混ざっていないことをテストで固定する。
 
 - [ ] **Step 1**: 失敗するテストを書く `programs/tests/verification/test_plot_case.py`（`pack_field_dump` の合成ダンプを使う。ビルド不要で回る）
 
