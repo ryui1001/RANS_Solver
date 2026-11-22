@@ -310,14 +310,20 @@ uvx clang-tidy -p build programs/src/mesh/wall_distance.cpp   # 新規ファイ�
 (zone 1)の第一セル高さ 2.154648e-03 を入れていた(4 節点平均 2.040967e-03)。当方側の値は
 他の 31 件と同じ Δ/2 で変わらない。
 
-**第 4 回承認の依頼(数値は toml に書かず空欄のまま。承認まで `mindist_compare.py` は
-`verdict=skip`)**:
+**第 4 回承認(2026-11-22 chat JST 13:34)で確定。判定を実行して verdict=pass**。人間から
+「ゆるくないか」と指摘を受けて、第 3 回承認の値(1.0e-6 と 割合 1%)は使わずに締めた:
 
-| キー | 案 | 実測 | 導出 |
+| キー(承認値) | 判定量 | 実測 | 導出 |
 |---|---|---|---|
-| `mindist_wall_adjacent_gap_vs_half_max` | 0.02 | 9.283e-03 | 2 倍して上切り |
-| `mindist_near_interior_p95_rel_err` | 1.0e-06 | 2.914e-10 | 第 3 回承認で承認済みの同一値(4 桁の余裕は CSV 経由の丸め・再現実行差の安全側。実測へ合わせて緩めた値ではない) |
-| `mindist_near_interior_outlier_frac_max` | 0.01 | 0/256 | 同上(後端隅のような実挙動 1 件を許す余裕) |
+| `mindist_wall_adjacent_floor_ratio_max_dev = 1.0e-12`(壁接 32 件) | `max abs(d_ours/(Δ/2) - 1)` | **3.808e-14** | 手順値 1e-13(2 倍上切り)に FMA・libm 差を見て 1 桁 |
+| `mindist_near_interior_p95_rel_err = 1.0e-9`(非接 256 件) | `p95 abs(r - 1)` | **2.914e-10** | 手順どおり(2×2.914e-10 → 上切り) |
+| `mindist_near_interior_max_rel_err = 1.0e-6`(同上) | `max abs(r - 1)` | **2.914e-10** | p95 だけだと 256 件中 12 件の大外れを通すため別条項 |
+
+壁接セルの比較量を 4 節点平均から**ファイル内の床値 Δ(zone 別最小)へ向けた比較**へ変えたので、
+4 節点平均で失敗していた後端隅の 1 件も含めて全員が機械精度で一致した(例外リスト・除外セルは
+作っていない)。第 3 回承認の「判定帯 1e-3 を越える割合 ≤ 1%」は、実測 0 件なのに大外れ 2 件分の
+予算を作るため**廃止**(`mindist_outlier_band` は不使用)。壁接の ratio=0.5 は報告専用として
+JSON に残す。
 
 合否判定の実装は `mindist_compare.py --criteria` が担当し、キーが空欄なら判定せず
 `verdict=skip`(exit 0)、fail のみ exit 1。回帰は `programs/tests/verification/
@@ -334,7 +340,7 @@ python3 programs/tools/scripts/mindist_compare.py \
   --mindist datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat \
   --csv results/S6/mesh/jet2d_3levdn.cells.csv \
   --out results/S6/mesh/jet2d_3levdn.mindist_compare.json \
-  --criteria programs/tests/criteria/turbulence_2d.toml   # 現行は verdict=skip(第 4 回承認待ち)
+  --criteria programs/tests/criteria/turbulence_2d.toml   # verdict=pass(第 4 回承認の 3 キー)
 uvx --from cmake ctest --test-dir build        # 10/10
 ./build/s6_wall_distance_gate --json results/S6/wall_distance_gate.json
 bash programs/tools/scripts/test_python.sh -q  # 49 passed / 3 failed(既知の 3 件のみ)
