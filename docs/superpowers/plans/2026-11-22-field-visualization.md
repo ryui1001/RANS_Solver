@@ -34,7 +34,7 @@
 
 本計画の各タスクのテストが直接は追わないが、人がこれを使うときに最初に刺さる入力クラスと期待挙動:
 
-1. **発散・途中停止した実行**でもダンプと図が出る（図が無い＝原因調査不能になる）。→ Task 3 Step 3 の CLI 実測と、Task 4 の回帰テストで固定。
+1. **発散・途中停止した実行**でもダンプと図が出る（図が無い＝原因調査不能になる）。→ Task 3 Step 3・3b の CLI 実測（未収束・残差増大では出る／評価前の例外では作れない限界）と、Task 4 の回帰テスト 2 本で固定。
 2. **場を持たないケース**（`rmesh_field_dump` だけの壁距離ケース）に 7 場を要求せず、「該当場なし」と印字し、超過度マップだけは出る。→ Task 6・7 のテストで固定。
 3. **基準データが存在しない判定キー**で、近似曲線を差し替えず「基準なし」と出す。→ Task 7 のテストで固定。
 4. **破損・不完全なダンプ**（magic 不一致・行数不符・checksum 不一致・必須列に NaN）を黙って読まない。→ Task 2・4 のテストで固定。
@@ -234,12 +234,21 @@ ls -l /tmp/opencode/s6run/flatplate/field.rsfld /tmp/opencode/s6run/flatplate/fi
 ```
 Expected: 終了コード 0、両ファイルが存在し、`.rsfld` が 96×20×8 バイト + 60 + 列名ブロックより大きい
 
-- [ ] **Step 3**: 発散ケースで図の元が出ることを確認
+- [ ] **Step 3**: 壊れた実行（未収束・残差増大）でも図の元が揃うことを実測する
 
 ```bash
-./build/flat_plate_main --nx 48 --ny 24 --cfl 5000 --steps 200 --field-out /tmp/opencode/s6run/diverge/field; echo "exit=$?"
+./build/flat_plate_main --nx 48 --ny 24 --steps 200 --field-out /tmp/opencode/s6run/diverge/field; echo "exit=$?"
 ```
-Expected: `exit != 0` **または** 出力に `aborted=true`。いずれの場合も `diverge/field.rsfld` が存在し、件数は `48*24`（Gate が検証する行数と同一）
+Expected: `diverge/field.rsfld` と `.meta.json` が存在し、件数は `48*24`。stdout の `final_res` が `init_res` より大きい（＝収束していない実行）ことを受領の証として記録する。`converged=false` を失敗と混ぜない（今回の範囲の目的は「壊れた実行でも図の元が残る」ことであって発散の再現ではない）。
+
+> **発散の再現を試みない理由（2026-11-22 実測で確定）**: `--cfl` は local time の LU-SGS 経路で実効を持たない（`--nx 24 --ny 16 --steps 60` で `--cfl` を 1e4・1e5・1e6・1e8 に振っても `init_res=613.70919 / final_res=20969.256` がビット一致）。よって `--cfl` で発散を強制する当初手順は成立しない。発散強制は今回の範囲の要求から外す（既存 CLI のこの挙動は今回の範囲の範囲外として記録）。
+
+- [ ] **Step 3b**: 例外経路の限界を実測して記録する（捏造しないこと）
+
+```bash
+./build/flat_plate_main --nx 8 --ny 8 --steps -1 --field-out /tmp/opencode/s6run/exception/field; echo "exit=$?"
+```
+Expected: `exit=3` と元の例外文が stderr に出る。このケースでは**まだ粘性配列が初期化されておらず**、`write_field_dump` は件数不一致で拒否する。**空配列を書いてダンプが出たことにしない**（ダンプが存在しないことが正しい振る舞い）。stderr にダンプ失敗の理由が出ることを確認し、この限界（評価前の例外では図の元は作れない）を報告書に記録する。aborted レコード（`aborted=true`・残差 NaN）で 2 ファイルが揃うことは Task 2 の Gate が library レベルで検証済み。
 
 - [ ] **Step 4**: `bash programs/tools/scripts/build.sh && uvx --from cmake ctest --test-dir build` → 既存 11 件 pass（`flat_plate_main` の既存出力は変えない）
 - [ ] **Step 5**: commit `feat(s6): flat_plate_main に --field-out（全出口で解場ダンプ）`
@@ -319,18 +328,31 @@ def test_native_dump_matches_python_format(tmp_path: Path) -> None:
 ```
 
 - [ ] **Step 6**: `bash programs/tools/scripts/build.sh && bash programs/tools/scripts/test_python.sh -k native_dump -q` → **1 passed**（skipped ではなく passed。これが Task 2 の C++ 書き手との結合証跡）
-- [ ] **Step 7**: 発散実行でもダンプが出ることを回帰テスト化する（Review Focus #1 の担保）
+- [ ] **Step 7**: 壊れた実行でもダンプが出ることを回帰テスト化する（Review Focus #1 の担保）
 
 ```python
 @pytest.mark.skipif(not (BUILD / "flat_plate_main").is_file(), reason="build/flat_plate_main が無い（build.sh を先に実行）")
-def test_diverged_run_still_writes_dump(tmp_path: Path) -> None:
-    """CFL を壊して発散させても、セル数ぶんのダンプが残る（図の元を失わない）。"""
+def test_unconverged_run_still_writes_complete_dump(tmp_path: Path) -> None:
+    """収束していない実行（残差が増大）でも、セル数ぶんのダンプが読める（図の元を失わない）。"""
     proc = subprocess.run([str(BUILD / "flat_plate_main"), "--nx", "24", "--ny", "16",
-                           "--cfl", "5000", "--steps", "200",
-                           "--field-out", str(tmp_path / "field")], capture_output=True, text=True)
-    assert proc.returncode != 0 or "aborted=true" in proc.stdout   # 壊れたことは分かる
-    fd = fi.read_field_dump(tmp_path / "field")                   # 壊れていても読める
-    assert fd.n_cells == 24 * 16
+                           "--steps", "200", "--field-out", str(tmp_path / "field")],
+                          capture_output=True, text=True, check=True)
+    res = {k: float(v) for k, v in re.findall(r"(init_res|final_res)=([0-9.eE+-]+)", proc.stdout)}
+    assert res["final_res"] > res["init_res"]        # 壊れた実行であること（前提の検査）
+    fd = fi.read_field_dump(tmp_path / "field")
+    assert fd.n_cells == 24 * 16                     # 件数が欠けていない
+    assert np.all(np.isfinite(fd.cells["mu_mol"]))   # 供給元は揃っている
+    assert fd.meta["n_wall_rows"] > 0
+
+@pytest.mark.skipif(not (BUILD / "flat_plate_main").is_file(), reason="build/flat_plate_main が無い（build.sh を先に実行）")
+def test_pre_evaluation_exception_exits_3_without_fabricating_dump(tmp_path: Path) -> None:
+    """評価前の例外では図の元を作れない。空配列を書いて出たことにしない（限界の固定）。"""
+    proc = subprocess.run([str(BUILD / "flat_plate_main"), "--nx", "8", "--ny", "8",
+                           "--steps", "-1", "--field-out", str(tmp_path / "field")],
+                          capture_output=True, text=True)
+    assert proc.returncode == 3
+    assert "StepControl" in proc.stderr or "must be" in proc.stderr
+    assert not (tmp_path / "field.rsfld").exists()   # 捏造ダンプを置かない
 ```
 
 - [ ] **Step 8**: `bash programs/tools/scripts/test_python.sh -k field_io -q` → 全件 PASS（skipped が無いことを確認）
@@ -661,14 +683,14 @@ ls results/S6/flatplate_laminar/fig/ | wc -l && ls results/S6/jet2d_mesh/fig/ | 
 ```
 Expected: 両ケースの `fig/` に期待図集合が揃い、run.json の `figures_flatplate_laminar` と `figures_jet2d_mesh` が pass
 
-- [ ] **Step 3**: 発散ケースで図が出ることを確認（Review Focus #1 の実データ実証）
+- [ ] **Step 3**: 壊れた実行（未収束・残差増大）でも図が出ることを確認（Review Focus #1 の実データ実証）
 
 ```bash
-./build/flat_plate_main --nx 48 --ny 24 --cfl 5000 --steps 200 --field-out results/S6/diverge_check/field; echo "exit=$?"
+./build/flat_plate_main --nx 48 --ny 24 --steps 200 --field-out results/S6/diverge_check/field; echo "exit=$?"
 .venv/bin/python programs/tools/plot_case.py --case flatplate_laminar --manifest programs/tools/cases/s6_visualization.toml --stem results/S6/diverge_check/field --out results/S6/diverge_check
 ls results/S6/diverge_check/fig/*.png | wc -l
 ```
-Expected: 図が出る（1 枚も欠けない）。`--stem` / `--out` のオーバレイは Task 7 の CLI 契約どおり
+Expected: 図が出る（1 枚も欠けない）。stdout の `final_res > init_res`（収束していない実行）を記録に添える。`--stem` / `--out` のオーバレイは Task 7 の CLI 契約どおり
 
 - [ ] **Step 4**: 実測を記録（`docs/s6_implementation.md`）: ケース別セル数、`.rsfld` / メタ JSON のサイズ、ダンプ時間、図生成時間、図の枚数、`--plan` と実ファイルの一致、発散ケースで出た図の枚数。再現コマンドをそのまま載せる。`effect_yplus.dat` の y+ 刻みと当方定義（`y_plus = d * u_tau * rho / mu_mol`）の違いを**別記**し、図は当方定義で描いていることを明記する。
 - [ ] **Step 5**: `STATUS.md` に可視化基盤の完了状態（図の種別、既知の未対応: 実格子 flow driver 不在で bump2d 級の図は未生成）と criteria 空欄キーのまま変わっていないことを反映。`tasks.md` に今回の範囲のチェックと、「`--field-out` 契約を 3 章以降の載せ台として固定」を記載。
