@@ -1,13 +1,13 @@
 """`mindist_compare` の合否判定(承認済み基準のみを使う)の回帰テスト。
 
 criteria `turbulence_2d.toml` [thresholds.wall_distance] の mindist 判定キーを読む側・
-判定する側の契約を見ている(2026-11-22 の実測で、壁に接するセルと接しないセルを分けた):
+判定する側の契約を見ている(2026-11-22 第 4 回承認の形):
   1) 閾値は toml から読む。コード側に数値を置かない(正本は criteria)
   2) キーが空欄(未承認)なら判定せず skip として返す。表その物が無い設定誤りは raise
-  3) 壁接セルは |ratio-0.5|(参照側の節点値は壁面上節点に床値が入る)、接しない近傍セルは
-     |ratio-1| の p95 と判定帯を越える割合の 2 条件で見る
+  3) 壁接セルは床値 Δ 基準の `max |d/(Δ/2)-1|`、非接の近傍セルは `|ours/tmr-1|` の
+     p95 と最大値の 2 条件(旧来の『帯を越える割合』は第 4 回承認で廃止済み)
   4) 母集団が空の分類は「判定不能」として raise(pass でも fail でもない)
-実データ(datasets/ の mindist.dat)は使わず、合成 ratio だけで判定ロジックを検証する。
+実データ(datasets/ の mindist.dat)は使わず、合成の数値だけで判定ロジックを検証する。
 実格子との突き合わせ自体は `programs/tools/scripts/mindist_compare.py` の実行記録が正本。
 """
 
@@ -24,11 +24,10 @@ CRITERIA = REPO / "programs" / "tests" / "criteria" / "turbulence_2d.toml"
 
 # 判定条件の数値は criteria が正本。ここでは「キーが揃っていれば判定できる」ことだけ見る。
 TH: dict[str, float] = {
-    "mindist_wall_adjacent_gap_vs_half_max": 0.02,
-    "mindist_near_interior_p95_rel_err": 1.0e-6,
-    "mindist_near_interior_outlier_frac_max": 0.01,
+    "mindist_wall_adjacent_floor_ratio_max_dev": 1.0e-12,
+    "mindist_near_interior_p95_rel_err": 1.0e-9,
+    "mindist_near_interior_max_rel_err": 1.0e-6,
     "mindist_nearwall_d_tmr_max": 0.05,
-    "mindist_outlier_band": 1.0e-3,
 }
 
 
@@ -38,7 +37,7 @@ def _toml(body: str) -> str:
 
 def _body(blank: str | None = None) -> str:
     """判定キーを全部並べ、`blank` に挙げたキーだけ空欄(未承認)にして返す。"""
-    lines = []
+    lines: list[str] = []
     for key in mc.CRITERIA_KEYS:
         lines.append(f'{key} = ""' if key == blank else f"{key} = {TH[key]!r}")
     return "\n".join(lines) + "\n"
@@ -70,57 +69,57 @@ def test_missing_table_raises(tmp_path: Path) -> None:
         mc.read_mindist_criteria(path)
 
 
-def test_repo_criteria_declares_all_keys() -> None:
-    """本物の criteria に判定キーが揃って存在すること(欠落で黙って skip しないための検査)。"""
+def test_repo_criteria_is_approved_and_filled() -> None:
+    """本物の criteria に判定キーが数値として揃っていること(空欄化・欠落の検出)。"""
     if not CRITERIA.is_file():
         pytest.skip(f"criteria が無い: {CRITERIA}")
     values, missing = mc.read_mindist_criteria(CRITERIA)
-    assert set(values) | set(missing) == set(mc.CRITERIA_KEYS)
+    assert missing == []
+    assert set(values) == set(mc.CRITERIA_KEYS)
     assert all(value > 0.0 for value in values.values())
 
 
 # ---------------------------------------------------------------- 判定する側
 def test_pass_within_all_limits() -> None:
-    """壁接は 0.5 に一致し、非接は機械精度で、外れがちょうど上限(1%)なら pass(上限込み)。"""
-    wall = [0.5] * 31 + [0.5 - 1.0e-4]
-    interior = [1.0 + 1.0e-10] * 99 + [1.0 + 1.0e-2]
+    """壁接は床値の半分に機械精度で一致し、非接も閾値内なら pass。"""
+    wall = [0.0] * 31 + [1.0e-14]
+    interior = [1.0e-11] * 255 + [1.0e-10]
     verdict = mc.mindist_verdict(wall, interior, TH)
     assert verdict["verdict"] == "pass"
     by_id = {str(c["id"]): c for c in verdict["checks"]}
-    assert by_id["mindist_near_interior_outlier_frac_max"]["measured"] == pytest.approx(0.01)
+    assert by_id["mindist_near_interior_p95_rel_err"]["n_cells"] == 256
 
 
-def test_wall_adjacent_gap_exceeding_fails() -> None:
-    """壁接セルが 0.5 から離れている(壁面の位置取り違いなど)と fail。"""
-    verdict = mc.mindist_verdict([0.5] * 15 + [0.5 - 0.05], [1.0] * 50, TH)
+def test_wall_adjacent_dev_exceeding_fails() -> None:
+    """壁接セルが床値の半分からずれている(壁面の位置取り違いなど)と fail。"""
+    wall = [0.0] * 31 + [1.0e-9]
+    verdict = mc.mindist_verdict(wall, [0.0] * 50, TH)
     by_id: dict[str, dict[str, Any]] = {str(c["id"]): c for c in verdict["checks"]}
-    assert by_id["mindist_wall_adjacent_gap_vs_half_max"]["status"] == "fail"
-    assert by_id["mindist_near_interior_p95_rel_err"]["status"] == "pass"
+    assert by_id["mindist_wall_adjacent_floor_ratio_max_dev"]["status"] == "fail"
     assert verdict["verdict"] == "fail"
 
 
-def test_p95_exceeding_fails() -> None:
-    """p95 だけが閾値を越えるケース(判定帯は越えないので外れ条件は pass のまま)。"""
-    interior = [1.0] * 94 + [1.0 + 1.0e-3] * 6
-    verdict = mc.mindist_verdict([0.5] * 8, interior, TH)
+def test_p95_exceeding_fails_but_max_still_passes() -> None:
+    """p95 だけが閾値を越えるケース(max 条項は別の失敗を拾うための別枠)。"""
+    interior = [1.0e-10] * 243 + [1.0e-8] * 13
+    verdict = mc.mindist_verdict([0.0] * 8, interior, TH)
     by_id = {str(c["id"]): c for c in verdict["checks"]}
     assert by_id["mindist_near_interior_p95_rel_err"]["status"] == "fail"
-    assert by_id["mindist_near_interior_outlier_frac_max"]["status"] == "pass"
+    assert by_id["mindist_near_interior_max_rel_err"]["status"] == "pass"
     assert verdict["verdict"] == "fail"
 
 
-def test_outlier_fraction_exceeding_fails() -> None:
-    """判定帯を越えるセルが上限割合を超えた瞬間に fail。"""
-    loose = dict(TH, mindist_near_interior_p95_rel_err=1.0)  # 条件を 1 つ無効化して分離
-    interior = [1.0] * 95 + [1.0 + 1.0e-2] * 5
-    verdict = mc.mindist_verdict([0.5] * 8, interior, loose)
+def test_single_big_outlier_fails_via_max_clause() -> None:
+    """1 件だけ巨大な外れが出ると p95 は pass でも max 条項で fail(割合条項の代わり)。"""
+    interior = [1.0e-11] * 255 + [1.0e-3]
+    verdict = mc.mindist_verdict([0.0] * 8, interior, TH)
     by_id = {str(c["id"]): c for c in verdict["checks"]}
-    assert by_id["mindist_near_interior_outlier_frac_max"]["n_outliers"] == 5
-    assert by_id["mindist_near_interior_outlier_frac_max"]["measured"] == pytest.approx(0.05)
+    assert by_id["mindist_near_interior_p95_rel_err"]["status"] == "pass"
+    assert by_id["mindist_near_interior_max_rel_err"]["status"] == "fail"
     assert verdict["verdict"] == "fail"
 
 
-@pytest.mark.parametrize("wall, interior", [([], [1.0]), ([0.5], []), ([], [])])
+@pytest.mark.parametrize("wall, interior", [([], [0.0]), ([0.0], []), ([], [])])
 def test_empty_population_raises(wall: list[float], interior: list[float]) -> None:
     """どちらかの母集団が 0 件は判定不能。skip でも pass でもなく raise で止める。"""
     with pytest.raises(SystemExit, match="0 件"):

@@ -12,11 +12,12 @@
   1) TMR は節点値・当方はセル重心値 -> 4 節点平均で近似してから比較する
   2) TMR の MinDistancetoNearestWall は壁面の**分節(segment)限定距離**、
      当方の d は最近傍壁**面**の平面距離 -> 壁真上以外では系統的にズレる
-  3) 2026-11-22 実測で追加判明: mindist.dat は**壁面上の節点に 0 でなく床値(第一セル
-     高さ Δ)を入れる**(zone 別の節点 d の最小値が Δ で、その節点の y は壁面上と第一内側
-     の 2 列にまたがる)。よって壁に接する第一層セルは 4 節点平均が Δ、当方の重心値は
-     Δ/2 で、原理的に ratio = 0.5 になる。壁接セルと非接セルを混ぜて相対誤差を見ると、
-     参照側の節点刻みを測るだけになるため、CSV の n_wall_faces で分けて別基準で見る。
+  3) 2026-11-22 実測で判明: mindist.dat は**壁面上の節点に 0 でなく床値(第一セル高さ Δ)を
+     入れる**(zone 別の節点 d の最小値が Δ で、その節点の y は壁面上と第一内側の 2 列にまたがる)。
+     よって壁に接する第一層セルを 4 節点平均で比べるのは参照側の節点刻みを測るだけになる。
+     壁接セルは 4 節点平均を使わず、**ファイル内に定義された床値 Δ へ向けて**
+     max |d_ours/(Δ/2) - 1| を判定する(2026-11-22 第 4 回承認)。
+壁接/非接の分類は CSV の n_wall_faces(格子から機械的に求めた値)でやる。位置の仮定はしない。
 判定するのは壁直上の局所セル(TMR 側 4 節点平均 d < 定義値)だけ。遠方は 2) の定義差が
 支配的なため分布記録のみとし、合否へ使わない(承認済みの扱い)。
 閾値そのものは人間承認なしには書かない(AGENTS: AI は数値を埋めない)。
@@ -38,20 +39,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # programs/tools
 from processing.mesh_reader import TecplotZone, read_tecplot_fe_quad
 
 NEAR_WALL_LIMIT = 0.05  # --criteria 無し(診断のみ)のときの「壁直上の局所セル」分類
-# 判定に使うキー(2026-11-22 の実測で壁接/非接を分けた形へ作り直した。第 4 回承認待ち)
+# 判定に使うキー(2026-11-22 第 4 回承認。壁接は床値 Δ 基準、非接は節点平均比で見る)
 CRITERIA_KEYS = (
-    "mindist_wall_adjacent_gap_vs_half_max",
+    "mindist_wall_adjacent_floor_ratio_max_dev",
     "mindist_near_interior_p95_rel_err",
-    "mindist_near_interior_outlier_frac_max",
+    "mindist_near_interior_max_rel_err",
     "mindist_nearwall_d_tmr_max",
-    "mindist_outlier_band",
 )
 
 
 def tmr_cells(zone: TecplotZone) -> list[dict[str, float]]:
-    """mindist zone を 1 要素=セルへ展開し、重心(算術平均)と節点 d の統計を出す。"""
+    """mindist zone を 1 要素=セルへ展開し、重心(算術平均)と節点 d の統計を出す。
+
+    floor はその zone の節点 d の最小値(= 第一セル高さ)。壁に接するセルの比較に使う。
+    """
     xs, ys, dv = zone.coords["X"], zone.coords["Y"], zone.coords["MinDistancetoNearestWall"]
-    out = []
+    floor = min(dv)
+    out: list[dict[str, float]] = []
     for a, b, c, d in zone.conn:  # conn は 1 始まり
         i = [a - 1, b - 1, c - 1, d - 1]
         cx = sum(xs[k] for k in i) / 4.0
@@ -64,6 +68,7 @@ def tmr_cells(zone: TecplotZone) -> list[dict[str, float]]:
                 "d_mean": sum(vals) / 4.0,
                 "d_min": min(vals),
                 "d_max": max(vals),
+                "floor": floor,
             }
         )
     return out
@@ -71,7 +76,7 @@ def tmr_cells(zone: TecplotZone) -> list[dict[str, float]]:
 
 def ours_cells(csv_path: Path) -> list[dict[str, float]]:
     """ダンプ CSV を読む。n_wall_faces 列が無い旧 CSV は -1(分類不能)とする。"""
-    out = []
+    out: list[dict[str, float]] = []
     with csv_path.open(newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
             if row["d_defined"] != "1":
@@ -131,33 +136,33 @@ def read_mindist_criteria(path: Path) -> tuple[dict[str, float], list[str]]:
 
 
 def mindist_verdict(
-    wall_adjacent_ratio: list[float],
-    interior_ratio: list[float],
+    wall_adjacent_dev: list[float],
+    interior_gap: list[float],
     thresholds: dict[str, float],
 ) -> dict[str, Any]:
-    """壁直上セルを壁接/非接に分けて承認済み条件を適用する(数値は criteria が正本)。
+    """壁直上セルを壁接/非接に分けて承認済み条件を適用する(2026-11-22 第 4 回承認)。
 
-    壁接セル(第一層): 参照側の節点値が壁面上節点で床値 Δ になるため ratio = ours/tmr は
-      0.5 が予測値。判定量は |ratio - 0.5| の最大値 <= mindist_wall_adjacent_gap_vs_half_max
-    非接の近傍セル: 4 節点平均が重心値の近似になる範囲。判定量は |ratio - 1| の p95 と、
-      mindist_outlier_band を越えるセル割合
+    壁接セル(第一層): 4 節点平均は参照側の節点刻みに汚されるので、ファイル内の床値 Δ へ
+      向けて比較する。判定量は max |d_ours/(Δ/2) - 1| <= mindist_wall_adjacent_floor_ratio_max_dev
+    壁に接しない近傍セル: 4 節点平均が重心値の近似として成立する範囲。判定量は |ours/tmr-1| の
+      p95 <= mindist_near_interior_p95_rel_err と、max <= mindist_near_interior_max_rel_err
+      (p95 だけだと少数の大外れを通すため max 条項を別に置く。旧来の『帯を越える割合』は
+      第 4 回承認で廃止)
     どちらかの母集団が空なら判定不能として raise する(pass でも fail でもない)。
     """
-    if not wall_adjacent_ratio:
+    if not wall_adjacent_dev:
         raise SystemExit("壁に接する近傍セルが 0 件(分類不能を pass にしない)")
-    if not interior_ratio:
+    if not interior_gap:
         raise SystemExit("壁に接しない近傍セルが 0 件(判定不能を pass にしない)")
-    half_gaps = sorted(abs(value - 0.5) for value in wall_adjacent_ratio)
-    gaps = sorted(abs(value - 1.0) for value in interior_ratio)
+    dev = sorted(abs(value) for value in wall_adjacent_dev)
+    gaps = sorted(abs(value) for value in interior_gap)
     p95 = percentile(gaps, 0.95)
-    n_outlier = sum(1 for gap in gaps if gap > thresholds["mindist_outlier_band"])
-    outlier_frac = n_outlier / len(gaps)
     checks: list[dict[str, Any]] = [
         {
-            "id": "mindist_wall_adjacent_gap_vs_half_max",
-            "measured": half_gaps[-1],
-            "limit": thresholds["mindist_wall_adjacent_gap_vs_half_max"],
-            "n_cells": len(half_gaps),
+            "id": "mindist_wall_adjacent_floor_ratio_max_dev",
+            "measured": dev[-1],
+            "limit": thresholds["mindist_wall_adjacent_floor_ratio_max_dev"],
+            "n_cells": len(dev),
         },
         {
             "id": "mindist_near_interior_p95_rel_err",
@@ -166,11 +171,10 @@ def mindist_verdict(
             "n_cells": len(gaps),
         },
         {
-            "id": "mindist_near_interior_outlier_frac_max",
-            "measured": outlier_frac,
-            "limit": thresholds["mindist_near_interior_outlier_frac_max"],
-            "outlier_band": thresholds["mindist_outlier_band"],
-            "n_outliers": n_outlier,
+            "id": "mindist_near_interior_max_rel_err",
+            "measured": gaps[-1],
+            "limit": thresholds["mindist_near_interior_max_rel_err"],
+            "n_cells": len(gaps),
         },
     ]
     for check in checks:
@@ -178,7 +182,8 @@ def mindist_verdict(
     verdict = "fail" if any(check["status"] == "fail" for check in checks) else "pass"
     return {
         "verdict": verdict,
-        "judged_scope": "壁直上の局所セルのみ(壁接と非接で別基準)。遠方は定義差のため分布記録専用",
+        "judged_scope": "壁直上の局所セルのみ(壁接は床値 Δ 基準、非接は節点平均比)。"
+                         "遠方は定義差のため分布記録専用",
         "checks": checks,
     }
 
@@ -224,20 +229,25 @@ def main(argv: list[str] | None = None) -> int:
     near: list[dict[str, Any]] = []
     far: list[dict[str, Any]] = []
     for tc, oc, _gap in pairs:
-        item = {
+        ratio = oc["d"] / tc["d_mean"] if tc["d_mean"] > 0.0 else None
+        # 壁接セルの判定量: 参照の床値 Δ(zone 別最小)が第一セル高さ。重心はその半分にある。
+        dev_floor = oc["d"] / (tc["floor"] / 2.0) - 1.0 if tc["floor"] > 0.0 else None
+        item: dict[str, Any] = {
             "x": round(tc["x"], 6),
             "y": round(tc["y"], 6),
             "d_tmr_mean": tc["d_mean"],
+            "d_tmr_floor": tc["floor"],
             "d_ours": oc["d"],
             "n_wall_faces": oc["n_wall"],
-            "ratio": oc["d"] / tc["d_mean"] if tc["d_mean"] > 0.0 else None,
+            "ratio": ratio,
+            "ratio_vs_floor_half": None if dev_floor is None else dev_floor + 1.0,
             "rel_gap": abs(oc["d"] - tc["d_mean"]) / max(tc["d_mean"], 1e-30),
         }
         (near if tc["d_mean"] < near_limit else far).append(item)
 
     if all(oc["n_wall"] >= 0.0 for _, oc, _ in pairs):
-        wall_adjacent = [r for r in near if r["n_wall_faces"] >= 1.0]
-        near_interior = [r for r in near if r["n_wall_faces"] < 1.0]
+        wall_adjacent: list[dict[str, Any]] = [r for r in near if r["n_wall_faces"] >= 1.0]
+        near_interior: list[dict[str, Any]] = [r for r in near if r["n_wall_faces"] < 1.0]
         split_note = "CSV の n_wall_faces(格子から機械的に分類)"
     else:
         wall_adjacent, near_interior = [], near
@@ -249,6 +259,13 @@ def main(argv: list[str] | None = None) -> int:
     def half_gaps(rows: list[dict[str, Any]]) -> list[float]:
         return [abs(float(r["ratio"]) - 0.5) for r in rows if r["ratio"] is not None]
 
+    def floor_devs(rows: list[dict[str, Any]]) -> list[float]:
+        return [abs(float(r["ratio_vs_floor_half"]) - 1.0) for r in rows
+                if r["ratio_vs_floor_half"] is not None]
+
+    def one_gaps(rows: list[dict[str, Any]]) -> list[float]:
+        return [abs(value - 1.0) for value in ratios(rows)]
+
     wall_ratio = ratios(wall_adjacent)
     interior_ratio = ratios(near_interior)
     far_ratio = ratios(far)
@@ -259,8 +276,9 @@ def main(argv: list[str] | None = None) -> int:
                    "criteria": str(args.criteria) if args.criteria else None},
         "definition_note": (
             "TMR=節点値・壁分節(segment)限定距離 / 当方=セル重心・最近傍壁面の平面距離。"
-            "壁面上の節点には 0 でなく床値(第一セル高さ)が入るため、壁に接する第一層セルは "
-            "ratio=0.5 になる(2026-11-22 実測)。壁接と非接を分けて distribution を出す。"
+            "壁面上の節点には 0 でなく床値(第一セル高さ Δ)が入るため、壁に接する第一層セルを "
+            "4 節点平均で比べると ratio=0.5 になる(2026-11-22 実測)。壁接セルは床値 Δ 基準で、"
+            "接しない近傍セルは 4 節点平均比で見る。"
         ),
         "n_cells": len(pairs),
         "centroid_match_gap_max": gap_max,
@@ -271,14 +289,17 @@ def main(argv: list[str] | None = None) -> int:
                 "n": len(wall_adjacent),
                 "n_ratio_undefined": len(wall_adjacent) - len(wall_ratio),
                 "split_basis": split_note,
-                "ratio_ours_over_tmr": stats(wall_ratio),
-                "abs_gap_vs_half": stats(half_gaps(wall_adjacent)),
+                "judged_quantity": "abs(d_ours/(floor/2) - 1)",
+                "dev_vs_floor_half": stats(floor_devs(wall_adjacent)),
+                "report_only_ratio_ours_over_tmr": stats(wall_ratio),
+                "report_only_abs_gap_vs_half": stats(half_gaps(wall_adjacent)),
             },
             "not_wall_adjacent": {
                 "n": len(near_interior),
                 "n_ratio_undefined": len(near_interior) - len(interior_ratio),
+                "judged_quantity": "abs(d_ours/d_tmr_mean - 1)",
                 "ratio_ours_over_tmr": stats(interior_ratio),
-                "abs_gap_vs_one": stats([abs(value - 1.0) for value in interior_ratio]),
+                "abs_gap_vs_one": stats(one_gaps(near_interior)),
             },
         },
         "far_field": {
@@ -303,21 +324,21 @@ def main(argv: list[str] | None = None) -> int:
             report["criteria_judgment"] = {
                 "file": str(args.criteria),
                 "thresholds": thresholds,
-                **mindist_verdict(wall_ratio, interior_ratio, thresholds),
+                **mindist_verdict(floor_devs(wall_adjacent), one_gaps(near_interior), thresholds),
             }
             judgment = report["criteria_judgment"]
             verdict = str(judgment["verdict"])
             for check in judgment["checks"]:
                 print(f"  {check['id']}: measured={check['measured']:.3e} "
                       f"limit={check['limit']:.3e} {check['status']}")
-            print(f"criteria judgment: {verdict}(壁直上のみ。壁接 {len(wall_ratio)} + "
-                  f"非接 {len(interior_ratio)} セル)")
+            print(f"criteria judgment: {verdict}(壁直上のみ。壁接 {len(wall_adjacent)} + "
+                  f"非接 {len(near_interior)} セル)")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"centroid match gap max = {gap_max:.3e}")
-    print(f"near-wall wall-adjacent ratio(ours/tmr): {stats(wall_ratio)}")
-    print(f"near-wall |ratio-0.5|: {stats(half_gaps(wall_adjacent))}")
-    print(f"near-wall not-adjacent ratio(ours/tmr): {stats(interior_ratio)}")
+    print(f"near-wall wall-adjacent abs(d/(floor/2)-1): {stats(floor_devs(wall_adjacent))}")
+    print(f"near-wall wall-adjacent ratio(ours/tmr、報告のみ): {stats(wall_ratio)}")
+    print(f"near-wall not-adjacent abs(ratio-1): {stats(one_gaps(near_interior))}")
     print(f"far-field ratio(ours/tmr): {stats(far_ratio)}")
     print(f"wrote {args.out} (verdict={verdict})")
     return 1 if verdict == "fail" else 0
