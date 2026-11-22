@@ -563,9 +563,8 @@ def test_local_field_matches_mindist_compare(tmp_path: Path) -> None:
 - Produces:
 
 ```python
-FIGURE_FIELDS: tuple[str, ...] = ("mach", "cp", "speed", "grad_p_norm", "vorticity_z",
-                                  "yplus", "nu_ratio")     # 壁面量 y+ は壁表から
-def planned(case: str, manifest: Path) -> list[str]                     # --plan が印字するもの
+FIGURE_FIELDS: tuple[str, ...]     # case_violations から import する（plot_case 側で再定義しない）
+def planned(case: str, manifest: Path) -> list[str]                     # --plan が印字するもの（planned_figures の薄いラッパ）
 def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
               out: Path | None = None) -> dict[str, Any]
     # 図を書き、fig/manifest.json（後述）を返す。
@@ -575,6 +574,8 @@ def main(argv: list[str] | None = None) -> int
     # --case <name> --manifest <toml> [--stem <差し替え stem>] [--out <差し替え out dir>] [--plan]
 ```
 
+> **出力先再利用時の契約（2026-11-23 裁定）**: 保存完了後、`out/fig/*.png` の実ファイル集合が `planned()` の期待図集合（`fig/` 配下の PNG 分）と**一致しない場合は非 0 を返す**（stderr に過不足を印字）。既存の余剰ファイルを plot_case が**無断で削除するのは禁止** — 前回の計画に残っていた図が今回消えた状態は「1 枚も黙って欠けない」の裏返しであり、run 間で図集合が揺れたことを exit code で検知できるようにする。テスト: 計画に無い `fig/diagnostic_obsolete.png` をあらかじめ置いた出力先で `main()` を実行すると非 0 になり、そのファイルが残っていること。
+
 **出力（`results/S6/<case>/`）**
 - `fig/00_criteria_overview.png`（全キーの `measured/limit` 対数軸。skip と未実施は灰色で別に描く）
 - `fig/NN_<field>.png`（`FIGURE_FIELDS`。flow ケースのみ）＋ `fig/80_wall_cf.png`（壁面 Cf 分布、基準があれば公差帯）
@@ -582,7 +583,7 @@ def main(argv: list[str] | None = None) -> int
 - `fig/violation_<key>_mask.png`（案 B: 閾値内は緑輪郭、`local/limit > 1` を赤。両面ズーム）
 - `fig/diagnostic_<key>.png`（1D プロット＋基準曲線＋公差帯。基準が無い場合は図中に「基準なし」と書く）
 - `fig/manifest.json`: `[{"path": ..., "kind": "field|violation_margin|violation_mask|diagnostic|overview", "status": "written|no_field|no_reference|skip", "note": ...}]`
-- `violations.csv`: `key, scope, measured, limit, ratio, status, n_cells`
+- `violations.csv`: `key, scope, measured, limit, ratio, status, n_cells, note`（2026-11-23 裁定で `note` 列を正式採用。`not_run` の理由が参照欠落とモデル不一致で違うことを区別するため。`status` が `pass`/`fail` の行は空文字）
 
 **マニフェスト `programs/tools/cases/s6_visualization.toml`（2 ケース）**
 
