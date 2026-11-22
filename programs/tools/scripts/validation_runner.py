@@ -14,6 +14,11 @@ JSON(run.json)/ CSV(checks.csv, steps.csv)/ Markdown(summary.md) で書き出す
 
 全体判定(overall)は steps と checks の両方の status から計算する。
 fail が 1 つでもあれば overall=fail で終了コード 1。それ以外は 0。
+
+--cases <manifest.toml>(cases TOML モード): ケース入力(stem・参照)が無ければ
+steps/<case> と figures_<case> は skip(図も作らない)、計算は実行(失敗しても
+図検査は実施)、期待図集合(plot_case.planned)の不足は figures_<case> を
+fail(欠けた図 1 枚でも skip・pass にしない)。
 """
 
 from __future__ import annotations
@@ -64,7 +69,7 @@ STEPS: list[Step] = [
 
 
 def now_utc() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _write_log(log_dir: Path, name: str, cmd: list[str], exit_code: object,
@@ -83,26 +88,26 @@ def run_step(step: Step, done: dict[str, dict], log_dir: Path) -> dict:
         return {"name": step.name, "status": "skip", "exit_code": None, "duration_s": 0.0,
                 "log": "", "detail": f"依存ステップが pass でないため未実行: {', '.join(blocked)}"}
 
-    t0 = dt.datetime.now(dt.timezone.utc)
+    t0 = dt.datetime.now(dt.UTC)
     try:
         proc = subprocess.run(step.cmd, cwd=ROOT, capture_output=True, text=True,
-                              timeout=step.timeout_s)
+                              timeout=step.timeout_s, check=False)
         stdout, stderr, rc = proc.stdout, proc.stderr, proc.returncode
     except subprocess.TimeoutExpired as e:
-        dur = (dt.datetime.now(dt.timezone.utc) - t0).total_seconds()
+        dur = (dt.datetime.now(dt.UTC) - t0).total_seconds()
         detail = f"タイムアウト({step.timeout_s}秒)で強制終了"
         log = _write_log(log_dir, step.name, step.cmd, "timeout",
                          str(e.stdout or ""), str(e.stderr or ""))
         return {"name": step.name, "status": "fail", "exit_code": None,
                 "duration_s": round(dur, 2), "log": log, "detail": detail}
     except OSError as e:
-        dur = (dt.datetime.now(dt.timezone.utc) - t0).total_seconds()
+        dur = (dt.datetime.now(dt.UTC) - t0).total_seconds()
         detail = f"実行不能: {e}"
         log = _write_log(log_dir, step.name, step.cmd, None, "", detail)
         return {"name": step.name, "status": "fail", "exit_code": None,
                 "duration_s": round(dur, 2), "log": log, "detail": detail}
 
-    dur = (dt.datetime.now(dt.timezone.utc) - t0).total_seconds()
+    dur = (dt.datetime.now(dt.UTC) - t0).total_seconds()
     output = stdout + stderr
     detail = ""
     if rc == 0:
@@ -121,7 +126,8 @@ def run_step(step: Step, done: dict[str, dict], log_dir: Path) -> dict:
 
 def git_info() -> dict:
     def git(*args: str) -> str:
-        p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True,
+                           check=False)
         return p.stdout.strip() if p.returncode == 0 else "unknown"
 
     return {"commit": git("rev-parse", "HEAD"),
@@ -207,26 +213,121 @@ def pipeline_steps(criteria_range: str) -> list[Step]:
                                ["programs/tools/scripts/check_criteria_change.sh", criteria_range])]
 
 
+def _import_plot_case():
+    """programs/tools から plot_case をインポートする(mindist_compare 前例)。"""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import plot_case
+    return plot_case
+
+
+def _rel(path: Path) -> str:
+    """ROOT 基準の相対パス文字列(criteria_lint 出力と一致させる)。"""
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+
+
+def run_cases(manifest: Path, out: Path, log_dir: Path) -> tuple[list[dict], list[dict]]:
+    """cases TOML モード: ケース入力(stem・参照)が無ければ steps/<case> と
+    figures_<case> は skip、計算は実行(失敗でも図検査は実施)、期待図集合
+    (plot_case.planned)の不足は figures_<case> を fail(欠けた図 1 枚でも
+    skip・pass にしない)。戻り値: (steps, 図検査レコード)。"""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    plot_case = _import_plot_case()
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    steps: list[dict] = []
+    checks: list[dict] = []
+    for case in data["case"]:
+        name = case["name"]
+        stem = Path(case["stem"])
+        references = {k: Path(v) for k, v in case.get("references", {}).items()}
+        missing = []
+        if case["kind"] == "flow":
+            if not Path(f"{stem}.rsfld").is_file():
+                missing.append(f"{stem}.rsfld")
+        elif not stem.is_file():
+            missing.append(str(stem))
+        missing += [str(references[k]) for k in sorted(references)
+                    if not references[k].is_file()]
+        if missing:
+            detail = f"入力不在のため skip: {', '.join(missing)}"
+            steps.append({"name": f"steps/{name}", "status": "skip", "exit_code": None,
+                          "duration_s": 0.0, "log": "", "detail": detail})
+            checks.append({"id": f"figures_{name}", "file": _rel(out / name),
+                           "status": "skip", "detail": detail})
+            continue
+        t0 = dt.datetime.now(dt.UTC)
+        try:
+            proc = subprocess.run(case["cmd"], cwd=ROOT, capture_output=True, text=True,
+                                  timeout=case["timeout_s"], check=False)
+            rc, stdout, stderr, detail = proc.returncode, proc.stdout, proc.stderr, ""
+        except subprocess.TimeoutExpired:
+            rc, stdout, stderr = None, "", ""
+            detail = f"タイムアウト({case['timeout_s']}秒)で強制終了"
+        except OSError as e:
+            rc, stdout, stderr, detail = None, "", "", f"実行不能: {e}"
+        else:
+            if rc != 0:
+                detail = f"終了コード {rc}"
+        dur = (dt.datetime.now(dt.UTC) - t0).total_seconds()
+        (log_dir / f"steps/{name}").parent.mkdir(parents=True, exist_ok=True)
+        log = _write_log(log_dir, f"steps/{name}", case["cmd"], rc, stdout, stderr)
+        steps.append({"name": f"steps/{name}", "status": "pass" if rc == 0 else "fail",
+                      "exit_code": rc, "duration_s": round(dur, 2), "log": log,
+                      "detail": detail})
+        # 図検査: 計算が失敗しても必ず実施(壊れた実行ほど図が要る)
+        case_out = out / name
+        plot_cmd = case.get("plot_cmd") or [
+            sys.executable, "programs/tools/plot_case.py", "--case", name,
+            "--manifest", str(manifest), "--out", str(case_out)]
+        try:
+            pproc = subprocess.run(plot_cmd, cwd=ROOT, capture_output=True, text=True,
+                                   timeout=case["timeout_s"], check=False)
+            p_rc = pproc.returncode
+        except (subprocess.TimeoutExpired, OSError):
+            p_rc = None
+        planned_set = plot_case.planned(name, manifest)
+        missing_fig = sorted(p for p in planned_set if not (case_out / p).is_file())
+        if p_rc != 0 or missing_fig:
+            parts = []
+            if p_rc != 0:
+                parts.append(f"図生成終了コード {p_rc}"
+                             if p_rc is not None else "図生成のタイムアウト/実行不能")
+            if missing_fig:
+                parts.append("期待図が不足: " + ", ".join(missing_fig))
+            f_status, f_detail = "fail", "; ".join(parts) or "図集合不一致"
+        else:
+            f_status = "pass"
+            f_detail = f"期待図集合を揃えた(図 {len(planned_set)} 件)"
+        checks.append({"id": f"figures_{name}", "file": _rel(case_out / "violations.csv"),
+                       "status": f_status, "detail": f_detail})
+    return steps, checks
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="検証パイプライン実行")
     parser.add_argument("--range", default="HEAD",
                         help="基準変更検査の対象コミット範囲(既定 HEAD=未コミット変更)")
     parser.add_argument("--results-dir", default=str(ROOT / "results" / "validation"),
                         help="結果出力先(既定: results/validation)")
+    parser.add_argument("--cases", type=Path, default=None,
+                        help="cases TOML マニフェストモード(計算 + 図欠けを fail 化)")
     args = parser.parse_args(argv)
 
-    started = dt.datetime.now(dt.timezone.utc)
+    started = dt.datetime.now(dt.UTC)
     run_id = started.strftime("%Y%m%dT%H%M%SZ")
     out = Path(args.results_dir) / run_id
     (out / "logs").mkdir(parents=True)
 
-    done: dict[str, dict] = {}
-    for step in pipeline_steps(args.range):
-        rec = run_step(step, done, out / "logs")
-        done[rec["name"]] = rec
-    steps = list(done.values())
-    checks = criteria_lint(ROOT / "programs" / "tests" / "criteria")
-    finished = dt.datetime.now(dt.timezone.utc)
+    if args.cases is not None:
+        steps, case_checks = run_cases(args.cases, out, out / "logs")
+    else:
+        done: dict[str, dict] = {}
+        for step in pipeline_steps(args.range):
+            rec = run_step(step, done, out / "logs")
+            done[rec["name"]] = rec
+        steps = list(done.values())
+        case_checks = []
+    checks = case_checks + criteria_lint(ROOT / "programs" / "tests" / "criteria")
+    finished = dt.datetime.now(dt.UTC)
     overall = compute_overall([s["status"] for s in steps] + [c["status"] for c in checks])
     record = {
         "schema_version": 2,
@@ -256,12 +357,20 @@ def main(argv: list[str] | None = None) -> int:
     lines = [f"# 検証サマリ {run_id}", "",
              f"- overall: **{record['overall']}**",
              f"- commit: {record['git']['commit'][:10]}"
-             f"{' (dirty)' if record['git']['dirty'] else ''}",
+             + f"{' (dirty)' if record['git']['dirty'] else ''}",
              "", "| step | status | exit | 秒 | 理由 |", "|---|---|---|---|---|"]
     lines += [f"| {s['name']} | {s['status']} | {s['exit_code']} | {s['duration_s']} "
               f"| {s['detail']} |" for s in steps]
     lines += ["", "| criteria | status | 詳細 |", "|---|---|---|"]
     lines += [f"| {c['id']} | {c['status']} | {c['detail']} |" for c in checks]
+    if args.cases is not None:
+        plot_case = _import_plot_case()
+        lines += ["", "| case | 相対図パス |", "|---|---|"]
+        for case in tomllib.loads(args.cases.read_text(encoding="utf-8"))["case"]:
+            rels = ", ".join(f"{case['name']}/{p}"
+                             for p in plot_case.planned(case["name"], args.cases)
+                             if p.endswith(".png"))
+            lines.append(f"| {case['name']} | {rels} |")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(out)
     return 1 if overall == "fail" else 0

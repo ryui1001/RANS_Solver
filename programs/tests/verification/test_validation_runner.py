@@ -10,6 +10,7 @@
 """
 
 import json
+import sys
 from pathlib import Path
 
 import validation_runner as vr
@@ -109,3 +110,126 @@ def test_run_json_shape(tmp_path: Path, monkeypatch) -> None:
     }
     assert all(c["status"] in ("pass", "skip") for c in run_json["checks"])
     assert (run_dir / "steps.csv").exists() and (run_dir / "checks.csv").exists()
+
+
+# ---------------------------------------------------------------------------
+# ケースマニフェストモード(--cases)
+# ---------------------------------------------------------------------------
+
+
+def _toml_str(value: object) -> str:
+    text = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return '"' + text + '"'
+
+
+def _toml_list(items: list[str]) -> str:
+    return "[" + ", ".join(_toml_str(i) for i in items) + "]"
+
+
+def _case_manifest(tmp_path: Path, case_name: str, stem: Path, *, kind: str = "flow",
+                   cmd: list[str] | None = None,
+                   plot_cmd: list[str] | None = None) -> Path:
+    """最小の cases TOML を書き出す(cmd は疑似計算、plot_cmd は図生成差し込み用)。"""
+    lines = ["schema_version = 1", "[[case]]", f"name = {_toml_str(case_name)}",
+             f'kind = "{kind}"', f"stem = {_toml_str(stem)}",
+             f"criteria = {_toml_str(vr.ROOT / 'programs' / 'tests' / 'criteria' / 'turbulence_2d.toml')}",
+             f"cmd = {_toml_list(cmd or ['true'])}", "timeout_s = 5"]
+    if plot_cmd is not None:
+        lines.append(f"plot_cmd = {_toml_list(plot_cmd)}")
+    manifest = tmp_path / "cases.toml"
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return manifest
+
+
+def _fig_generator(base: Path, all_paths: list[str], omit: str | None) -> list[str]:
+    """base 配下に図を生成する python -c コマンド(omit のファイルは生成しない)。"""
+    body = ["from pathlib import Path", f"base = Path({str(base)!r})",
+            "base.mkdir(parents=True, exist_ok=True)"]
+    for rel in all_paths:
+        if omit is not None and rel == omit:
+            continue
+        body.append(f"(base / {rel!r}).parent.mkdir(parents=True, exist_ok=True)")
+        body.append(f"(base / {rel!r}).write_bytes(b'png')")
+    return [sys.executable, "-c", "\n".join(body)]
+
+
+def _rewrite_manifest(manifest: Path, plot_cmd: list[str]) -> None:
+    """書き出し済みマニフェスト末尾に plot_cmd を追記する(アペンドは有効なテーブル)。"""
+    manifest.write_text(manifest.read_text(encoding="utf-8")
+                        + f"plot_cmd = {_toml_list(plot_cmd)}\n", encoding="utf-8")
+
+
+def test_missing_figures_is_fail_not_skip(tmp_path: Path) -> None:
+    """ケースが exit 0 でも、期待図が揃わなければ figures_case1 は fail(Review Focus #1 の担保)。"""
+    import plot_case
+    stem = tmp_path / "case1" / "field"
+    stem.parent.mkdir()
+    Path(f"{stem}.rsfld").touch()
+    manifest = _case_manifest(tmp_path, "case1", stem)
+    expected = plot_case.planned("case1", manifest)
+    omit = min(p for p in expected if p.endswith(".png"))
+    _rewrite_manifest(manifest, _fig_generator(tmp_path / "run" / "case1", expected, omit))
+    out = tmp_path / "run"
+    out.mkdir()
+    steps, checks = vr.run_cases(manifest, out, out / "logs")
+    fig_check = next(c for c in checks if c["id"] == "figures_case1")
+    step = next(s for s in steps if s["name"] == "steps/case1")
+    assert fig_check["status"] == "fail"
+    assert omit in fig_check["detail"]
+    assert step["status"] == "pass"
+
+
+def test_case_exit_nonzero_still_checks_figures(tmp_path: Path) -> None:
+    """計算が失敗しても plot_cmd は走り、図欠落は fail として判定する。"""
+    import plot_case
+    stem = tmp_path / "case2" / "field"
+    stem.parent.mkdir()
+    Path(f"{stem}.rsfld").touch()
+    manifest = _case_manifest(tmp_path, "case2", stem, cmd=["bash", "-c", "exit 3"])
+    expected = plot_case.planned("case2", manifest)
+    _rewrite_manifest(manifest, _fig_generator(tmp_path / "run" / "case2", expected, None))
+    out = tmp_path / "run"
+    out.mkdir()
+    steps, checks = vr.run_cases(manifest, out, out / "logs")
+    fig_check = next(c for c in checks if c["id"] == "figures_case2")
+    step = next(s for s in steps if s["name"] == "steps/case2")
+    assert step["status"] == "fail"
+    assert fig_check["status"] == "pass"
+
+
+def test_manifest_case_skip_makes_no_figures(tmp_path: Path) -> None:
+    """格子・参照不在で case が skip なら figures_case3 も skip(図を作らない)。"""
+    stem = tmp_path / "case3" / "field"  # 作成しない(入力不在)
+    marker = tmp_path / "plot-ran"
+    plot_cmd = [sys.executable, "-c",
+                f"from pathlib import Path\nPath({str(marker)!r}).touch()"]
+    manifest = _case_manifest(tmp_path, "case3", stem, plot_cmd=plot_cmd)
+    out = tmp_path / "run"
+    out.mkdir()
+    steps, checks = vr.run_cases(manifest, out, out / "logs")
+    step = next(s for s in steps if s["name"] == "steps/case3")
+    fig_check = next(c for c in checks if c["id"] == "figures_case3")
+    assert step["status"] == "skip"
+    assert fig_check["status"] == "skip"
+    assert str(Path(f"{stem}.rsfld")) in fig_check["detail"]
+    assert not marker.exists()
+    assert not (out / "case3").exists()
+
+
+def test_summary_lists_figure_paths(tmp_path: Path) -> None:
+    """summary.md に図への相対パスが並ぶ(既定 plot_cmd は runner の実行先へ書く)。"""
+    import plot_case
+    stem = tmp_path / "case4" / "field.csv"
+    stem.parent.mkdir()
+    stem.write_text("x,y,h,d,d_defined,n_wall_faces\n.5,.05,.1,.05,1,1\n",
+                    encoding="utf-8")
+    manifest = _case_manifest(tmp_path, "case4", stem, kind="mesh")
+    expected = plot_case.planned("case4", manifest)
+    rc = vr.main(argv=["--cases", str(manifest), "--results-dir", str(tmp_path)])
+    assert rc == 0
+    run_dir = next(p for p in tmp_path.iterdir() if p.is_dir()
+                   and (p / "run.json").is_file())
+    summary = (run_dir / "summary.md").read_text(encoding="utf-8")
+    expected_rels = [f"case4/{p}" for p in expected if p.endswith(".png")]
+    assert expected_rels
+    assert all(rel in summary for rel in expected_rels)
