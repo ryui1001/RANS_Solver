@@ -56,6 +56,10 @@ def fnv1a64(payload: bytes) -> int:
     return value
 
 
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"通常 JSON で無効な数値定数です: {value}")
+
+
 def _read_names(payload: bytes, offset: int, columns: tuple[str, ...]) -> int:
     for name in columns:
         block = payload[offset : offset + NAME_BYTES]
@@ -134,8 +138,8 @@ def read_field_dump(stem: Path) -> FieldDump:
     meta_path = Path(f"{stem}.rsfld.meta.json")
     try:
         with meta_path.open("r", encoding="utf-8") as stream:
-            meta = json.load(stream)
-    except (OSError, json.JSONDecodeError) as exc:
+            meta = json.load(stream, parse_constant=_reject_json_constant)
+    except (OSError, UnicodeError, ValueError) as exc:
         raise FieldDumpError(f"メタ JSON を読み込めません: {meta_path}: {exc}") from exc
     if not isinstance(meta, dict):
         raise FieldDumpError("メタ JSON の最上位はオブジェクトでなければなりません")

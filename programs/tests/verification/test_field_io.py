@@ -16,12 +16,21 @@ BUILD = REPO / "build"
 
 
 def _tables() -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, np.ndarray]]:
-    cells = {name: np.arange(6, dtype=np.float64) for name in fi.CELL_COLUMNS}
+    cells = {
+        name: np.arange(6, dtype=np.float64) * (index + 1) + index / 4
+        for index, name in enumerate(fi.CELL_COLUMNS)
+    }
     cells["k"] = np.full(6, np.nan, dtype=np.float64)
     cells["omega"] = np.full(6, np.nan, dtype=np.float64)
     cells["n_wall_faces"][2] = 1.0
-    wall = {name: np.arange(2, dtype=np.float64) for name in fi.WALL_COLUMNS}
-    faces = {name: np.arange(3, dtype=np.float64) for name in fi.FACE_COLUMNS}
+    wall = {
+        name: np.arange(2, dtype=np.float64) * (index + 1) + index / 4
+        for index, name in enumerate(fi.WALL_COLUMNS)
+    }
+    faces = {
+        name: np.arange(3, dtype=np.float64) * (index + 1) + index / 4
+        for index, name in enumerate(fi.FACE_COLUMNS)
+    }
     return cells, wall, faces
 
 
@@ -34,7 +43,9 @@ def _write_dump(tmp_path: Path) -> Path:
 
 def test_pack_read_roundtrip(tmp_path: Path) -> None:
     """pack -> read で列名・件数・値が往復する（C++ と同じ書式の契約）。"""
-    stem = _write_dump(tmp_path)
+    stem = tmp_path / "field"
+    cells, wall, faces = _tables()
+    fi.pack_field_dump(stem, {"run": {"steps": 5}}, cells, wall, faces)
     fd = fi.read_field_dump(stem)
     assert fd.n_cells == 6
     assert fd.cells["x"].dtype == np.float64
@@ -42,6 +53,10 @@ def test_pack_read_roundtrip(tmp_path: Path) -> None:
     assert np.isnan(fd.cells["k"]).all()
     assert np.isnan(fd.cells["omega"]).all()
     assert fd.meta["run"]["steps"] == 5
+    for actual, expected in ((fd.cells, cells), (fd.wall, wall), (fd.faces, faces)):
+        assert tuple(actual) == tuple(expected)
+        for name in expected:
+            np.testing.assert_array_equal(actual[name], expected[name])
 
 
 def test_magic_mismatch_raises(tmp_path: Path) -> None:
@@ -145,5 +160,35 @@ def test_missing_metadata_raises(tmp_path: Path) -> None:
 def test_invalid_metadata_raises(tmp_path: Path) -> None:
     stem = _write_dump(tmp_path)
     stem.with_suffix(".rsfld.meta.json").write_text("{", encoding="utf-8")
+    with pytest.raises(fi.FieldDumpError, match="meta|メタ"):
+        fi.read_field_dump(stem)
+
+
+def test_invalid_utf8_metadata_raises(tmp_path: Path) -> None:
+    stem = _write_dump(tmp_path)
+    stem.with_suffix(".rsfld.meta.json").write_bytes(b"\xff")
+    with pytest.raises(fi.FieldDumpError, match="meta|メタ"):
+        fi.read_field_dump(stem)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_json_constant_raises(tmp_path: Path, constant: str) -> None:
+    stem = _write_dump(tmp_path)
+    stem.with_suffix(".rsfld.meta.json").write_text(
+        f'{{"value": {constant}}}', encoding="utf-8"
+    )
+    with pytest.raises(fi.FieldDumpError, match="meta|メタ"):
+        fi.read_field_dump(stem)
+
+
+def test_json_null_metadata_is_accepted(tmp_path: Path) -> None:
+    stem = _write_dump(tmp_path)
+    stem.with_suffix(".rsfld.meta.json").write_text('{"value": null}', encoding="utf-8")
+    assert fi.read_field_dump(stem).meta == {"value": None}
+
+
+def test_malformed_metadata_json_raises(tmp_path: Path) -> None:
+    stem = _write_dump(tmp_path)
+    stem.with_suffix(".rsfld.meta.json").write_text('{"run":', encoding="utf-8")
     with pytest.raises(fi.FieldDumpError, match="meta|メタ"):
         fi.read_field_dump(stem)
