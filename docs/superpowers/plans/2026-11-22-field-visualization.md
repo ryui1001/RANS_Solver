@@ -28,6 +28,7 @@
   - 中文混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <相対パス...>`（指摘 0 件を要求）
 - 既知失敗: `programs/tests/verification/test_checksums_format.py` の 3 件（トップレベル台帳不在）**のみ** fail のまま許容する。それ以外の fail を増やさない。既存テストを書き換えて緑にしない。
 - Python の import 規約（既存 `mindist_compare.py` に倣う）: 共有部品は `programs/tools/processing/`（実パッケージ）に置き、`from processing.<mod> import ...` で読む。`scripts/` の下にある物を読むときだけ、モジュール先頭で `sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))` する。**測り方（判定量の計算）を 2 系統作らない** — 既存の判定コードを関数へ抽出して両方から呼ぶ。図を描くコマンドは matplotlib が入った `.venv/bin/python` で実行する（システムの `python3` には matplotlib が無い）。
+- ダンプのメタ JSON は **strict JSON として読む**（`json.load(..., parse_constant=...)` で `NaN` / `Infinity` / `-Infinity` リテラルを拒否し、UTF-8 復号失敗・JSON 構文エラーも含めてすべて `FieldDumpError` に統一する）。非有限値は `null` でしか来ない、という契約を外部から守らせるため。読む側が `NaN` を黙って受理すると、書き手が null 化を忘れたバグが図の中に取り込まれる。
 - **`.rmesh` を読んで流れを解くケースドライバは本計画で作らない**（Spec 3 章・9 章）。実証は `flat_plate_main` の実解と `jet2d_mesh`（壁距離のみケース）の 2 系統。`--field-out` の列定義と壁面量の正本契約をここで固定し、3 章以降は予約列（`k` / `omega`）に場を足すだけで図が出る状態にする。
 
 ## Review Focus
