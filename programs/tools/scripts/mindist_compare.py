@@ -26,9 +26,7 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
-import math
 import sys
 import tomllib
 from pathlib import Path
@@ -36,7 +34,17 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # programs/tools
 
-from processing.mesh_reader import TecplotZone, read_tecplot_fe_quad
+from processing.mesh_reader import read_tecplot_fe_quad
+from processing.mindist_pairs import (
+    classify_pairs,
+    floor_devs,
+    half_gaps,
+    one_gaps,
+    ours_cells,
+    pair_cells,
+    ratios,
+    tmr_cells,
+)
 
 NEAR_WALL_LIMIT = 0.05  # --criteria 無し(診断のみ)のときの「壁直上の局所セル」分類
 # 判定に使うキー(2026-11-22 第 4 回承認。壁接は床値 Δ 基準、非接は節点平均比で見る)
@@ -46,51 +54,6 @@ CRITERIA_KEYS = (
     "mindist_near_interior_max_rel_err",
     "mindist_nearwall_d_tmr_max",
 )
-
-
-def tmr_cells(zone: TecplotZone) -> list[dict[str, float]]:
-    """mindist zone を 1 要素=セルへ展開し、重心(算術平均)と節点 d の統計を出す。
-
-    floor はその zone の節点 d の最小値(= 第一セル高さ)。壁に接するセルの比較に使う。
-    """
-    xs, ys, dv = zone.coords["X"], zone.coords["Y"], zone.coords["MinDistancetoNearestWall"]
-    floor = min(dv)
-    out: list[dict[str, float]] = []
-    for a, b, c, d in zone.conn:  # conn は 1 始まり
-        i = [a - 1, b - 1, c - 1, d - 1]
-        cx = sum(xs[k] for k in i) / 4.0
-        cy = sum(ys[k] for k in i) / 4.0
-        vals = [dv[k] for k in i]
-        out.append(
-            {
-                "x": cx,
-                "y": cy,
-                "d_mean": sum(vals) / 4.0,
-                "d_min": min(vals),
-                "d_max": max(vals),
-                "floor": floor,
-            }
-        )
-    return out
-
-
-def ours_cells(csv_path: Path) -> list[dict[str, float]]:
-    """ダンプ CSV を読む。n_wall_faces 列が無い旧 CSV は -1(分類不能)とする。"""
-    out: list[dict[str, float]] = []
-    with csv_path.open(newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
-            if row["d_defined"] != "1":
-                continue
-            raw_wall = row.get("n_wall_faces")
-            out.append(
-                {
-                    "x": float(row["x"]),
-                    "y": float(row["y"]),
-                    "d": float(row["d"]),
-                    "n_wall": float(raw_wall) if raw_wall not in (None, "") else -1.0,
-                }
-            )
-    return out
 
 
 def stats(vals: list[float]) -> dict[str, float]:
@@ -202,23 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(tmr) != len(ours):
         raise SystemExit(f"セル数が一致しない: mindist {len(tmr)} vs dump {len(ours)}")
 
-    # 重心の最近傍 1 対 1 対応(ブロック順序が違う可能性に備え総当たり。5120^2 は実用範囲)
-    used: set[int] = set()
-    pairs: list[tuple[dict[str, float], dict[str, float], float]] = []
-    gap_max = 0.0
-    for tc in tmr:
-        best, best_d, best_j = -1, math.inf, -1
-        for j, oc in enumerate(ours):
-            if j in used:
-                continue
-            dd = math.dist((tc["x"], tc["y"]), (oc["x"], oc["y"]))
-            if dd < best_d:
-                best, best_d, best_j = j, dd, j
-        if best < 0:
-            raise SystemExit("対応セルが見つからない")
-        used.add(best_j)
-        gap_max = max(gap_max, best_d)
-        pairs.append((tc, ours[best], best_d))
+    pairs, gap_max = pair_cells(tmr, ours)
 
     thresholds: dict[str, float] = {}
     missing_keys: list[str] = list(CRITERIA_KEYS)
@@ -226,45 +173,11 @@ def main(argv: list[str] | None = None) -> int:
         thresholds, missing_keys = read_mindist_criteria(args.criteria)
     near_limit = thresholds.get("mindist_nearwall_d_tmr_max", NEAR_WALL_LIMIT)
 
-    near: list[dict[str, Any]] = []
-    far: list[dict[str, Any]] = []
-    for tc, oc, _gap in pairs:
-        ratio = oc["d"] / tc["d_mean"] if tc["d_mean"] > 0.0 else None
-        # 壁接セルの判定量: 参照の床値 Δ(zone 別最小)が第一セル高さ。重心はその半分にある。
-        dev_floor = oc["d"] / (tc["floor"] / 2.0) - 1.0 if tc["floor"] > 0.0 else None
-        item: dict[str, Any] = {
-            "x": round(tc["x"], 6),
-            "y": round(tc["y"], 6),
-            "d_tmr_mean": tc["d_mean"],
-            "d_tmr_floor": tc["floor"],
-            "d_ours": oc["d"],
-            "n_wall_faces": oc["n_wall"],
-            "ratio": ratio,
-            "ratio_vs_floor_half": None if dev_floor is None else dev_floor + 1.0,
-            "rel_gap": abs(oc["d"] - tc["d_mean"]) / max(tc["d_mean"], 1e-30),
-        }
-        (near if tc["d_mean"] < near_limit else far).append(item)
-
-    if all(oc["n_wall"] >= 0.0 for _, oc, _ in pairs):
-        wall_adjacent: list[dict[str, Any]] = [r for r in near if r["n_wall_faces"] >= 1.0]
-        near_interior: list[dict[str, Any]] = [r for r in near if r["n_wall_faces"] < 1.0]
-        split_note = "CSV の n_wall_faces(格子から機械的に分類)"
-    else:
-        wall_adjacent, near_interior = [], near
-        split_note = "分類不能(CSV に n_wall_faces 列が無い。ダンプを再生成すること)"
-
-    def ratios(rows: list[dict[str, Any]]) -> list[float]:
-        return [float(r["ratio"]) for r in rows if r["ratio"] is not None]
-
-    def half_gaps(rows: list[dict[str, Any]]) -> list[float]:
-        return [abs(float(r["ratio"]) - 0.5) for r in rows if r["ratio"] is not None]
-
-    def floor_devs(rows: list[dict[str, Any]]) -> list[float]:
-        return [abs(float(r["ratio_vs_floor_half"]) - 1.0) for r in rows
-                if r["ratio_vs_floor_half"] is not None]
-
-    def one_gaps(rows: list[dict[str, Any]]) -> list[float]:
-        return [abs(value - 1.0) for value in ratios(rows)]
+    classified = classify_pairs(pairs, near_limit)
+    far = classified.far
+    wall_adjacent = classified.wall_adjacent
+    near_interior = classified.near_interior
+    split_note = classified.split_note
 
     wall_ratio = ratios(wall_adjacent)
     interior_ratio = ratios(near_interior)
