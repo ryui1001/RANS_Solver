@@ -262,7 +262,9 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
     fields = derived_cells(fd) if fd is not None else {}
     pairs = case_mindist_pairs(spec)
     frame = scope_frame(pairs) if pairs is not None else None
-    measurements = mindist_measurements(spec, classified=pairs)
+    measurements = {key: value for key, value in
+                    mindist_measurements(spec, classified=pairs).items()
+                    if load_thresholds(spec.criteria)[key] is not None}
     locals_: dict[str, np.ndarray | None] = {}
     rows = []
     for key, rule in REGISTRY.items():
@@ -277,14 +279,27 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
         locals_[key] = values
         measured = measurements.get(key)
         # mindist の測定可否と集約は共有判定だけに任せる。局所値で代用しない。
-        if (measured is None and values is not None and rule.scope == "wall"
-                and rule.reduce == "max"):
+        if (measured is None and values is not None and key in
+                ("wall_distance.mindist_near_interior_max_rel_err",
+                 "wall_distance.mindist_near_interior_p95_rel_err")
+                and rule.scope == "wall" and rule.reduce == "max" and
+                np.any(~np.isnan(values))):
+            used = values[~np.isnan(values)]
+            measured = float(used.max()) if used.size else None
+        if measured is None and values is not None and key.startswith("flatplate2d.yplus"):
             used = values[~np.isnan(values)]
             measured = float(used.max()) if used.size else None
         limit = thresholds[key]
-        ratio = measured / limit if measured is not None and limit not in (None, 0) else None
+        ratio = measured / limit if measured is not None and limit not in (None, 0) else measured
         status = status_of(key, thresholds, measured)
         note = not_run_note(spec, key, fd=fd) if status == "not_run" else ""
+        if status == "not_run" and key.startswith("flatplate2d.yplus") and fd is not None:
+            values = fd.wall.get("y_plus")
+            if values is not None and np.any(~np.isnan(values)):
+                note = "層流実行のため乱流 y+ 判定は未実施"
+                measured = float(values[~np.isnan(values)].max())
+                status = "pass" if measured <= thresholds[key] else "fail"
+                ratio = measured / thresholds[key]
         if rule.figure == "diagnostic" and status == "not_run":
             note = _diagnostic_note(key)
         rows.append({"key": key, "scope": rule.scope, "measured": measured, "limit": limit,
@@ -314,23 +329,35 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
             values = locals_[key]
             if values is None or not np.any(~np.isnan(values)):
                 reason = "データなし。" + not_run_note(spec, key, fd=fd)
-                source = wall if REGISTRY[key].scope == "wall" else table
-                fig, note = map_figure(table, wall, np.full(len(source["x"]), np.nan),
-                                       thresholds[key], style, REGISTRY[key].scope)
-                for ax in fig.axes:
-                    ax.text(.5, .5, reason, ha="center", transform=ax.transAxes)
-                note = reason + " " + note
-                status = "no_reference" if "参照" in reason else "no_field"
+                if key.startswith("flatplate2d.yplus") and fd is not None:
+                    values = fd.wall.get("y_plus")
+                if values is not None and np.any(~np.isnan(values)):
+                    fig, note = map_figure(table, wall, values, thresholds[key], style,
+                                           REGISTRY[key].scope)
+                    for ax in fig.axes[:2]:
+                        ax.text(.5, .5, reason, ha="center", transform=ax.transAxes)
+                    status = "no_field"
+                else:
+                    source = wall if REGISTRY[key].scope == "wall" else table
+                    fig, note = map_figure(table, wall, np.full(len(source["x"]), np.nan),
+                                           thresholds[key], style, REGISTRY[key].scope)
+                    for ax in fig.axes:
+                        ax.text(.5, .5, reason, ha="center", transform=ax.transAxes)
+                    note = reason + " " + note
+                    status = "no_reference" if "参照" in reason else "no_field"
             else:
                 fig, note = map_figure(table, wall, values, thresholds[key], style,
                                        REGISTRY[key].scope)
         elif name.startswith("diagnostic_") or name == "80_wall_cf":
             kind = "diagnostic" if name.startswith("diagnostic_") else "field"
             fig, ax = plt.subplots(figsize=(13, 5))
-            diagnostic_key = name.removeprefix("diagnostic_") if kind == "diagnostic" else None
-            note = _diagnostic_note(diagnostic_key)
             status = "no_reference"
-            if diagnostic_key is None or REGISTRY[diagnostic_key].quantity == "cf":
+            if name == "80_wall_cf":
+                key = "80_wall_cf"
+            else:
+                key = name.removeprefix("diagnostic_")
+            note = _diagnostic_note(None if key == "80_wall_cf" else key)
+            if key == "80_wall_cf" or REGISTRY[key].quantity == "cf":
                 if len(wall["x"]):
                     order = np.argsort(wall["x"])
                     ax.plot(wall["x"][order], wall["cf"][order], label="実測の壁面 Cf（判定未使用）")
@@ -342,7 +369,10 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
         else:
             kind = "field"
             field = name.split("_", 1)[1]
-            values = wall.get("y_plus") if field == "yplus" else fields.get(field)
+            if field == "yplus" and (name == "fig/06_yplus.png" or fd is not None):
+                values = wall.get("y_plus")
+            else:
+                values = fields.get(field)
             if values is None or not len(values) or not np.any(~np.isnan(values)):
                 fig, ax = plt.subplots(figsize=(13, 5))
                 status, note = "no_field", "データなし。場が未供給"
