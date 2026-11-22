@@ -114,13 +114,59 @@ def test_vorticity_of_rigid_rotation(cart_dump: FieldDump) -> None:
     cells["v"] = cart_dump.cells["x"]
     rotation_dump = FieldDump(cart_dump.meta, cells, cart_dump.wall, cart_dump.faces)
     result = derived.derived_cells(rotation_dump)
-    assert np.allclose(result["vorticity_z"][_strictly_interior_cells()], 2.0)
+    assert np.allclose(
+        result["vorticity_z"][_strictly_interior_cells()],
+        2.0,
+        rtol=1e-12,
+        atol=1e-12,
+    )
 
 
 def test_cp_uses_freestream_from_meta(cart_dump: FieldDump) -> None:
     """自由流圧力と等しい場の cp は全セルで厳密に 0 になる。"""
     result = derived.derived_cells(cart_dump)
     np.testing.assert_array_equal(result["cp"], np.zeros(cart_dump.n_cells))
+
+
+def test_cp_uses_nonzero_pressure_difference_and_changed_meta(
+    cart_dump: FieldDump,
+) -> None:
+    """異なる自由流メタデータで圧力係数を算出し、値の変化も検査する。"""
+    cells = dict(cart_dump.cells)
+    pressure_ref = 20_000.0
+    dynamic_pressure_ref = 400.0
+    cells["p"] = np.full(
+        cart_dump.n_cells, pressure_ref + 0.5 * dynamic_pressure_ref
+    )
+    freestream_a = {
+        **cart_dump.meta["freestream"],
+        "p_inf": pressure_ref,
+        "q_inf": dynamic_pressure_ref,
+    }
+    dump_a = FieldDump(
+        {**cart_dump.meta, "freestream": freestream_a},
+        cells,
+        cart_dump.wall,
+        cart_dump.faces,
+    )
+    cp_a = derived.derived_cells(dump_a)["cp"]
+    assert np.allclose(cp_a, 0.5, rtol=1e-12, atol=1e-12)
+
+    freestream_b = {**freestream_a, "p_inf": 19_000.0, "q_inf": 800.0}
+    dump_b = FieldDump(
+        {**cart_dump.meta, "freestream": freestream_b},
+        cells,
+        cart_dump.wall,
+        cart_dump.faces,
+    )
+    cp_b = derived.derived_cells(dump_b)["cp"]
+    assert np.allclose(
+        cp_b,
+        (cells["p"] - freestream_b["p_inf"]) / freestream_b["q_inf"],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    assert not np.array_equal(cp_a, cp_b)
 
 
 def test_nu_ratio_is_zero_for_laminar(cart_dump: FieldDump) -> None:
