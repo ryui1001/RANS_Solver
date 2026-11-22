@@ -474,6 +474,30 @@ def classify_pairs(pairs, near_limit: float) -> tuple[list[dict[str, Any]], list
 - 位置系（`reattach_vs_exp_abs_tol`・`reattach_vs_same_model_ref_abs_tol`）→ `figure = "diagnostic"`（`Cf = 0` 位置を公差帯つきで）
 - 比較プロトコル・MMS・判定に未使用（`mindist_nearwall_p95_rel_err` など不使用キー）→ `figure = "none"`（一覧図にのみ載る）
 
+**ケース種別で計画する図の族**（`planned_figures` の規定。field/mesh のどちらでも一覧図 `00_criteria_overview.png` と `violations.csv` は必ず作る）:
+- `kind = "mesh"`（場を持たない）: 壁距離・mindist 系のマップ（`map_both`）だけ。7 場・壁面量・diagram は作らない
+- `kind = "flow"`: 7 場＋壁面量＋mindist 系以外のマップ。mindist 系は `references` に参照データが無ければ図を作らず、一覧で `not_run`（参照欠落と skip／未実施の区別は一覧の `status` と `note` で出す）
+- 閾値が空欄のキー → 図を作らず一覧のみ（`status = "skip"`）
+- y+ 系（`flatplate2d.yplus_max_sst` / `yplus_max_sa`）はモデル別キー。層流実行（乱流モデル無し）では measured を対応させず `not_run`＋`note = "層流実行のため乱流 y+ 判定は未実施"`（**層流の y+ を SA/SST 限度と比較しない**）
+
+`mindist_pairs.py` があわせて提供する供給元（**判定量の供給元を 1 本にするため**）:
+
+```python
+def scope_frame(pairs) -> pd.DataFrame
+    # classify_pairs の近傍行（壁接＋非接）だけを、当方セルの重心位置つきで 1 枚にまとめる。
+    # 列: x, y, d_ours, d_tmr_mean, d_tmr_floor, n_wall_faces, ratio, ratio_vs_floor_half,
+    #     rel_gap, wall_adjacent(bool)。遠方行は含めない（合否未使用なので図では淡色背景で表す）
+```
+
+`case_violations.py` は measured を 1 回だけ計算する関数を持つ（`plot_case` も runner もこれを読み、各自で計算し直さない）:
+
+```python
+def mindist_measurements(case: CaseSpec) -> dict[str, float]
+    # mindist 判定 3 キーの measured を mindist_compare.mindist_verdict 経由で返す。
+    # 母集団が空など「判定不能」は SystemExit を握らず JudgmentError(RuntimeError) に変げて送出する
+    # （判定不能を not_run や pass にしない。実行自体の失敗として扱う）
+```
+
 - [ ] **Step 1**: `mindist_compare.py` の対応付けを `processing/mindist_pairs.py` へ抽出する（**数式・丸め・キー名を変えない pure move**）。`tmr_cells` / `ours_cells` は丸ごと移し、`main()` にインラインで書いてある最近傍 1 対 1 対応と近傍/遠方・壁接/非接の分類を `pair_cells()` / `classify_pairs()` に移す。`mindist_compare.py` 側は `from processing.mindist_pairs import ...` で読み、`mindist_verdict()` への引数の作り方だけ残す（`read_mindist_criteria` と `mindist_verdict` は `mindist_compare.py` に置いたまま = 判定の正本の場所を変えない）。
 - [ ] **Step 2**: 抽出で数値が動いていないことを実データで確認する（このタスクの合格条件）
 
