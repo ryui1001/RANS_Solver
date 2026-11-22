@@ -677,7 +677,7 @@ def test_summary_lists_figure_paths(tmp_path: Path) -> None:
 ```
 
 - [ ] **Step 2**: `bash programs/tools/scripts/test_python.sh -k manifest -q` および `-k figures -q` → FAIL
-- [ ] **Step 3**: manifest ローダと `run_cases()` を追加する（既存 STEPS 実行経路は触らない）。`plot_cmd` は manifest 側で上書き可能にしてテストから差し込めるようにする（既定は `[sys.executable, "programs/tools/plot_case.py", "--case", <name>, "--manifest", <manifest>]`）。checks の ID は `figures_<case>`。
+- [ ] **Step 3**: manifest ローダと `run_cases()` を追加する（既存 STEPS 実行経路は触らない）。`plot_cmd` は manifest 側で上書き可能にしてテストから差し込めるようにする（既定は `[sys.executable, "programs/tools/plot_case.py", "--case", <name>, "--manifest", <manifest>, "--out", <out>/<case>]`。`--out` を付けないと図検査が見る `out/<case>/` に図が置かれず実モードで常に fail になるため、既定に含めるのが正しい。Task 8 実装時の裁定）。checks の ID は `figures_<case>`。
 - [ ] **Step 4**: `bash programs/tools/scripts/test_python.sh -q` → 追加テスト PASS、既存 PASS、既知 3 件のみ FAIL
 - [ ] **Step 5**: ruff / mypy 0 件 → commit `feat(s6): validation_runner にケースマニフェストモード（図の欠けを fail 化）`
 
