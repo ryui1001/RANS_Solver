@@ -179,7 +179,7 @@ std::uint64_t fnv1a64(const char* data, std::size_t n);
 
 payload = 列名ブロック（cell → wall → face の順、各 32 バイト NUL 埋め ASCII）＋ 列指向 float64 データ（cell 全列 → wall 全列 → face 全列）。全列 float64（id も float64。2^53 未満で厳密）。
 
-**メタ JSON（`<stem>.rsfld.meta.json`）** の必須キー: `schema_version=1`, `case`, `mesh`, `wall_patches`, `n_cells`, `n_wall_rows`, `n_face_rows`, `columns = {cell:[...], wall:[...], face:[...]}`, `freestream = {p_inf,T_inf,rho_inf,q_inf,gamma,R,mu_inf,nu_inf,U_inf}`, `run = {steps,initial_residual_l2,final_residual_l2,converged,aborted,abort_detail}`, `dump = {residual_l2_of_field, d_min, d_max, n_undefined, n_wall_faces}`。
+**メタ JSON（`<stem>.rsfld.meta.json`）** は**常に妥当な JSON であること**（発散・aborted 時も読む側が壊れない）。数値が非有限（NaN / ±Inf）になったキーは **`null` として書く**（`nan`・`inf`・`NaN`・`Infinity` のリテラルをメタに一切出さない）。表の列の NaN ポリシー（予約列は NaN のまま、セル表の必須 18 列は NaN を拒否）とは別物として扱う。必須キー: `schema_version=1`, `case`, `mesh`, `wall_patches`, `n_cells`, `n_wall_rows`, `n_face_rows`, `columns = {cell:[...], wall:[...], face:[...]}`, `freestream = {p_inf,T_inf,rho_inf,q_inf,gamma,R,mu_inf,nu_inf,U_inf}`, `run = {steps,initial_residual_l2,final_residual_l2,converged,aborted,abort_detail}`, `dump = {residual_l2_of_field, d_min, d_max, n_undefined, n_wall_faces}`。
 
 **数式（ダンプ内で確定するもの）**
 - `u_tau = sqrt(tau_w / rho_owner)`、`tau_w = WallMeasure::tau_t`（壁面接線応力）
