@@ -367,3 +367,82 @@ def test_plot_case_reports_missing_png_after_save(
     error = capsys.readouterr().err
     assert "不足" in error and "fig/00_criteria_overview.png" in error
     assert "余剰" in error
+
+
+def test_plot_case_diagnostics_do_not_reuse_unrelated_cf(tmp_path: Path, monkeypatch: Any) -> None:
+    pc = importlib.import_module("plot_case")
+    manifest, out = _inputs(tmp_path)
+    save = pc._save
+    inspected = []
+
+    def inspect(fig: Any, path: Path, title: str, note: str) -> None:
+        if path.stem.startswith("diagnostic_"):
+            key = path.stem.removeprefix("diagnostic_")
+            ax = fig.axes[0]
+            if key == "flatplate2d.cf_x097_rel_tol":
+                assert len(ax.lines) == 1
+                np.testing.assert_array_equal(ax.lines[0].get_ydata(), [.01, .02, .03, .04])
+            else:
+                assert not ax.lines
+                assert "基準なし" in note and "供給元は 3 章以降" in note
+                assert any("供給できない" in t.get_text() for t in ax.texts)
+            inspected.append(key)
+        elif path.name == "80_wall_cf.png":
+            assert len(fig.axes[0].lines) == 1
+        save(fig, path, title, note)
+
+    monkeypatch.setattr(pc, "_save", inspect)
+    pc.plot_case("tiny_flow", manifest, out=out)
+    assert "flatplate2d.cf_x097_rel_tol" in inspected and "bump2d_sa.cl_rel_tol" in inspected
+    entries = {e["path"]: e for e in _entries(out)}
+    cf = entries["fig/diagnostic_flatplate2d.cf_x097_rel_tol.png"]
+    cl = entries["fig/diagnostic_bump2d_sa.cl_rel_tol.png"]
+    assert "実測の壁面 Cf" in cf["note"]
+    assert cf["note"] != cl["note"]
+    assert cf["status"] == cl["status"] == "no_reference"
+    with (out / "violations.csv").open(encoding="utf-8") as stream:
+        rows = {r["key"]: r for r in csv.DictReader(stream)}
+    assert rows["bump2d_sa.cl_rel_tol"]["status"] == "not_run"
+    assert "供給元は 3 章以降" in rows["bump2d_sa.cl_rel_tol"]["note"]
+
+
+@pytest.mark.parametrize("reference_ready", [False, True])
+def test_plot_case_mindist_pairing_runs_once(
+    tmp_path: Path, monkeypatch: Any, reference_ready: bool,
+) -> None:
+    pc = importlib.import_module("plot_case")
+    from processing import case_violations as cv
+
+    manifest, out = _inputs(tmp_path, kind="mesh")
+    if reference_ready:
+        reference = tmp_path / "mindist.dat"
+        text = 'VARIABLES = "X"\n"Y"\n"MinDistancetoNearestWall"\n'
+        for i, d in enumerate((.01, .02)):
+            text += (f'ZONE T="z{i}"\n Nodes=4, Elements=1, ZONETYPE=FEQuadrilateral\n'
+                     ' DATAPACKING=BLOCK\n DT=(DOUBLE DOUBLE DOUBLE )\n'
+                     f'{i} {i + 1} {i + 1} {i}\n0 0 1 1\n{d} {d} {d} {d}\n1 2 3 4\n')
+        reference.write_text(text, encoding="utf-8")
+        with manifest.open("a", encoding="utf-8") as stream:
+            stream.write(f'[case.references]\nmindist = "{reference}"\n')
+        (tmp_path / "cells.csv").write_text(
+            "x,y,h,volume,d,d_defined,n_wall_faces\n"
+            "1.5,.5,.1,.1,.02,1,0\n.5,.5,.1,.1,.005,1,1\n", encoding="utf-8")
+    original = cv.case_mindist_pairs
+    calls = 0
+
+    def count(case: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return original(case)
+
+    monkeypatch.setattr(pc, "case_mindist_pairs", count)
+    monkeypatch.setattr(cv, "case_mindist_pairs", count)
+    pc.plot_case("tiny_mesh", manifest, out=out)
+    assert calls == 1
+    with (out / "violations.csv").open(encoding="utf-8") as stream:
+        rows = {r["key"]: r for r in csv.DictReader(stream)}
+    key = "wall_distance.mindist_near_interior_p95_rel_err"
+    if reference_ready:
+        assert rows[key]["status"] == "pass" and float(rows[key]["measured"]) == 0.
+    else:
+        assert rows[key]["status"] == "not_run" and rows[key]["measured"] == ""

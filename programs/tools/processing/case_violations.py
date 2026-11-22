@@ -243,9 +243,23 @@ def case_mindist_pairs(case: CaseSpec) -> ClassifiedPairs | None:
         raise JudgmentError(str(exc)) from exc
 
 
-def mindist_measurements(case: CaseSpec) -> dict[str, float]:
-    """3 判定値を既存の判定関数で測る。未実施は空辞書、判定不能は例外にする。"""
-    classified = case_mindist_pairs(case)
+class _Unprovided:
+    """引数省略と、対応付けを実施して得た None を区別する。"""
+
+
+_UNPROVIDED = _Unprovided()
+
+
+def mindist_measurements(
+    case: CaseSpec, *, classified: ClassifiedPairs | None | _Unprovided = _UNPROVIDED,
+) -> dict[str, float]:
+    """3 判定値を既存の判定関数で測る。渡された分類結果は再計算しない。
+
+    引数省略時は従来どおり対応付けを行う。明示された None は未実施を表す。
+    未実施は空辞書、判定不能は例外にする。
+    """
+    if isinstance(classified, _Unprovided):
+        classified = case_mindist_pairs(case)
     if classified is None:
         return {}
     loaded = load_thresholds(case.criteria)

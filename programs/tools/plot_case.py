@@ -237,6 +237,12 @@ def _overview(rows: list[dict[str, Any]]) -> Any:
     return fig
 
 
+def _diagnostic_note(key: str | None) -> str:
+    if key is None or REGISTRY[key].quantity == "cf":
+        return "基準なし。実測の壁面 Cf 分布（供給された行のみ、判定未使用）"
+    return "基準なし。この量は今回のダンプから供給できない（供給元は 3 章以降）"
+
+
 def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
               out: Path | None = None) -> dict[str, Any]:
     """図一覧は JSON 配列、戻り値は case と figures を持つ辞書。"""
@@ -256,7 +262,7 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
     fields = derived_cells(fd) if fd is not None else {}
     pairs = case_mindist_pairs(spec)
     frame = scope_frame(pairs) if pairs is not None else None
-    measurements = mindist_measurements(spec)
+    measurements = mindist_measurements(spec, classified=pairs)
     locals_: dict[str, np.ndarray | None] = {}
     rows = []
     for key, rule in REGISTRY.items():
@@ -280,7 +286,7 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
         status = status_of(key, thresholds, measured)
         note = not_run_note(spec, key, fd=fd) if status == "not_run" else ""
         if rule.figure == "diagnostic" and status == "not_run":
-            note = "基準なし。" + note
+            note = _diagnostic_note(key)
         rows.append({"key": key, "scope": rule.scope, "measured": measured, "limit": limit,
                      "ratio": ratio, "status": status,
                      "n_cells": int(np.count_nonzero(~np.isnan(values)))
@@ -321,14 +327,18 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
         elif name.startswith("diagnostic_") or name == "80_wall_cf":
             kind = "diagnostic" if name.startswith("diagnostic_") else "field"
             fig, ax = plt.subplots(figsize=(13, 5))
-            note = "基準なし。基準曲線・公差帯・判定値は未供給"
+            diagnostic_key = name.removeprefix("diagnostic_") if kind == "diagnostic" else None
+            note = _diagnostic_note(diagnostic_key)
             status = "no_reference"
-            if len(wall["x"]):
-                order = np.argsort(wall["x"])
-                ax.plot(wall["x"][order], wall["cf"][order], label="実測の壁面 Cf（判定未使用）")
-                ax.legend()
-            ax.set(xlabel="x", ylabel="Cf")
-            ax.text(.5, .9, "基準なし", transform=ax.transAxes)
+            if diagnostic_key is None or REGISTRY[diagnostic_key].quantity == "cf":
+                if len(wall["x"]):
+                    order = np.argsort(wall["x"])
+                    ax.plot(wall["x"][order], wall["cf"][order], label="実測の壁面 Cf（判定未使用）")
+                    ax.legend()
+                ax.set(xlabel="x", ylabel="Cf")
+            else:
+                ax.set_axis_off()
+            ax.text(.5, .9, note, ha="center", transform=ax.transAxes, fontsize=9)
         else:
             kind = "field"
             field = name.split("_", 1)[1]
