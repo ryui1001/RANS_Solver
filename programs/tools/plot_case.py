@@ -298,8 +298,11 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
             if values is not None and np.any(~np.isnan(values)):
                 note = "層流実行のため乱流 y+ 判定は未実施"
                 measured = float(values[~np.isnan(values)].max())
-                status = "pass" if measured <= thresholds[key] else "fail"
-                ratio = measured / thresholds[key]
+                if limit is not None and limit != 0:
+                    status = "pass" if measured <= limit else "fail"
+                    ratio = measured / limit
+                else:
+                    ratio = measured
         if rule.figure == "diagnostic" and status == "not_run":
             note = _diagnostic_note(key)
         rows.append({"key": key, "scope": rule.scope, "measured": measured, "limit": limit,
