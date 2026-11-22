@@ -183,7 +183,8 @@ payload = 列名ブロック（cell → wall → face の順、各 32 バイト 
 
 **数式（ダンプ内で確定するもの）**
 - `u_tau = sqrt(tau_w / rho_owner)`、`tau_w = WallMeasure::tau_t`（壁面接線応力）
-- `y_plus = d_owner * u_tau * rho_owner / mu_mol_owner`（分子粘性のみ。`mu_eff` を使わない）
+- 壁表の `d` 列は **owner セルの A1 壁距離 `WallDistanceField::distance[owner]`**（`WallDistance` が compute 時に cache した結果をそのまま借りる）。`FaceGeom::d_owner`（面の内法線方向の射影距離）は使わない — 壁距離の定義を 2 本立てないため。よって壁表の `d` は同じセルのセル表 `d` と**ビット単位で一致**する（Gate が検査）。owner の壁距離が未定義（`kWallDistanceUndefined`）の壁面行は設定不整合として `SolverError`（`-1` を壁面量表に混ぜない）
+- `y_plus = d * u_tau * rho_owner / mu_mol_owner`（上の `d` と同じ値。分子粘性のみ。`mu_eff` を使わない）
 - `cf = tau_w / q_inf`
 - `residual_density[c] = ||R_c / V_c||_2`（5 成分）。`sum_c V_c * d_c^2 == ResidualWorkspace::l2_norm(mesh)^2` と一致する定義。
 - 予約列 `k` / `omega` は `quiet_NaN()`（未使用の明示。必須列の NaN 検査は `k`/`omega` を除外）
@@ -202,7 +203,7 @@ payload = 列名ブロック（cell → wall → face の順、各 32 バイト 
 - [ ] **Step 3**: `field_dump.hpp` / `field_dump.cpp` を実装する。分離方針: `write_field_dump` は「表を作った後に 1 回 fwrite」、`read_field_dump` は検証付き読み。列名・件数・checksum・行数の検査は読み手側で `SolverError(ErrCode::InvalidMesh, ...)` を投げる。NaN 検査はセル表の必須 18 列のみ。
 - [ ] **Step 4**: `bash programs/tools/scripts/build.sh` → 成功、`./build/s6_field_dump_gate` が ALL PASS
 - [ ] **Step 5**: Gate に残りを足して拡張する（各ステップで再ビルド・再実行）
-  - 壁表: 行数 = 壁 patch の面数の総和、全行で `y_plus > 0` と `cf > 0`（断熱平板・はがれた流れで正値）、`face_id` が壁 patch の id 集合と一致、`flags` の bit0 が `n_wall_rows > 0` と一致
+  - 壁表: 行数 = 壁 patch の面数の総和、全行で `y_plus > 0` と `cf > 0`（断熱平板・はがれた流れで正値）、`face_id` が壁 patch の id 集合と一致、`flags` の bit0 が `n_wall_rows > 0` と一致、壁表の `d` は同じ owner セルのセル表 `d` と**ビット単位一致**（`==` で比較。壁距離の定義を 2 本立てていないことの検査）
   - 面表: 内部面の `owner`/`neighbour` 両方 >= 0、`sum |ΔS|` が格子の全面積と一致（既存 Gate の合算を流用）
   - 層流: `mu_t` が全セル 0、`mu_mol > 0`
   - 予約列: `k`/`omega` が全セル NaN
