@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 import textwrap
 import tomllib
 from dataclasses import replace
@@ -44,6 +45,10 @@ except (OSError, RuntimeError):
     FONT_READY = False
 
 SHAPE_NOTE = "矩形は cell_h と面積からの復元（ダンプはセル頂点列を持たない）"
+
+
+class FigureSetError(RuntimeError):
+    """保存後の PNG 集合が計画と一致しない。既存ファイルは削除しない。"""
 
 
 def load_case(name: str, manifest: Path) -> CaseSpec:
@@ -341,6 +346,11 @@ def plot_case(case: str, manifest: Path, *, stem: Path | None = None,
         entries.append({"path": path, "kind": kind, "status": status, "note": note})
     (out / "fig/manifest.json").write_text(json.dumps(entries, ensure_ascii=False, indent=2)
                                           + "\n", encoding="utf-8")
+    expected = {p for p in paths if p.startswith("fig/") and p.endswith(".png")}
+    written = {p.relative_to(out).as_posix() for p in (out / "fig").glob("*.png")}
+    if expected != written:
+        raise FigureSetError(f"図集合が計画と一致しません。"
+                             f"不足={sorted(expected - written)}、余剰={sorted(written - expected)}")
     return {"case": case, "figures": entries}
 
 
@@ -355,7 +365,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan:
         print("\n".join(planned(args.case, args.manifest)))
     else:
-        plot_case(args.case, args.manifest, stem=args.stem, out=args.out)
+        try:
+            plot_case(args.case, args.manifest, stem=args.stem, out=args.out)
+        except FigureSetError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     return 0
 
 

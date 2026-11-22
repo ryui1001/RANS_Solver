@@ -317,3 +317,53 @@ def test_plot_case_zoom_without_judgment_keeps_initial_window() -> None:
     bounds, fraction = pc.zoom_window(table, table["x"], table["y"], np.full(4, np.nan))
     np.testing.assert_allclose(bounds, [-2.5, 4.5, -.95, 1.05])
     assert fraction == 0.
+
+
+def test_plot_case_reused_output_rejects_obsolete_png_without_deleting(
+    tmp_path: Path, capsys: Any,
+) -> None:
+    pc = importlib.import_module("plot_case")
+    manifest, out = _inputs(tmp_path, kind="mesh")
+    (out / "fig").mkdir(parents=True)
+    obsolete = out / "fig/diagnostic_obsolete.png"
+    obsolete.write_bytes("前回の図".encode())
+    result = pc.main(["--case", "tiny_mesh", "--manifest", str(manifest), "--out", str(out)])
+    assert result != 0
+    assert obsolete.read_bytes() == "前回の図".encode()
+    error = capsys.readouterr().err
+    assert "余剰" in error and "fig/diagnostic_obsolete.png" in error
+    assert "不足" in error
+
+
+def test_plot_case_reused_output_overwrites_all_planned_pngs(tmp_path: Path, capsys: Any) -> None:
+    pc = importlib.import_module("plot_case")
+    manifest, out = _inputs(tmp_path, kind="mesh")
+    argv = ["--case", "tiny_mesh", "--manifest", str(manifest), "--out", str(out)]
+    assert pc.main(argv) == 0
+    paths = [out / p for p in pc.planned("tiny_mesh", manifest) if p.endswith(".png")]
+    for path in paths:
+        path.write_bytes("前回の図".encode())
+    assert pc.main(argv) == 0
+    assert all(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") for p in paths)
+    assert capsys.readouterr().err == ""
+
+
+def test_plot_case_reports_missing_png_after_save(
+    tmp_path: Path, monkeypatch: Any, capsys: Any,
+) -> None:
+    pc = importlib.import_module("plot_case")
+    manifest, out = _inputs(tmp_path, kind="mesh")
+    save = pc._save
+
+    def omit_one(fig: Any, path: Path, title: str, note: str) -> None:
+        if path.name == "00_criteria_overview.png":
+            pc.plt.close(fig)
+        else:
+            save(fig, path, title, note)
+
+    monkeypatch.setattr(pc, "_save", omit_one)
+    result = pc.main(["--case", "tiny_mesh", "--manifest", str(manifest), "--out", str(out)])
+    assert result != 0
+    error = capsys.readouterr().err
+    assert "不足" in error and "fig/00_criteria_overview.png" in error
+    assert "余剰" in error
