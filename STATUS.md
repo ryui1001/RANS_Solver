@@ -95,13 +95,19 @@
 - **②は判定式が無効と判明（実測 fail。基準は緩めていない）**: 承認式（壁直上 mix で `p95 |r−1| ≤ 1e-6` ＋ 外れ ≤ 1%）の実測は **p95 0.500・外れ 32/288 = 11.1%**。原因は参照側の定義で、**`mindist.dat` は壁面上の節点に 0 でなく床値（第一セル高さ Δ）を入れる**（zone0 で床値 2.003074e-03 の節点 33 個が y=0.497997 と y=0.5 の両列にまたがる）。よって壁に接する第一層セルは 4 節点平均が Δ・当方の重心値は Δ/2 で ratio=0.5（32 セルの中央値 0.500000、31 件は 2e-14 以下、最大 9.283e-03 はノズル後端隅の 1 セル）。**実装誤差ではなく承認式の設計ミス**なので、判定キーを空欄へ戻して **skip**（第 3 回承認時に記録した「外れ 1 件」は母集団を分けておらず誤り。正しくは 32 件）。
 - **壁接／非接の機械的分類を追加**: `rmesh_field_dump` の CSV へ `n_wall_faces` 列（そのセルが持つ壁 patch 面数。jet2d は 32）。`mindist_compare.py` は壁接 32（`|ratio−0.5|`）と非接 256（`|ratio−1|` の p95・外れ割合）を分けて分布を出し、`--criteria` のキーが揃ったときだけ判定、空欄なら `verdict=skip`。回帰テスト `programs/tests/verification/test_mindist_criteria.py`（10 件）。非接の実測は **p95 = max = 2.914e-10・外れ 0 件**。
 - **第 4 回承認（2026-11-22 人間 chat・JST 13:34）で mindist 判定 3 キーが確定 → 判定実施して pass**: 「ゆるくないか」の指摘を受けて締め直した。壁接 32 件は 4 節点平均をやめ、**ファイル内の床値 Δ（zone 別最小）へ向けて `max |d/(Δ/2)−1| ≤ 1.0e-12`**（実測 3.808e-14。手順値 1e-13 に環境差を見て 1 桁。後端隅の 1 件も含む）。非接 256 件は `p95 |r−1| ≤ 1.0e-9`（実測 2.914e-10＝手順値そのもの）と `max ≤ 1.0e-6` の 2 条件。第 3 回承認の 1e-6（手順値 1e-9 より 3 桁ゆるい）と「割合 ≤ 1%」（実測 0 件なのに大外れ 2 件分の予算）は**使わなかった**。`mindist_compare.py --criteria` の verdict=pass（exit 0）。
-- 検査: `ctest` **10/10**、`test_python.sh` **49 passed / 3 failed**（既知の 3 件のみ）、ruff・mypy は変更ファイル無警告、clang-tidy error 0。
+- 検査: `ctest` **11/11**、`test_python.sh` **127 passed / 3 failed**（既知の 3 件のみ）、ruff・mypy は変更ファイル無警告、clang-tidy error 0。
+
+### 可視化基盤の完了（Task 9、2026-11-22）
+- **実証**: `validation_runner.py --cases programs/tools/cases/s6_visualization.toml --results-dir results/S6` を実際に走らせた(run directory `results/S6/20261122T181920Z`)。`figures_flatplate_laminar` / `figures_jet2d_mesh` は **pass**(実 PNG: `flatplate_laminar/fig/` 28 枚、`jet2d_mesh/fig/` 11 枚。詳細実測は `docs/s6_implementation.md`「可視化・超過度（2026-11-22）」)。
+- **発散実測**: `./build/flat_plate_main --nx 48 --ny 24 --steps 200 --field-out results/S6/diverge_check/field` → exit=0、**`final_res (21963.188) > init_res (1076.598)`**、図 28 枚生成(`results/S6/diverge_check/fig/`)。
+- **登録済み限界（未実施のまま）**: 実格子 flow driver 不在のため bump2d 級の図は未生成（未実施）。`--cfl` は local time LU-SGS 経路で実効ゼロ（1e4〜1e8 でビット一致）。
+- **criteria 空欄キーは本タスクでも変わっていない**: `backstep2d.reattach_vs_same_model_ref_abs_tol`、`mms.tol_p`、`mindist_nearwall_p95_rel_err`、`mindist_nearwall_outlier_frac_max`、`mindist_outlier_band`(不使用キーを含む mindist 旧キー 3 つ) — 承認待ちのまま skip。
 
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol`、乱流 MMS の `tol_p`（＋ 不使用のまま残した mindist 旧キー 3 つと判定帯 1 つ）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
 - ~~**次の実装は tasks 2.6**~~ → **2.6 完了（2026-11-22）**。`mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）は実測で解消し、壁距離の遠方クランプ修正と Gate 化まで完了。次の実装は **3.1（乱流輸送系の部品 API）** から進める（承認済み閾値で判定可。mindist 判定は第 4 回承認まで skip 継続）。
-- **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（現状 `test_python.sh` は 49 passed / 3 failed）。
+- **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（現状 `test_python.sh` は 127 passed / 3 failed）。
 - 3 章以降（乱流輸送系の骨格 → SA → SST → 交差検証）は未着手。**承認済みの閾値で 3 章から実装・判定に進める**。壁距離の合否判定は曲壁 0.25（第 2 回）・構造格子 1.0e-12（第 3 回）・mindist 3 キー（第 4 回、verdict=pass）を実施済み。
 
 ---

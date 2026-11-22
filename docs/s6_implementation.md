@@ -341,7 +341,107 @@ python3 programs/tools/scripts/mindist_compare.py \
   --csv results/S6/mesh/jet2d_3levdn.cells.csv \
   --out results/S6/mesh/jet2d_3levdn.mindist_compare.json \
   --criteria programs/tests/criteria/turbulence_2d.toml   # verdict=pass(第 4 回承認の 3 キー)
-uvx --from cmake ctest --test-dir build        # 10/10
+uvx --from cmake ctest --test-dir build        # 11/11
 ./build/s6_wall_distance_gate --json results/S6/wall_distance_gate.json
-bash programs/tools/scripts/test_python.sh -q  # 49 passed / 3 failed(既知の 3 件のみ)
+bash programs/tools/scripts/test_python.sh -q  # 127 passed / 3 failed(既知の 3 件のみ)
 ```
+
+## 可視化・超過度（2026-11-22）
+
+実データ 2 系組（`flatplate_laminar` flow / `jet2d_mesh` mesh）を validation runner で実際に走らせ、出た実測をそのまま記録する。図本体は git に載せない（記録は数値と再現コマンドだけ）。
+
+### 実行日
+- Runner 実行開始: `2026-11-22T18:19:20Z`（run directory `results/S6/20261122T181920Z`）。
+
+### Step 1: 数値不変の証跡（実測）
+
+```
+.venv/bin/python programs/tools/scripts/mindist_compare.py \
+  --mindist datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat \
+  --csv results/S6/mesh/jet2d_3levdn.cells.csv \
+  --out results/S6/mesh/jet2d_3levdn.mindist_compare.json \
+  --criteria programs/tests/criteria/turbulence_2d.toml
+```
+
+exit 0。stdout:
+```
+  mindist_wall_adjacent_floor_ratio_max_dev: measured=3.808e-14 limit=1.000e-12 pass
+  mindist_near_interior_p95_rel_err: measured=2.914e-10 limit=1.000e-09 pass
+  mindist_near_interior_max_rel_err: measured=2.914e-10 limit=1.000e-06 pass
+criteria judgment: pass(壁直上のみ。壁接 32 + 非接 256 セル)
+```
+
+実測（JSON `results/S6/mesh/jet2d_3levdn.mindist_compare.json` へ書き出し）:
+- `mindist_wall_adjacent_floor_ratio_max_dev`: `3.808064974464287e-14`（n=32、壁接セル、`dev_vs_floor_half` の max）
+- `mindist_near_interior_p95_rel_err`: `2.91367152627231e-10`（n=256、非接セル、`abs_gap_vs_one.p95`）
+- `mindist_near_interior_max_rel_err`: `2.91367152627231e-10`（n=256、非接セル、`abs_gap_vs_one.max`）
+- `criteria_judgment.verdict`: `pass`（承認済みキー 3 キーすべて pass、exit 0）
+
+2026-11-22 記録との一致（参照版の `criteria_judgment.checks` 実測: `3.808064974464287e-14 / 2.91367152627231e-10 / 2.91367152627231e-10`): 3 判定値は完全一致。その他の不変値: `n_cells=5120`・`centroid_match_gap_max=4.475480323181686e-08`・`near_wall.wall_adjacent.dev_vs_floor_half`（min 1.3322676295501878e-14 / median=p95=max 3.808064974464287e-14）・`near_wall.not_wall_adjacent.abs_gap_vs_one`（min 5.551115123125783e-16 / median 2.127409359786725e-11 / p95=max 2.91367152627231e-10）・`far_field.ratio_ours_over_tmr`（min 0.12242116403735438 / median 0.9922384330553463 / p95 1.000000000014092 / max 1.0000000002160983）。
+
+診断系列の突合（誤記の訂正と確認方法）: 計測中、`near_wall.not_wall_adjacent.ratio_ours_over_tmr` が 2026-11-22 記録と違う値になったと誤記した（現実測 {min 0.999999999871785, median 1.0000000000000135, p95/max 1.0000000002913672} は参照版と**一致**している。上の `abs_gap_vs_one` の値と取り違えていた）。裁定のためにリファクタ前（コミット 855d489 の親）の `mindist_compare.py` を同じ入力で再実行し、`near_wall`（wall_adjacent / not_wall_adjacent）・`far_field`・判定 3 キー・`verdict=pass` が**全フィールド一致**することを直接確認した。判定値のみならず診断系列もリファクタ前後で不変である。
+
+### Step 2: 実解ケース（validation runner）
+
+```
+mkdir -p results/S6/flatplate_laminar
+./build/flat_plate_main --nx 96 --ny 48 --steps 120 --field-out results/S6/flatplate_laminar/field
+.venv/bin/python programs/tools/scripts/validation_runner.py --cases programs/tools/cases/s6_visualization.toml --results-dir results/S6
+```
+
+- プレダンプ（runner の入力前置チェック `Path("results/S6/flatplate_laminar/field.rsfld").is_file()` を満たすため。dump 書き手は親ディレクトリを作らない): exit 0。stdout: `flat_plate_main: nx=96 ny=48 viscosity=constant flux=roe recon=upwind4 steps=120 local_time=true init_res=3045.079 final_res=54733.49 converged=false aborted=false`。`time` 実測: `real 0m0.436s`(user 4.986s, sys 0.253s)。
+- runner: exit 0。`overall=pass_with_skips`。run directory `results/S6/20261122T181920Z`。
+- runner step: `steps/flatplate_laminar` pass(exit 0, `duration_s=0.43`（再ダンプ）)・`steps/jet2d_mesh` pass(exit 0, `duration_s=0.05`（再ダンプ）)。
+- run.json: `figures_flatplate_laminar` **pass**("期待図集合を揃えた(図 29 件)")・`figures_jet2d_mesh` **pass**("期待図集合を揃えた(図 12 件)")。
+
+#### flatplate_laminar（flow 系）
+- セル数: **4608**(96×48)（`read_field_dump(results/S6/flatplate_laminar/field).n_cells`）。壁面 rows: 76(plate patch)。
+- サイズ（`ls -l`）: `field.rsfld` **1,487,580 B**、`field.rsfld.meta.json` **972 B**（meta: `n_cells=4608, n_wall_rows=76, n_face_rows=18576`, run: `steps=120, initial_residual_l2=3045.0790157002543, final_residual_l2=54733.489778414165, converged=false`）。
+- ダンプ時間: runner step `duration_s=0.43`（再ダンプ）。
+- 図生成時間: `time` 実測（同じ plot コマンドを再実行）`real 0m8.090s`(user 11.812s, sys 0.796s)。
+- 図の枚数: `ls results/S6/20261122T181920Z/flatplate_laminar/fig/*.png | wc -l` = **28**。
+- `--plan` 照合: `plot_case --plan` で 29 エントリ（28 PNG + `violations.csv`）（runner 側の期待図欠落チェックも pass）。
+- `violations.csv` 主な記載: `flatplate2d.cf_x097_rel_tol`/`flatplate2d.cd_rel_tol` は `not_run`（"供給元は 3 章以降"）。`flatplate2d.yplus_max_sst`/`yplus_max_sa` は `not_run`（"層流実行のため乱流 y+ 判定は未実施"）。`wall_distance.*` は `not_run`/`skip`。
+
+#### jet2d_mesh（mesh 系）
+- セル数: **5120**（`results/S6/mesh/jet2d_3levdn.dump.json` の `n_cells`。CSV データ行も 5120）。
+- サイズ: `jet2d_3levdn.rmesh` **961,504 B**、`jet2d_3levdn.dump.json`（meta JSON）**677 B**、`jet2d_3levdn.cells.csv` **550,626 B**（step 再実行で書き換え）。
+- ダンプ時間: `steps/jet2d_mesh` `duration_s=0.05`（再実行。stdout: `cells 5120, interior faces 10080, boundary faces 10560, patches 6` / `wall patches: viscous_solid` / `d_min=0.00100154 d_max=195.342 n_undefined=0`）。
+- 図生成時間: `time` 実測（再実行）`real 0m9.076s`(user 13.133s, sys 0.458s)。
+- 図の枚数: `ls results/S6/20261122T181920Z/jet2d_mesh/fig/*.png | wc -l` = **11**。
+- `--plan` 照合: `--plan` = 12 エントリ（11 PNG + `violations.csv`）。
+- `violations.csv`（判定値は実測）: `wall_distance.mindist_wall_adjacent_floor_ratio_max_dev` measured **3.808064974464287e-14** limit 1e-12 **pass**(n=32)・`wall_distance.mindist_near_interior_p95_rel_err` measured **2.91367152627231e-10** limit 1e-09 **pass**(n=256)・`wall_distance.mindist_near_interior_max_rel_err` measured **2.91367152627231e-10** limit 1e-06 **pass**(n=256)。
+
+### Step 3: 壊れた実行（未収束・残差増大）でも図が出ること（実データ実証）
+
+```
+mkdir -p results/S6/diverge_check
+./build/flat_plate_main --nx 48 --ny 24 --steps 200 --field-out results/S6/diverge_check/field; echo "exit=$?"
+.venv/bin/python programs/tools/plot_case.py --case flatplate_laminar --manifest programs/tools/cases/s6_visualization.toml --stem results/S6/diverge_check/field --out results/S6/diverge_check
+ls results/S6/diverge_check/fig/*.png | wc -l
+```
+
+- 実行: exit=0（中断なし）。stdout: `flat_plate_main: nx=48 ny=24 viscosity=constant flux=roe recon=upwind4 steps=200 local_time=true init_res=1076.598 final_res=21963.188 converged=false aborted=false`。
+- 実測確認: **`final_res (21963.188) > init_res (1076.598)`**（約 20.4 倍の増加）。
+- ダンプ: `results/S6/diverge_check/field.rsfld` **375,740 B** + meta JSON **972 B**。セル数 1152(48×24)・壁面 rows 38。`time` 実測: `real 0m0.213s`(user 0.532s, sys 0.078s)。
+- 図の枚数: `ls results/S6/diverge_check/fig/*.png | wc -l` = **28**（flow ケースの計画集合と同一。1 枚も欠けていない。plot exit 0）。
+
+### Step 4（参考）: `effect_yplus.dat` の y+ 刻みと当方定義の違い
+
+- ファイル: `datasets/benchmarks/nasa_tmr/flatplate2d/FlatPlate_validation/Effect_of_yplus/effect_yplus.dat`。`variables="dmin","y+","C_d","C_{f,x=1.5}"`。ゾーン: "SA, CFL3D" / "SST/SST-V, CFL3D" / "SSG/LRR-RSM-w2012, CFL3D" / "Wilcox2006-klim, CFL3D" / "K-kL-MEAH2015, CFL3D"。
+- 実測刻み（先頭列 `dmin`）: `5.e-7, 1.e-6, 2.e-6, 4.e-6, 8.e-6, 16.e-6, 32.e-6`（いずれのゾーンも同一）。2 列目 `y+`: `0.09 → 0.19 → 0.37 → 0.75/0.74 → 1.50/1.46 → 3.01/2.89 → 6.13/5.80/5.82/5.85/5.86`。
+- 当方定義: `y_plus = d * u_tau * rho / mu_mol`（`d` は A1 壁距離 `WallDistanceField.distance`（セル重心値）、`u_tau = sqrt(tau_w/rho)` は壁面尺度（`WallMeasure`）、`rho` はセル密度、`mu_mol` は分子粘度）— `programs/src/io/field_dump.cpp:284-287` で計算し、ダンプの壁テーブル列 `y_plus` に書き込む（当方実行では 4608 セル・76 壁面で全行が実測値であり、判定未使用）。
+- 違いの要点: 参照ファイルの `y+` 列は TMR の独自刻みデータ（`dmin` 列の系列）であり、当方の `y_plus` とは参照が異なる。また本ファイルは `flatplate2d` 抗力/Cf 比較の参照として未設定（`flatplate2d` に格子が添付されていない）なので、本実証では系統として記録する。
+
+### 実行上の既知の限界（未実施のまま記録）
+- 実格子 flow driver 不在のため、bump2d 級の図は本タスクでは生成されない（未実施であり pass/fail ではない。`docs/superpowers/plans/2026-11-22-field-visualization.md` の Global Constraints: "`.rmesh` を読んで流れを解くケースドライバは本計画で作らない"）。
+- `--cfl` は local time の LU-SGS 経路で実効ゼロ（`docs/superpowers/plans/2026-11-22-field-visualization.md:245`: `--nx 24 --ny 16 --steps 60` で `--cfl` を 1e4〜1e8 に振っても `init_res=613.70919 / final_res=20969.256` がビット一致）。
+- 評価前の例外（例 `--steps -1`）は exit 3・ダンプ不在（`flat_plate_main` の `SolverError` パス。ダンプが存在しないことが正しい振る舞い。空配列を書いてダンプが出たことにはしない）。
+
+### 検査（Step 6）
+- `bash programs/tools/scripts/build.sh`: OK
+- `uvx --from cmake ctest --test-dir build`: **11/11 pass**
+- `bash programs/tools/scripts/test_python.sh -q`: **127 passed / 3 failed**（既知の `programs/tools/test_checksums_format.py` 3 件のみ（`datasets/CHECKSUMS.sha256` トップレベル台帳不在）。変更なし）
+- `uvx ruff@latest check --config programs/tools/pyproject.toml`: 変更ファイル（`programs/tools/plot_case.py`、`processing/case_violations.py`、`scripts/validation_runner.py`）は **0 件**（リポート全体 63 件は既存基準。本タスクでは変更なし）
+- `uvx mypy@latest --ignore-missing-imports` 対象 5 ファイル: **0 件**
+- `python3 /tmp/opencode/s6acq/check_jp3.py . docs/s6_implementation.md STATUS.md openspec/changes/s6-turbulence-2d/tasks.md programs/tools/plot_case.py programs/tools/processing/case_violations.py`: **0 件**

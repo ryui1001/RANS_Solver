@@ -111,3 +111,5 @@
 - [ ] criteria の**残る空欄 2 キー**(後方段差の同一モデル参照差 `reattach_vs_same_model_ref_abs_tol`、MMS `tol_p`)も、実測値から案を作って第 4 回以降に承認を取る。承認されるまで該当比較は skip
 - 承認済みの閾値で 2D 検証を実行 → `acceptance.json` の合格化(第 2 回承認前の空欄 5 キーは skip のまま) → S6 判定を人間へ提出(段階 close は人間の宣言)
 - 3D 段(`s6b-3d-preconditioning`)の OpenSpec change を起案する。内容は 3D 前処理と無言フォールバックの禁止、matvec 軽量化(fp32 複素歩幅・限制子 active set 凍結)、分離連成の Anderson 加速、TMR bump3d の格子系列と criteria 比較
+- [x] 可視化基盤（visualization Tasks 1–9: 解場ダンプ `--field-out` → `field_io.py`/`field_derived.py` 導出 → `case_violations.py` 判定/超過度場 → `plot_case.py` 7 場+超過度マップ+診断図+一覧 → `validation_runner` ケースマニフェストモード）を実データ 2 系組（`flatplate_laminar` flow / `jet2d_mesh`）で実測し、`docs/s6_implementation.md` の「可視化・超過度（2026-11-22）」に実測記録（セル数・サイズ・時間・枚数・発散実行）を完了（2026-11-22）
+- [x] `--field-out` 契約を第 3 章以降の載せ台として固定
