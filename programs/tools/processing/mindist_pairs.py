@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import csv
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
+from processing.field_io import FieldDump
 from processing.mesh_reader import TecplotZone
 
 
@@ -20,6 +23,7 @@ class ClassifiedPairs:
     wall_adjacent: list[dict[str, Any]]
     near_interior: list[dict[str, Any]]
     split_note: str
+    _near_centroids: list[tuple[float, float]] = field(default_factory=list, repr=False)
 
 
 def tmr_cells(zone: TecplotZone) -> list[dict[str, float]]:
@@ -95,6 +99,7 @@ def classify_pairs(
 ) -> ClassifiedPairs:
     near: list[dict[str, Any]] = []
     far: list[dict[str, Any]] = []
+    near_centroids: list[tuple[float, float]] = []
     for tc, oc, _gap in pairs:
         ratio = oc["d"] / tc["d_mean"] if tc["d_mean"] > 0.0 else None
         # 壁接セルの判定量: 参照の床値 Δ(zone 別最小)が第一セル高さ。重心はその半分にある。
@@ -111,6 +116,8 @@ def classify_pairs(
             "rel_gap": abs(oc["d"] - tc["d_mean"]) / max(tc["d_mean"], 1e-30),
         }
         (near if tc["d_mean"] < near_limit else far).append(item)
+        if tc["d_mean"] < near_limit:
+            near_centroids.append((oc["x"], oc["y"]))
 
     if all(oc["n_wall"] >= 0.0 for _, oc, _ in pairs):
         wall_adjacent: list[dict[str, Any]] = [r for r in near if r["n_wall_faces"] >= 1.0]
@@ -119,7 +126,31 @@ def classify_pairs(
     else:
         wall_adjacent, near_interior = [], near
         split_note = "分類不能(CSV に n_wall_faces 列が無い。ダンプを再生成すること)"
-    return ClassifiedPairs(near, far, wall_adjacent, near_interior, split_note)
+    return ClassifiedPairs(near, far, wall_adjacent, near_interior, split_note, near_centroids)
+
+
+def scope_frame(pairs: ClassifiedPairs) -> pd.DataFrame:
+    """分類結果の近傍行だけを当方重心で返す。行順は ``near`` と同じ。
+
+    入力は ``classify_pairs`` の戻り値。既存の報告用行辞書とその丸め座標は変更しない。
+    遠方や分類不能のセルを壁接と見なさず、判定量の式もここには置かない。
+    """
+    columns = ["x", "y", "d_ours", "d_tmr_mean", "d_tmr_floor", "n_wall_faces",
+               "ratio", "ratio_vs_floor_half", "rel_gap", "wall_adjacent"]
+    wall_ids = {id(row) for row in pairs.wall_adjacent}
+    records = [dict(row, x=x, y=y, wall_adjacent=id(row) in wall_ids)
+               for row, (x, y) in zip(pairs.near, pairs._near_centroids, strict=True)]
+    frame = pd.DataFrame(records, columns=columns)
+    frame["wall_adjacent"] = frame["wall_adjacent"].astype(bool)
+    return frame
+
+
+def field_cells(fd: FieldDump) -> list[dict[str, float]]:
+    """flow ダンプの定義済みセルを CSV と同じ対応付け入力へ変換する。"""
+    cells = fd.cells
+    return [{"x": float(cells["x"][i]), "y": float(cells["y"][i]),
+             "d": float(cells["d"][i]), "n_wall": float(cells["n_wall_faces"][i])}
+            for i in range(fd.n_cells) if cells["d_defined"][i] == 1.0]
 
 
 def ratios(rows: list[dict[str, Any]]) -> list[float]:
