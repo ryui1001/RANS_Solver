@@ -65,6 +65,7 @@ inline constexpr std::array<std::string_view, 5> kFieldDumpFaceColumns = {
     "owner", "neighbour", "area_x", "area_y", "area_z"};
 
 // 必須セル列の NaN は拒否する。予約列 k / omega は quiet_NaN のまま保存する。
+// メタ JSON の数値だけは、非有限値（NaN / ±Inf）を null として保存する。
 void write_field_dump(const std::string& stem, const FieldDumpSpec& spec, const FieldDumpInputs& in);
 
 struct FieldDumpFile {

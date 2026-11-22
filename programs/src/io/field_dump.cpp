@@ -119,6 +119,13 @@ std::string json_string(std::string_view value) {
   return os.str();
 }
 
+// メタだけの契約。二進表の NaN 検証・保存には適用しない。
+struct JsonNumber { double value; };
+std::ostream& operator<<(std::ostream& os, JsonNumber number) {
+  if (std::isfinite(number.value)) return os << number.value;
+  return os << "null";
+}
+
 template <class Names>
 void json_names(std::ostream& os, const Names& names) {
   os << '[';
@@ -148,17 +155,18 @@ std::string metadata(const FieldDumpSpec& spec, const FieldDumpInputs& in,
   json_names(os, kFieldDumpWallColumns);
   os << ",\"face\":";
   json_names(os, kFieldDumpFaceColumns);
-  os << "},\n\"freestream\":{\"p_inf\":" << fs.p_inf << ",\"T_inf\":" << fs.T_inf
-     << ",\"rho_inf\":" << fs.rho_inf << ",\"q_inf\":" << fs.q_inf
-     << ",\"gamma\":" << fs.gamma << ",\"R\":" << fs.R << ",\"mu_inf\":" << fs.mu_inf
-     << ",\"nu_inf\":" << fs.nu_inf << ",\"U_inf\":[" << fs.U_inf[0] << ','
-     << fs.U_inf[1] << ',' << fs.U_inf[2] << "]},\n\"run\":{\"steps\":" << run.steps
-     << ",\"initial_residual_l2\":" << run.initial_residual_l2
-     << ",\"final_residual_l2\":" << run.final_residual_l2
+  os << "},\n\"freestream\":{\"p_inf\":" << JsonNumber{fs.p_inf} << ",\"T_inf\":" << JsonNumber{fs.T_inf}
+     << ",\"rho_inf\":" << JsonNumber{fs.rho_inf} << ",\"q_inf\":" << JsonNumber{fs.q_inf}
+     << ",\"gamma\":" << JsonNumber{fs.gamma} << ",\"R\":" << JsonNumber{fs.R}
+     << ",\"mu_inf\":" << JsonNumber{fs.mu_inf} << ",\"nu_inf\":" << JsonNumber{fs.nu_inf}
+     << ",\"U_inf\":[" << JsonNumber{fs.U_inf[0]} << ',' << JsonNumber{fs.U_inf[1]} << ','
+     << JsonNumber{fs.U_inf[2]} << "]},\n\"run\":{\"steps\":" << run.steps
+     << ",\"initial_residual_l2\":" << JsonNumber{run.initial_residual_l2}
+     << ",\"final_residual_l2\":" << JsonNumber{run.final_residual_l2}
      << ",\"converged\":" << run.converged << ",\"aborted\":" << run.aborted
      << ",\"abort_detail\":" << json_string(run.abort_detail)
-     << "},\n\"dump\":{\"residual_l2_of_field\":" << residual_l2
-     << ",\"d_min\":" << wall.d_min << ",\"d_max\":" << wall.d_max
+     << "},\n\"dump\":{\"residual_l2_of_field\":" << JsonNumber{residual_l2}
+     << ",\"d_min\":" << JsonNumber{wall.d_min} << ",\"d_max\":" << JsonNumber{wall.d_max}
      << ",\"n_undefined\":" << wall.n_undefined << ",\"n_wall_faces\":"
      << wall.n_wall_faces << "}\n}\n";
   return os.str();

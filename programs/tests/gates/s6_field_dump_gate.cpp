@@ -177,8 +177,69 @@ void check_corner_distance(const std::string& stem, const rans::IdealGas& gas,
   std::filesystem::remove(stem + ".rsfld.meta.json");
 }
 
+std::string check_aborted_metadata(const std::string& stem, rans::FieldDumpSpec spec,
+                                   rans::FieldDumpInputs in) {
+  using namespace rans;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  spec.fs = {nan, inf, -inf, inf, nan, -inf, nan, inf, {nan, inf, -inf}};
+  spec.run.aborted = true;
+  spec.run.initial_residual_l2 = -inf;
+  spec.run.final_residual_l2 = nan;
+  spec.run.abort_detail = "停止: \"反復\" C:\\logs\\state\n\r\t\b\f";
+  spec.run.abort_detail.append("\0\x01\x1f", 3);
+  WallDistanceField wall = *in.wall;
+  wall.d_min = inf;
+  wall.d_max = -inf;
+  in.wall = &wall;
+  std::vector<Flux5> residual(in.residual.begin(), in.residual.end());
+  residual[0].energy = inf;
+  in.residual = residual;
+  write_field_dump(stem, spec, in);
+  GATE_CHECK(std::filesystem::is_regular_file(stem + ".rsfld"));
+  GATE_CHECK(std::filesystem::is_regular_file(stem + ".rsfld.meta.json"));
+  const auto dump = read_field_dump(stem);
+  const std::string& meta = dump.meta_json;
+  GATE_CHECK(meta.find("\"aborted\":true") != std::string::npos);
+  for (const auto token : {"nan", "inf", "NaN", "Infinity", "-inf", "-Infinity"}) {
+    for (const auto prefix : {":", "[", ","}) {
+      GATE_CHECK(meta.find(std::string(prefix) + token) == std::string::npos);
+    }
+  }
+  for (const auto key : {"p_inf", "T_inf", "rho_inf", "q_inf", "gamma", "R", "mu_inf", "nu_inf",
+                         "initial_residual_l2", "final_residual_l2", "residual_l2_of_field", "d_min", "d_max"}) {
+    GATE_CHECK(meta.find(std::string("\"") + key + "\":null") != std::string::npos);
+  }
+  GATE_CHECK(meta.find("\"U_inf\":[null,null,null]") != std::string::npos);
+  std::cout << "  非有限メタ: final_residual_l2=null, d_min=null, aborted=true、両ファイル保存\n";
+  report("aborted_metadata_nonfinite_null");
+  // 書き手とは独立に、出力文字列の引用・逆斜線・ASCII 制御文字を復号する。
+  const std::string marker = "\"abort_detail\":\"";
+  const auto start = meta.find(marker);
+  GATE_CHECK(start != std::string::npos);
+  std::string decoded;
+  for (std::size_t i = start + marker.size(); meta.at(i) != '"'; ++i) {
+    char c = meta.at(i);
+    GATE_CHECK(static_cast<unsigned char>(c) >= 0x20U);
+    if (c == '\\') {
+      c = meta.at(++i);
+      if (c == 'u') {
+        GATE_CHECK(meta.substr(i + 1, 2) == "00");
+        c = static_cast<char>(std::stoul(meta.substr(i + 3, 2), nullptr, 16));
+        i += 4;
+      } else GATE_CHECK(c == '"' || c == '\\');
+    }
+    decoded.push_back(c);
+  }
+  GATE_CHECK(decoded == spec.run.abort_detail);
+  report("abort_detail_json_escape_roundtrip");
+  std::filesystem::remove(stem + ".rsfld");
+  std::filesystem::remove(stem + ".rsfld.meta.json");
+  return meta;
+}
+
 void write_json(const std::string& path, double field_l2, double solver_l2,
-                const std::string& metadata) {
+                const std::string& metadata, const std::string& aborted_metadata) {
   std::ofstream os(path);
   GATE_CHECK(os.good());
   os << std::setprecision(17)
@@ -189,7 +250,8 @@ void write_json(const std::string& path, double field_l2, double solver_l2,
   }
   os << "\n  ],\n  \"residual_l2_of_field\": " << field_l2
      << ",\n  \"residual_l2_of_solver\": " << solver_l2
-     << ",\n  \"field_meta\": " << metadata << "\n}\n";
+     << ",\n  \"field_meta\": " << metadata
+     << ",\n  \"aborted_meta\": " << aborted_metadata << "\n}\n";
   os.close();
   GATE_CHECK(!os.fail());
 }
@@ -363,6 +425,8 @@ int main(int argc, char** argv) {
     GATE_CHECK(!std::filesystem::exists(invalid_stem + ".rsfld"));
     report("reject_nonfinite_state_and_required_cell_NaN");
 
+    const auto aborted_meta = check_aborted_metadata((dir / "aborted").string(), spec, in);
+
     WallDistance no_wall;
     const WallDistanceField& undefined = no_wall.compute(mesh);
     FieldDumpSpec no_wall_spec = spec;
@@ -413,7 +477,7 @@ int main(int argc, char** argv) {
     GATE_CHECK(rejected);
     report("checksum_corruption");
 
-    if (!json_path.empty()) write_json(json_path, field_l2, solver_l2, dump.meta_json);
+    if (!json_path.empty()) write_json(json_path, field_l2, solver_l2, dump.meta_json, aborted_meta);
     std::filesystem::remove(stem + ".rsfld");
     std::filesystem::remove(stem + ".rsfld.meta.json");
     std::filesystem::remove(dir);
