@@ -5,7 +5,7 @@
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - class rans::ViscousTerm
 //    - accumulate(): F_visc·ΔS = (0, τ·ΔS, (τ·v - q)·ΔS), q = -κ_eff ∇T, λ = -2/3 μ_eff
-//    - wall_measures(), cell_gradient()
+//    - wall_measures(), mu_mol(), mu_t(), cell_gradient()
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.1, §6.2, §7.1
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.3
@@ -37,6 +37,8 @@ class ViscousTerm {
                   BoundarySet& bcs, ResidualWorkspace& ws);
 
   const std::vector<WallMeasure>& wall_measures() const { return wall_measures_; }
+  const std::vector<double>& mu_mol() const { return mu_mol_; }
+  const std::vector<double>& mu_t() const { return mu_t_; }
   const std::vector<double>& mu_eff() const { return mu_eff_; }
   const std::vector<double>& kappa_eff() const { return kappa_eff_; }
   void cell_gradient(long long cell, double gu[3], double gv[3],
