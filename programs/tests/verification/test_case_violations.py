@@ -110,8 +110,11 @@ def test_invalid_criteria_does_not_silently_skip(tmp_path: Path, body: str) -> N
         cv.load_thresholds(path)
 
 
-def test_mesh_case_does_not_plan_field_figures() -> None:
-    planned = cv.planned_figures(MESH_CASE, cv.load_thresholds(CRITERIA))
+def test_mesh_case_does_not_plan_field_figures(tmp_path: Path) -> None:
+    reference = tmp_path / "mindist.dat"
+    reference.touch()  # 計画は参照の実在だけを見る。実測は別テストで固定する。
+    case = replace(MESH_CASE, references={"mindist": reference})
+    planned = cv.planned_figures(case, cv.load_thresholds(CRITERIA))
     assert "fig/00_criteria_overview.png" in planned
     assert "violations.csv" in planned
     assert not [p for p in planned if any(s in p for s in ("mach", "cp", "yplus", "wall_cf",
@@ -121,7 +124,7 @@ def test_mesh_case_does_not_plan_field_figures() -> None:
     assert len(planned) == len(set(planned))
 
 
-def test_flow_plans_fields_diagnostics_and_only_available_mindist_maps() -> None:
+def test_flow_plans_fields_diagnostics_and_only_available_mindist_maps(tmp_path: Path) -> None:
     flow = replace(MESH_CASE, kind="flow", references={})
     planned = cv.planned_figures(flow, cv.load_thresholds(CRITERIA))
     for i, field in enumerate(("mach", "cp", "speed", "grad_p_norm", "vorticity_z",
@@ -132,7 +135,9 @@ def test_flow_plans_fields_diagnostics_and_only_available_mindist_maps() -> None
     assert "fig/violation_flatplate2d.yplus_max_sa_margin.png" in planned
     assert not [p for p in planned if "mindist" in p]
     assert not [p for p in planned if "reattach_vs_same_model_ref_abs_tol" in p]
-    with_ref = cv.planned_figures(replace(flow, references=MESH_CASE.references),
+    reference = tmp_path / "mindist.dat"
+    reference.touch()  # 計画は参照の実在だけを見る。実測は別テストで固定する。
+    with_ref = cv.planned_figures(replace(flow, references={"mindist": reference}),
                                  cv.load_thresholds(CRITERIA))
     assert f"fig/violation_{WALL_KEY}_mask.png" in with_ref
     with pytest.raises(ValueError):
@@ -247,3 +252,65 @@ def test_flow_mindist_uses_dump_cell_centroids(tmp_path: Path) -> None:
     classified = cv.case_mindist_pairs(flow)
     assert classified is not None
     assert scope_frame(classified)["x"].tolist() == [0.50000001, 1.50000001]
+
+
+@pytest.mark.parametrize("kind", ["mesh", "flow"])
+@pytest.mark.parametrize("reference_state", ["absent", "directory"])
+def test_declared_missing_mindist_reference_plans_no_maps(
+    tmp_path: Path, kind: str, reference_state: str,
+) -> None:
+    """参照の宣言だけでは図を要求しない。ディレクトリも参照ファイルではない。"""
+    case = _case(tmp_path)
+    reference = tmp_path / "missing.dat"
+    if reference_state == "directory":
+        reference.mkdir()
+    case = replace(case, kind=kind, references={"mindist": reference})
+    planned = cv.planned_figures(case, cv.load_thresholds(CRITERIA))
+    assert not [p for p in planned if "violation_" in p and "mindist" in p]
+    assert "fig/00_criteria_overview.png" in planned
+    assert "violations.csv" in planned
+
+
+def test_declared_missing_mindist_reference_is_not_run(tmp_path: Path) -> None:
+    """入力 CSV があっても参照不在なら、未承認や合格とは区別して未実施にする。"""
+    case = replace(_case(tmp_path), references={"mindist": tmp_path / "missing.dat"})
+    assert case.stem.is_file()
+    assert cv.case_mindist_pairs(case) is None
+    measured = cv.mindist_measurements(case)
+    assert measured == {}
+    for key in (WALL_KEY, P95_KEY, MAX_KEY):
+        assert cv.status_of(key, cv.load_thresholds(CRITERIA), measured.get(key)) == "not_run"
+        assert cv.not_run_note(case, key) == "mindist 参照データなし"
+        assert cv.local_field(None, key) is None
+
+
+def test_mindist_reference_readiness_switches_plan_and_measurement_together(tmp_path: Path) -> None:
+    """実在→不在→実在で、図・測定・局所量の供給が同時に切り替わる。"""
+    from processing.mindist_pairs import scope_frame
+
+    case = _case(tmp_path)
+    thresholds = cv.load_thresholds(CRITERIA)
+    planned = cv.planned_figures(case, thresholds)
+    maps = [p for p in planned if "violation_" in p and "mindist" in p]
+    assert len(maps) == 6
+    measured = cv.mindist_measurements(case)
+    assert set(measured) == {WALL_KEY, P95_KEY, MAX_KEY}
+    classified = cv.case_mindist_pairs(case)
+    assert classified is not None
+    assert cv.local_field(None, WALL_KEY, mindist_pairs=scope_frame(classified)) is not None
+
+    reference = case.references["mindist"]
+    saved_reference = reference.rename(tmp_path / "saved_reference.dat")
+    absent_plan = cv.planned_figures(case, thresholds)
+    assert not [p for p in absent_plan if "violation_" in p and "mindist" in p]
+    assert cv.mindist_measurements(case) == {}
+    assert cv.case_mindist_pairs(case) is None
+    assert cv.local_field(None, WALL_KEY) is None
+    assert cv.not_run_note(case, WALL_KEY) == "mindist 参照データなし"
+
+    saved_reference.rename(reference)
+    assert cv.planned_figures(case, thresholds) == planned
+    assert cv.mindist_measurements(case) == measured
+    restored = cv.case_mindist_pairs(case)
+    assert restored is not None
+    assert cv.local_field(None, WALL_KEY, mindist_pairs=scope_frame(restored)) is not None

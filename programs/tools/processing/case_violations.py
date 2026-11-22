@@ -172,8 +172,14 @@ def local_field(
     return None
 
 
+def _reference_ready(case: CaseSpec, name: str) -> bool:
+    """参照が宣言され、そのパスが実在するファイルであるときだけ使用可能とする。"""
+    reference = case.references.get(name)
+    return reference is not None and reference.is_file()
+
+
 def planned_figures(case: CaseSpec, thresholds: dict[str, float | None]) -> list[str]:
-    """ケースが供給する場の族を選び、出力先からの相対パスを返す。入力ファイルは読まない。"""
+    """出力先からの相対パスを返す。参照の実在だけ確認し、ファイルの内容は読まない。"""
     if case.kind not in ("mesh", "flow"):
         raise ValueError(f"未知のケース種別です: {case.kind}")
     figures = ["fig/00_criteria_overview.png", "violations.csv"]
@@ -185,7 +191,7 @@ def planned_figures(case: CaseSpec, thresholds: dict[str, float | None]) -> list
             continue
         if case.kind == "mesh" and not key.startswith("wall_distance."):
             continue
-        if "mindist_" in key and "mindist" not in case.references:
+        if "mindist_" in key and not _reference_ready(case, "mindist"):
             continue
         if spec.figure in ("map_both", "map_margin"):
             figures.append(f"fig/violation_{key}_margin.png")
@@ -199,10 +205,8 @@ def planned_figures(case: CaseSpec, thresholds: dict[str, float | None]) -> list
 def not_run_note(case: CaseSpec, key: str, *, fd: FieldDump | None = None) -> str:
     """一覧用の未実施理由。参照欠落とモデル不一致を status とは別に伝える。"""
     quantity = REGISTRY[key].quantity
-    if "mindist_" in key:
-        ref = case.references.get("mindist")
-        if ref is None or not ref.is_file():
-            return "mindist 参照データなし"
+    if "mindist_" in key and not _reference_ready(case, "mindist"):
+        return "mindist 参照データなし"
     if fd is not None and quantity.startswith("yplus_"):
         model = str(fd.meta.get("turbulence_model", "")).lower()
         if model in ("", "none", "laminar"):
@@ -220,10 +224,10 @@ def case_mindist_pairs(case: CaseSpec) -> ClassifiedPairs | None:
     """
     if case.kind not in ("mesh", "flow"):
         raise ValueError(f"未知のケース種別です: {case.kind}")
-    reference = case.references.get("mindist")
     source = case.stem if case.kind == "mesh" else Path(f"{case.stem}.rsfld")
-    if reference is None or not reference.is_file() or not source.is_file():
+    if not _reference_ready(case, "mindist") or not source.is_file():
         return None
+    reference = case.references["mindist"]
     thresholds = load_thresholds(case.criteria)
     near_limit = thresholds["wall_distance.mindist_nearwall_d_tmr_max"]
     if near_limit is None:
