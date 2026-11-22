@@ -670,14 +670,18 @@ def test_case_exit_nonzero_still_checks_figures(tmp_path: Path, monkeypatch) -> 
     """計算が失敗しても plot_cmd は走る（壊れた実行ほど図が要る）。"""
 
 def test_manifest_case_skip_makes_no_figures(tmp_path: Path, monkeypatch) -> None:
-    """格子・参照不在で case が skip なら figures_<case> も skip（図を作らない）。"""
+    """宣言済み inputs が無ければ case は skip で figures_<case> も skip（図を作らない）。"""
 
 def test_summary_lists_figure_paths(tmp_path: Path) -> None:
     """summary.md に図への相対パスが並ぶ。"""
 ```
 
+skip の起動条件は「宣言済み外部入力（後述の `inputs` / `references`）の不在」だけである。
+stem 生成物（flow: `<stem>.rsfld`、mesh: `stem` の CSV）は `cmd` が作る出力なので
+実行前に存在検査してはならず、`cmd` に埋まったパスを文字列探索して入力を推定してもならない。
+
 - [ ] **Step 2**: `bash programs/tools/scripts/test_python.sh -k manifest -q` および `-k figures -q` → FAIL
-- [ ] **Step 3**: manifest ローダと `run_cases()` を追加する（既存 STEPS 実行経路は触らない）。`plot_cmd` は manifest 側で上書き可能にしてテストから差し込めるようにする（既定は `[sys.executable, "programs/tools/plot_case.py", "--case", <name>, "--manifest", <manifest>, "--out", <out>/<case>]`。`--out` を付けないと図検査が見る `out/<case>/` に図が置かれず実モードで常に fail になるため、既定に含めるのが正しい。Task 8 実装時の裁定）。checks の ID は `figures_<case>`。
+- [ ] **Step 3**: manifest ローダと `run_cases()` を追加する（既存 STEPS 実行経路は触らない）。skip は宣言済み外部入力（`inputs` / `references`）が無い場合だけとし、`cmd` が作る stem 生成物は実行前に見ない。`inputs` は `[[case]]` 表内の任意キー（文字列パスの配列）で、`[case.references]` より前に置く（後ろに置くと references 側のキーとして解釈される。Task 7 の並び退行の教訓）。`cmd` 実行後（失敗・タイムアウトを含む）は従来どおり無条件に `plot_cmd` を走らせ、図検査の直前で stem 生成物を検査する。生成物が無ければ `figures_<case>` を fail（detail に「計算コマンド実行後も解場生成物 … が無い」を明記。図欠け fail とは別枠）、`cmd` がマニフェストに無いケースは生成手段が無いので skip（生成物も無い場合は detail にその旨を明記。`plot_case.planned()` 自体も `cmd` を要する）。`plot_cmd` は manifest 側で上書き可能にしてテストから差し込めるようにする（既定は `[sys.executable, "programs/tools/plot_case.py", "--case", <name>, "--manifest", <manifest>, "--out", <out>/<case>]`。`--out` を付けないと図検査が見る `out/<case>/` に図が置かれず実モードで常に fail になるため、既定に含めるのが正しい。Task 8 実装時の裁定）。checks の ID は `figures_<case>`。
 - [ ] **Step 4**: `bash programs/tools/scripts/test_python.sh -q` → 追加テスト PASS、既存 PASS、既知 3 件のみ FAIL
 - [ ] **Step 5**: ruff / mypy 0 件 → commit `feat(s6): validation_runner にケースマニフェストモード（図の欠けを fail 化）`
 
@@ -707,8 +711,9 @@ Expected: `verdict=pass`、`measured=3.808e-14 / 2.914e-10 / 2.914e-10`（2026-1
 - [ ] **Step 2**: 実解ケースを走らせて図を出す
 
 ```bash
-.venv/bin/python programs/tools/scripts/validation_runner.py --cases programs/tools/cases/s6_visualization.toml
-ls results/S6/flatplate_laminar/fig/ | wc -l && ls results/S6/jet2d_mesh/fig/ | wc -l
+.venv/bin/python programs/tools/scripts/validation_runner.py --cases programs/tools/cases/s6_visualization.toml --results-dir results/S6
+ls -d results/S6/*/flatplate_laminar/fig results/S6/*/jet2d_mesh/fig
+ls results/S6/*/flatplate_laminar/fig/*.png | wc -l && ls results/S6/*/jet2d_mesh/fig/*.png | wc -l
 ```
 Expected: 両ケースの `fig/` に期待図集合が揃い、run.json の `figures_flatplate_laminar` と `figures_jet2d_mesh` が pass
 

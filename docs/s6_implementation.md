@@ -389,7 +389,7 @@ mkdir -p results/S6/flatplate_laminar
 .venv/bin/python programs/tools/scripts/validation_runner.py --cases programs/tools/cases/s6_visualization.toml --results-dir results/S6
 ```
 
-- プレダンプ（runner の入力前置チェック `Path("results/S6/flatplate_laminar/field.rsfld").is_file()` を満たすため。dump 書き手は親ディレクトリを作らない): exit 0。stdout: `flat_plate_main: nx=96 ny=48 viscosity=constant flux=roe recon=upwind4 steps=120 local_time=true init_res=3045.079 final_res=54733.49 converged=false aborted=false`。`time` 実測: `real 0m0.436s`(user 4.986s, sys 0.253s)。
+- ダンプの実測（旧セマンティクスでは runner の入力前置チェック `Path("results/S6/flatplate_laminar/field.rsfld").is_file()` を満たすための手作業だったが、現行セマンティクスではこのダンプはケースの `cmd` が生成するため前置作業は不要。dump 書き手は親ディレクトリを作らない): exit 0。stdout: `flat_plate_main: nx=96 ny=48 viscosity=constant flux=roe recon=upwind4 steps=120 local_time=true init_res=3045.079 final_res=54733.49 converged=false aborted=false`。`time` 実測: `real 0m0.436s`(user 4.986s, sys 0.253s)。
 - runner: exit 0。`overall=pass_with_skips`。run directory `results/S6/20261122T181920Z`。
 - runner step: `steps/flatplate_laminar` pass(exit 0, `duration_s=0.43`（再ダンプ）)・`steps/jet2d_mesh` pass(exit 0, `duration_s=0.05`（再ダンプ）)。
 - run.json: `figures_flatplate_laminar` **pass**("期待図集合を揃えた(図 29 件)")・`figures_jet2d_mesh` **pass**("期待図集合を揃えた(図 12 件)")。
@@ -441,7 +441,7 @@ ls results/S6/diverge_check/fig/*.png | wc -l
 ### 検査（Step 6）
 - `bash programs/tools/scripts/build.sh`: OK
 - `uvx --from cmake ctest --test-dir build`: **11/11 pass**
-- `bash programs/tools/scripts/test_python.sh -q`: **127 passed / 3 failed**（既知の `programs/tools/test_checksums_format.py` 3 件のみ（`datasets/CHECKSUMS.sha256` トップレベル台帳不在）。変更なし）
+- `bash programs/tools/scripts/test_python.sh -q`: **127 passed / 3 failed**（既知の `programs/tests/verification/test_checksums_format.py` 3 件のみ（`datasets/CHECKSUMS.sha256` トップレベル台帳不在）。変更なし）
 - `uvx ruff@latest check --config programs/tools/pyproject.toml`: 変更ファイル（`programs/tools/plot_case.py`、`processing/case_violations.py`、`scripts/validation_runner.py`）は **0 件**（リポート全体 63 件は既存基準。本タスクでは変更なし）
 - `uvx mypy@latest --ignore-missing-imports` 対象 5 ファイル: **0 件**
 - `python3 /tmp/opencode/s6acq/check_jp3.py . docs/s6_implementation.md STATUS.md openspec/changes/s6-turbulence-2d/tasks.md programs/tools/plot_case.py programs/tools/processing/case_violations.py`: **0 件**

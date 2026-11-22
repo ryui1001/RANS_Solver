@@ -15,9 +15,12 @@ JSON(run.json)/ CSV(checks.csv, steps.csv)/ Markdown(summary.md) で書き出す
 全体判定(overall)は steps と checks の両方の status から計算する。
 fail が 1 つでもあれば overall=fail で終了コード 1。それ以外は 0。
 
---cases <manifest.toml>(cases TOML モード): ケース入力(stem・参照)が無ければ
-steps/<case> と figures_<case> は skip(図も作らない)、計算は実行(失敗しても
-図検査は実施)、期待図集合(plot_case.planned)の不足は figures_<case> を
+--cases <manifest.toml>(cases TOML モード): 宣言済みの外部入力(inputs・references)が
+無ければ steps/<case> と figures_<case> は skip(図も作らない)。stem 生成物
+(flow: <stem>.rsfld、mesh: stem の CSV)は cmd が作るものなので実行前に検査しない。
+cmd(失敗・タイムアウトを含む)の実行後に plot_cmd を走らせ、図検査の直前で
+生成物を検査する。生成物が無ければ figures_<case> を fail(cmd が無いケースは
+skip)。期待図集合(plot_case.planned)の不足も figures_<case> を
 fail(欠けた図 1 枚でも skip・pass にしない)。
 """
 
@@ -226,10 +229,13 @@ def _rel(path: Path) -> str:
 
 
 def run_cases(manifest: Path, out: Path, log_dir: Path) -> tuple[list[dict], list[dict]]:
-    """cases TOML モード: ケース入力(stem・参照)が無ければ steps/<case> と
-    figures_<case> は skip、計算は実行(失敗でも図検査は実施)、期待図集合
-    (plot_case.planned)の不足は figures_<case> を fail(欠けた図 1 枚でも
-    skip・pass にしない)。戻り値: (steps, 図検査レコード)。"""
+    """cases TOML モード: 宣言済みの外部入力が無ければ steps/<case> と
+    figures_<case> は skip。stem 生成物(flow: <stem>.rsfld、mesh: stem の CSV)は
+    cmd が作るため実行前に検査しない。cmd(失敗・タイムアウトを含む)の実行後に
+    plot_cmd を走らせ、図検査の直前で生成物を検査して無ければ figures_<case> を
+    fail(cmd が無いケースは skip)。期待図集合(plot_case.planned)の不足も
+    figures_<case> を fail(欠けた図 1 枚でも skip・pass にしない)。
+    戻り値: (steps, 図検査レコード)。"""
     log_dir.mkdir(parents=True, exist_ok=True)
     plot_case = _import_plot_case()
     data = tomllib.loads(manifest.read_text(encoding="utf-8"))
@@ -238,13 +244,10 @@ def run_cases(manifest: Path, out: Path, log_dir: Path) -> tuple[list[dict], lis
     for case in data["case"]:
         name = case["name"]
         stem = Path(case["stem"])
+        product = Path(f"{stem}.rsfld") if case["kind"] == "flow" else stem
+        inputs = [Path(p) for p in case.get("inputs", [])]
         references = {k: Path(v) for k, v in case.get("references", {}).items()}
-        missing = []
-        if case["kind"] == "flow":
-            if not Path(f"{stem}.rsfld").is_file():
-                missing.append(f"{stem}.rsfld")
-        elif not stem.is_file():
-            missing.append(str(stem))
+        missing = [str(p) for p in inputs if not p.is_file()]
         missing += [str(references[k]) for k in sorted(references)
                     if not references[k].is_file()]
         if missing:
@@ -254,9 +257,24 @@ def run_cases(manifest: Path, out: Path, log_dir: Path) -> tuple[list[dict], lis
             checks.append({"id": f"figures_{name}", "file": _rel(out / name),
                            "status": "skip", "detail": detail})
             continue
+
+        cmd = case.get("cmd")
+        if cmd is None:
+            # 生成手段が無い(plot_case.planned も cmd を要する)=正直な skip
+            detail = "cmd がマニフェストに無いため計算は実行しない"
+            if not product.is_file():
+                detail += f"、計算コマンド実行後も解場生成物 {product} が無い"
+            detail += "ので skip"
+            steps.append({"name": f"steps/{name}", "status": "skip", "exit_code": None,
+                          "duration_s": 0.0, "log": "", "detail": detail})
+            checks.append({"id": f"figures_{name}", "file": _rel(out / name),
+                           "status": "skip", "detail": detail})
+            continue
+
+        # cmd 実行(生成物の有無はここでは判定しない)
         t0 = dt.datetime.now(dt.UTC)
         try:
-            proc = subprocess.run(case["cmd"], cwd=ROOT, capture_output=True, text=True,
+            proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
                                   timeout=case["timeout_s"], check=False)
             rc, stdout, stderr, detail = proc.returncode, proc.stdout, proc.stderr, ""
         except subprocess.TimeoutExpired:
@@ -269,10 +287,11 @@ def run_cases(manifest: Path, out: Path, log_dir: Path) -> tuple[list[dict], lis
                 detail = f"終了コード {rc}"
         dur = (dt.datetime.now(dt.UTC) - t0).total_seconds()
         (log_dir / f"steps/{name}").parent.mkdir(parents=True, exist_ok=True)
-        log = _write_log(log_dir, f"steps/{name}", case["cmd"], rc, stdout, stderr)
+        log = _write_log(log_dir, f"steps/{name}", cmd, rc, stdout, stderr)
         steps.append({"name": f"steps/{name}", "status": "pass" if rc == 0 else "fail",
                       "exit_code": rc, "duration_s": round(dur, 2), "log": log,
                       "detail": detail})
+
         # 図検査: 計算が失敗しても必ず実施(壊れた実行ほど図が要る)
         case_out = out / name
         plot_cmd = case.get("plot_cmd") or [
@@ -286,14 +305,18 @@ def run_cases(manifest: Path, out: Path, log_dir: Path) -> tuple[list[dict], lis
             p_rc = None
         planned_set = plot_case.planned(name, manifest)
         missing_fig = sorted(p for p in planned_set if not (case_out / p).is_file())
-        if p_rc != 0 or missing_fig:
-            parts = []
-            if p_rc != 0:
-                parts.append(f"図生成終了コード {p_rc}"
-                             if p_rc is not None else "図生成のタイムアウト/実行不能")
-            if missing_fig:
-                parts.append("期待図が不足: " + ", ".join(missing_fig))
-            f_status, f_detail = "fail", "; ".join(parts) or "図集合不一致"
+        # 図検査の直前で cmd が作る生成物を確認する(実行前の存在検査はしない)
+        product_ready = product.is_file()
+        parts: list[str] = []
+        if not product_ready:
+            parts.append(f"計算コマンド実行後も解場生成物 {product} が無い")
+        if p_rc != 0:
+            parts.append(f"図生成終了コード {p_rc}"
+                         if p_rc is not None else "図生成のタイムアウト/実行不能")
+        if missing_fig:
+            parts.append("期待図が不足: " + ", ".join(missing_fig))
+        if parts:
+            f_status, f_detail = "fail", "; ".join(parts)
         else:
             f_status = "pass"
             f_detail = f"期待図集合を揃えた(図 {len(planned_set)} 件)"

@@ -16,6 +16,7 @@ cmd = ["./build/rmesh_field_dump", "--mesh", "results/S6/mesh/jet2d_3levdn.rmesh
        "--out", "results/S6/mesh/jet2d_3levdn.cells.csv", "--wall", "viscous_solid",
        "--json", "results/S6/mesh/jet2d_3levdn.dump.json"]
 timeout_s = 300
+inputs = ["results/S6/mesh/jet2d_3levdn.rmesh"]
 
 [case.references]
 mindist = "datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat"
