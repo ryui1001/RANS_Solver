@@ -1,7 +1,7 @@
 # turbulence_2d(S6: 2D 乱流閉包 SA / k-omega SST)合否基準
-# 2026-11-21 人間承認(第 1 回 部分承認 + 第 2 回 曲壁 1 項目)+ 2026-11-22 第 3 回承認
-# (壁距離の残り 2 項目。うち mindist 判定は同日実測で式が無効と判明し skip へ戻した)。
-# 空欄は backstep 同一モデル参照・mms.tol_p と mindist 判定 5 キー(不使用 2・第 4 回承認待ち 3)。
+# 2026-11-21 人間承認(第 1 回 部分承認 + 第 2 回 曲壁 1 項目)+ 2026-11-22 第 3 回・第 4 回承認
+# (壁距離。第 3 回で作った mindist 判定式は実測で無効と判明し、第 4 回で判定量を作り直した)。
+# 空欄は backstep 同一モデル参照・mms.tol_p と、不使用に残した mindist 判定の旧キー群。
 # 承認の扱いは [approval_decisions] と [pending_second_approval] を参照
 schema_version = 1
 status = "approved"
@@ -19,6 +19,7 @@ approved_by = "inui (human chat 2026-11-21)"
 approved_utc = "2026-11-21T10:01:06Z"
 second_round_utc = "2026-11-21T14:06:52Z"   # 第 2 回承認(曲壁の壁距離 1 項目のみ)
 third_round_utc = "2026-11-21T15:39:39Z"    # 第 3 回承認(壁距離の残り 2 項目のみ)
+fourth_round_utc = "2026-11-22T04:34:44Z"   # 第 4 回承認(mindist 判定 3 キー。判定量を作り直した)
 basis = """
 【導出手順】criteria/README.md「閾値の定め方」に沿う。
  (1) 参照側の不確かさ = 同一格子レベルでの TMR 公式コード間ばらつき(CFL3D ↔ FUN3D)
@@ -124,8 +125,27 @@ basis = """
  本ファイルの content_sha256 は第 3 回反映後に再生成した。第 1 回承認時の本文ハッシュは
  commit 921af65 まで、第 2 回反映後の 4dd219f4… は commit ba0c4d0 までのファイルに残る。
  AI はこの承認記録を自分で変更しない(criteria-protection)。
+
+【第 4 回承認記録(2026-11-22 chat JST 13:34・mindist 判定 3 キーのみ)】
+ 承認した内容([thresholds.wall_distance] の壁接/非接の 3 キー):
+  mindist_wall_adjacent_floor_ratio_max_dev = 1.0e-12   壁に接する第一層セル(32 件)
+  mindist_near_interior_p95_rel_err        = 1.0e-9    壁に接しない近傍セル(256 件)
+  mindist_near_interior_max_rel_err        = 1.0e-6    同上(単発の大外れを許さない条項)
+ 判定量の作り直し(第 3 回承認の式に代える):
+  壁接セルは 4 節点平均ではなく、mindist.dat 内に定義された床値 Δ(zone 別の節点 d の最小値)
+  へ向けて比較する。判定量は max |d_ours/(Δ/2) - 1|。実測 max 3.808e-14(第 3 回承認の式で
+  大外れになった後端隅の 1 件も含む)。4 節点平均を使う従来の形では同じセルが 9.283e-03 に
+  なっていたため、比較量の選択で参照側の節点刻みを除去した(例外リストや除外セルは作らない)。
+  手順値(2 倍上切り)は 1e-13。FMA・libm 差で偽 FAIL を出さないよう 1 桁見て 1.0e-12。
+ 非接セルは |ratio-1| の p95 <= 1.0e-9(実測 p95 = max = 2.914e-10。手順値そのもの)と
+  max <= 1.0e-6 の 2 条件。第 3 回承認の「判定帯 1e-3 を越える割合 <= 1%」は、実測 0 件なのに
+  大外れ 2 件分の予算を作るため**廃止**(mindist_outlier_band は不使用)。
+ 人間から「ゆるくないか」と指摘を受けて締めた結果で、第 3 回承認の 1.0e-6(手順値 1e-9 より
+ 3 桁ゆるい)と 1%(実測 0 件)は使わない。遠方(n=4832)を判定対象にしない扱いは第 3 回承認どおり。
+ 承認時刻: chat 2026-11-22T04:34:44Z(JST 13:34)。content_sha256 は本反映後に再生成した。
+ AI はこの承認記録を自分で変更しない(criteria-protection)。
 """
-content_sha256 = "713c5774f54753ea24320c3b0bc3c64631651cec8c2b33e93b4d8e95d74d5cec"
+content_sha256 = "85ace1398f6aaebbe834d95b897ca135f19a280fd88c450c9ecba21164eeffb5"
 
 [dataset_roles]
 # 各 ID の役割と、比較に使う参照ファイル(パスは datasets/benchmarks/ からの相対)
@@ -135,8 +155,8 @@ nasa_tmr_backstep2d = "2DBFS 後方段差。第 3 例。はく離あり・実測
 nasa_tmr_coflowingjet2d = "VERIF/2DCJ。壁距離の公式参照 mindist.dat(節点値, 3 zone, 3 段階下格子)"
 
 # ── 1. 壁距離(A1)。導出手順 a) 解析形状 Gate b) 実格子 Gate c) 初測値の 2 倍上切り → 人間承認 ──
-# a) は 2026-11-22 第 3 回承認で確定。b) は同じ承認で作った判定式が実測で無効と判明し、
-# 壁接/非接を分けた 3 キーの第 4 回承認を依頼中(下記と basis を読む)。
+# a) は 2026-11-22 第 3 回承認で確定。b) は同じ承認の判定式が実測で無効と判明し、壁接/非接で
+# 判定量その物を変えた 3 キーを 2026-11-22 第 4 回承認で確定した(下記と basis を読む)。
 # 曲壁の判定は 2026-11-21 第 2 回承認で確定済みのまま。
 [thresholds.wall_distance]
 # a) 構造格子(平板 d=y、上下 2 壁 d=min(y, Ly-y)、直墙角 d=min(x, y)、幾何級数伸縮格子)の
@@ -179,18 +199,21 @@ mindist_nearwall_p95_rel_err = ""            # 不使用(壁接/非接 mix で�
 mindist_nearwall_outlier_frac_max = ""       # 不使用(同上)
 # 判定範囲の定義(承認内容の一部であり閾値ではない。壁接/非接に分けた後もそのまま使う):
 mindist_nearwall_d_tmr_max = 0.05            # TMR 側 4 節点平均 d < これを「壁直上の局所セル」へ
-mindist_outlier_band = 1.0e-3                # |ratio-1| > これ のセルを外れとして数える
-# 第 4 回承認を依頼中の 3 キー(2026-11-22 実測に基づく案。承認まで空欄 = 判定 skip):
-#   壁接セル(第一層)は |ratio-0.5| の最大値で見る。実測 max 9.283e-03(31/32 は 2e-14 以下、
-#     最大は上記の後端隅 1 セル)→ 案 2×9.283e-03 = 1.9e-02 を 0.02 へ上切り。
-mindist_wall_adjacent_gap_vs_half_max = ""   # 未決(第 4 回承認)
-#   壁に接しない近傍セルは 4 節点平均が重心値の近似として成立する。実測 n=256 で
-#     |ratio-1| の p95 = max = 2.914e-10、判定帯 1e-3 を越えるセルは 0 件。
-#     → 案 p95 <= 1.0e-06(第 3 回承認で承認済みの同一値。実測より 4 桁緩いのは CSV 経由の
-#        丸めと再現実行差で偽 FAIL を出さないためで、実測へ合わせて緩めた値ではない)、
-#        外れ割合 <= 0.01(同上。実測 0 件。角の実挙動 1 件を許す余裕として 256 件中 2 件)。
-mindist_near_interior_p95_rel_err = ""       # 未決(第 4 回承認)
-mindist_near_interior_outlier_frac_max = ""  # 未決(第 4 回承認)
+mindist_outlier_band = ""                    # 不使用(第 4 回承認で『帯を越える割合』の条項を廃止)
+# 第 4 回承認(2026-11-22 chat JST 13:34)で確定。壁接と非接で判定量その物を変える:
+#   壁接セル(第一層 32 件)は 4 節点平均が参照側の節点刻みに汚されるので、ファイル内に
+#     定義された床値 Δ(zone 別の節点 d の最小値)へ向けて比較する。判定量は
+#     max |d_ours/(Δ/2) - 1|。実測 max 3.808e-14(後端隅の 1 件も含む。4 節点平均を使った
+#     従来の形では同じセルが 9.283e-03 になり、全員 ratio 0.5 側へ並ぶ)。導出手順値は
+#     2 倍上切りで 1e-13。FMA・libm 差で偽 FAIL を出さないよう 1 桁見て 1.0e-12。
+mindist_wall_adjacent_floor_ratio_max_dev = 1.0e-12
+#   壁に接しない近傍セル(256 件)は 4 節点平均が重心値の近似として成立する範囲。判定量は
+#     |ratio-1| の p95 と最大値の 2 条件。実測は p95 = max = 2.914e-10(p50 2.127e-11)。
+#     p95 の 1.0e-09 は導出手順どおり(2 倍して上切り: 2 x 2.914e-10 = 5.8e-10 -> 1e-9)。
+#     最大値 1.0e-06 を別条項にしたのは、p95 だけだと 256 件中 12 件を巨大な外れにしても
+#     通るため(第 3 回承認の『割合 <= 1%』は、実測 0 件なのに大外れの予算を作るので廃止)。
+mindist_near_interior_p95_rel_err = 1.0e-9
+mindist_near_interior_max_rel_err = 1.0e-6
 #   遠方(TMR 4 節点平均 >= 0.05)は定義差が支配的なため分布記録のみで判定しない(承認済み)。
 #   実測(2026-11-22・jet2d_3levdn 5120 セル・wall=viscous_solid 32 面):
 #     壁接   n=32   ratio median 0.5000000000000067  |ratio-0.5| max 9.283e-03
@@ -260,7 +283,7 @@ grid_files = "CGNS は倍精度で読む。bump2d=quad 1409x641、flatplate=quad
 operating = "条件は各 benchmarks README の確定値。bump2d: M=0.2, Re=3e6。平板: M=0.2, Re=5e6(L=2)。後方段差: Re_theta=5000 (Re_H≈36000、旧版 50000 は訂正済み)"
 turb_inflow = "bump2d SST: k=9e-9 a_inf^2, omega=1e-6 rho_inf a_inf^2/mu_inf, mu_t/mu_inf=0.009。平板 SST 基準: k=9e-9 a^2=1.125 U^2/Re_L, omega=125 U/L。SA: nu_tilde_inf/nu_inf=3.0。design.md D9 と同一値を用いる"
 wall = "壁関数なし低 Re 形のみ。k_wall=0, omega_wall=10*6nu/(beta1*(Delta d1)^2)。壁距離は『セル中心から最近傍壁面』1 種類"
-wall_distance_def = "当ソルバの壁距離はセル中心から最近傍壁面(面中心のみ使用)。曲壁の判定基準は格子自身の境界面への厳密距離で |d-d_mesh_wall|/h_local <= 0.25。mindist.dat との比較は TMR 側を 4 節点平均へ寄せて当方の重心値と 1 対 1 対応させ、壁直上(TMR 4 節点平均 d < 0.05)だけを判定、遠方は分布記録のみ(2026-11-22 第 3 回承認)。壁直上は rmesh_field_dump の n_wall_faces で壁接/非接へ分け、壁接セルは ratio=0.5(参照側が壁面上節点に床値を入れるため)、非接セルは |ratio-1| で見る。判定キーは第 4 回承認待ちで skip"
+wall_distance_def = "当ソルバの壁距離はセル中心から最近傍壁面(面中心のみ使用)。曲壁の判定基準は格子自身の境界面への厳密距離で |d-d_mesh_wall|/h_local <= 0.25。mindist.dat との比較は壁直上(TMR 4 節点平均 d < 0.05)のみ判定し、遠方は分布記録のみ。壁直上は n_wall_faces で壁接/非接へ分け、壁接セルは節点平均を使わずファイル内の床値 Δ(zone 別最小値)へ向けて max |d/(Δ/2)-1| を判定、非接セルは |ours/tmr_mean-1| の p95 と最大値を判定する(2026-11-22 第 4 回承認)"
 sampling = "Cp/Cf は壁面、抗力係数は TMR の Sref/Cref 定義に合わせる。Cp は cp_orig と Cp=0 へ移した列のどちらと比較したかを結果 JSON に明記"
 convergence = "比較前に反復残余が初期値に対し 3 桁以上低下し、かつ直近 100 step の基準量の増減 < 1e-5 を満たした実行だけを対象とする(満たさない実行は skip+理由)"
 model_pairing = "SA は SA 参照へ、SST(1994) は SST 参照へ。参照が無いモデルとの突き合わせは診断のみで pass 判定に使わない"
