@@ -1,8 +1,9 @@
 // ============================================================================
 // ① 役割 (Role):
-//    SA(Spalart-Allmaras) 閉包・源項の統合 Gate。Golden 値・渦粘性の非負性・
+//    SA(Spalart-Allmaras) 閉包・源項・乱流 BC の統合 Gate。Golden 値・渦粘性の非負性・
 //    均一流での適合性（s=Λ=0）・未定義壁距離の拒否・f_t2 破壊寄与に加え、
-//    破壊項の陰線形化（clip 前値の有界性）と D4 クリップの非負性を検査する。
+//    厳格単調減少する陰線形化（二重計上修正後の契約）・D4 クリップの非負性、
+//    および壁 0 / 入口 ν̂/ν=3 / 遠方保存の BC 配線を検査する。
 // ② 主な公開 API・数式 (Public API & Equations):
 //    SaModel::f_v1 / f_v2 / f_w、compute_eddy_viscosity、evaluate。
 //    χ = ν̂/ν、μ_t = ρν̂f_v1、κ_t = c_p μ_t/Pr_t、
@@ -44,7 +45,7 @@
 //    → 5.932311334467643 0.2193820031572029 0.586685813618526
 //      0.8060678167757289 -2.433 3.2390678167757287
 // ③ 対応する設計書セクション (Design Reference):
-//    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 6
+//    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 6 / Task 8
 //    - openspec/changes/s6-turbulence-2d/design.md
 // ============================================================================
 #include <algorithm>
@@ -53,6 +54,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -64,6 +67,7 @@
 #include "rans/mesh/wall_distance.hpp"
 #include "rans/turb/sa_model.hpp"
 #include "rans/turb/scalar_transport.hpp"
+#include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
 
 namespace {
@@ -179,6 +183,27 @@ double sa_reference_dt_c(const rans::Mesh& mesh, const rans::Primitive& w, doubl
 // クリップは step の最後にかかるので、発散・負化の検出にはこの clip 前値を見る。
 double preclip_update(double nu_old, double dt, double s, double lambda) {
   return (nu_old + dt * s) / (1.0 + dt * lambda);
+}
+
+// 平板チャネルの下面壁に対する解析壁距離 d = y_centroid を全セルへ埋める。
+// 下面（ymin）だけが壁なので、セル中心の y 座標がそのまま壁面への垂直距離。
+rans::WallDistanceField flatplate_wall_distance(const rans::Mesh& mesh) {
+  rans::WallDistanceField field;
+  field.n_cells = mesh.n_cells;
+  field.distance.resize(static_cast<std::size_t>(mesh.n_cells));
+  field.defined.assign(static_cast<std::size_t>(mesh.n_cells), 1);
+  field.d_min = std::numeric_limits<double>::max();
+  field.d_max = 0.0;
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    const double d = mesh.cell_centroid[3 * static_cast<std::size_t>(c) + 1];
+    field.distance[static_cast<std::size_t>(c)] = d;
+    field.d_min = std::min(field.d_min, d);
+    field.d_max = std::max(field.d_max, d);
+  }
+  field.n_undefined = 0;
+  field.n_wall_faces = static_cast<long long>(mesh.find_patch("wall")->face_ids.size());
+  field.check_finite_positive("flatplate_wall_distance");
+  return field;
 }
 
 void write_json(const std::string& path) {
@@ -478,6 +503,211 @@ int main(int argc, char** argv) {
       GATE_CHECK(kappa_t[0] >= 0.0);
       std::cout << std::setprecision(17) << "  clip mu_t=" << mu_t[0] << '\n';
       report("sa_clip_no_negative");
+    }
+
+    // 8. SA 値での壁 BC 配線: 壁 patch の face 外部値 0、壁接セル ν̂ > 0・流束 0。
+    //    符号導出（実装の face_flux = (conv_o + diff)φ_o + (conv_e − diff)·ext）:
+    //      u = v = 0 → mdot = 0 → conv_o = conv_e = 0；
+    //      壁 patch 登録 → active_bc = 1 → diff = coef > 0；
+    //      TurbWallZeroBc → ext = 0；
+    //      ⇒ face_flux = coef·ν̂_o > 0、residual[o] += face_flux > 0。
+    //    正符号は「壁へ引かれる向き（拡散流出）」を表す。residual_l2 は絶対値なので、
+    //    上式で組み立てた符号付き面流束が正であることも同時に検査する。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbBcSet set;
+      set.add("ymin", std::make_unique<TurbWallZeroBc>());  // 下面を壁にする
+      transport.set_bc(&set);
+      TurbField field;
+      field.resize(nc, 1);
+      const double nu = 1.5;                  // μ_mol/ρ
+      const double nu_hat = 3.0 * nu;         // SA の入口比 ν̂/ν = 3
+      field.scalar(0)[0] = nu_hat;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 0.0, 0.0);  // 流束ゼロ
+      const std::vector<double> mu_mol(nc, nu);
+      const auto res = transport.residual_l2(field, prim, mu_mol);
+
+      const double coef = (nu + 0.5 * (nu_hat + 0.0)) / SaModel::kSigma / 0.5;
+      const double signed_flux = (0.0 + coef) * nu_hat + (0.0 - coef) * 0.0;
+      std::cout << std::setprecision(17)
+                << "  wall zero face signed flux=" << signed_flux
+                << " residual L2=" << res[0] << '\n';
+      GATE_CHECK(signed_flux > 0.0);  // 壁への拡散流出（符号規約どおり正）
+      GATE_CHECK(std::abs(res[0] - signed_flux) < 1.0e-12);
+      report("sa_bc_wall_zero_face");
+    }
+
+    // 9. SA 値での入口 BC 配線: ν = 1.5 に対して ν̂_ext = ratio·ν = 3·1.5 = 4.5。
+    //    1×1×1 セル・u=1 → xmin 面は流入 mdot = −1、xmax 面は流出 mdot = +1（未登録 preserve）。
+    //    φ_o = 1 とし、xmin の ext = 4.5 を使って面流束を手計算し残差と突き合わせる。
+    //      coef_in = (ν + (φ_o+ext)/2)/σ · A/d_o = (1.5+2.75)/(2/3)·1/0.5 = 12.75
+    //      F_xmin = (0+12.75)·1 + (−1−12.75)·4.5 = −49.125
+    //      F_xmax = mdot·φ_o = +1（preserve は ext=owner で拡散寄与が相殺）
+    //      ⇒ residual[0] = −49.125 + 1 = −48.125、residual_l2 = 48.125
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbBcSet set;
+      set.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
+      transport.set_bc(&set);
+      const TurbBc* inlet = set.find("xmin");
+      GATE_CHECK(inlet != nullptr);
+      GATE_CHECK(inlet->face_value(0.0, 1.5) == 4.5);  // ビット一致
+      GATE_CHECK(inlet->face_value(0.0, 2.5) == 7.5);  // ν に比例
+
+      TurbField field;
+      field.resize(nc, 1);
+      field.scalar(0)[0] = 1.0;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const std::vector<double> mu_mol(nc, 1.5);
+      const auto res = transport.residual_l2(field, prim, mu_mol);
+      const double expected = 48.125;
+      std::cout << std::setprecision(17)
+                << "  inlet ratio 3 residual L2=" << res[0]
+                << " expected=" << expected << '\n';
+      GATE_CHECK(std::abs(res[0] - expected) < 1.0e-12);
+      report("sa_bc_inlet_ratio_3");
+    }
+
+    // 10. SA 値での遠方 BC 配線: 流出 patch の外部値が owner 値とビット一致。
+    //     TurbPreserveBc::face_value(interior, ν) は interior をそのまま返す。
+    //     収差の入った double でもビット一致することを確認する。
+    //     残差経由でも確認: x 流入は inlet(ext=4.5)、x 流出は preserve(ext=φ_o=1)。
+    //       F_xmin = 12.75·1 + (−1−12.75)·4.5 = −49.125（ケース 9 と同じ）
+    //       F_xmax = (1+7.5)·1 + (0−7.5)·1 = +1 = mdot·φ_o
+    //       ⇒ residual_l2 = 48.125。ext が 1 でなければこの値にならない。
+    {
+      TurbPreserveBc preserve;
+      const double odd = 0.1 + 0.2;  // 2 進で丸められた値（ビット一致の検証用）
+      GATE_CHECK(preserve.face_value(odd, 1.5) == odd);
+      GATE_CHECK(std::signbit(preserve.face_value(-0.0, 0.0)));  // 符号ビットも保持
+
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      TurbField field;
+      field.resize(nc, 1);
+      field.scalar(0)[0] = 1.0;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const std::vector<double> mu_mol(nc, 1.5);
+
+      TurbBcSet registered;
+      registered.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
+      registered.add("xmax", std::make_unique<TurbPreserveBc>());
+      ScalarTransport tp(mesh, gas, dist);
+      tp.set_bc(&registered);
+      const auto res_registered = tp.residual_l2(field, prim, mu_mol);
+
+      TurbBcSet unregistered;  // xmax を未登録のままにしても preserve と同じ
+      unregistered.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
+      ScalarTransport tu(mesh, gas, dist);
+      tu.set_bc(&unregistered);
+      const auto res_unregistered = tu.residual_l2(field, prim, mu_mol);
+
+      std::cout << std::setprecision(17)
+                << "  farfield preserve residual L2=" << res_registered[0]
+                << " unregistered=" << res_unregistered[0] << '\n';
+      GATE_CHECK(std::abs(res_registered[0] - 48.125) < 1.0e-12);
+      GATE_CHECK(res_registered[0] == res_unregistered[0]);  // ビット一致
+      report("sa_bc_farfield_preserve");
+    }
+
+    // 11. 平板チャネルのスモーク: 自作 20×10 直交メッシュ（下面 wall・左 inlet・
+    //     右/上 farfield・z 面は未登録=preserve）。SaModel を TransportSource に使い、
+    //     壁距離は下面 y 距離の解析値、prim は一様、coupled なしで輸送 20 step。
+    //     単調性の厳密定義: 同一 x 列で壁（下）から遠ざかるほど ν̂ が単調非減少
+    //       ν̂(i, j) ≤ ν̂(i, j+1)（i=列、j=行、j=0 が壁接）。
+    //      壁 ν̂=0 → 入口値へ回復する境界層形状を表す（等価でない列も許す）。
+    //     「壁接セル」= 最下列 j=0 のセル（wall パッチはその下面）。
+    //     「入口列」 = 最上流列 i=0 の内部セル（inlet パッチはその左面）。
+    //     検査: 全セル有限・各列で単調非減少・壁接行の最大 < 入口列の最大。
+    {
+      constexpr int kNx = 20;
+      constexpr int kNy = 10;
+      BoxSpec spec{.nx = kNx, .ny = kNy, .nz = 1,
+                   .lx = 2.0, .ly = 1.0, .lz = 1.0,
+                   .patch_names{"inlet", "farfield", "wall", "farfield", "side", "side"}};
+      const Mesh mesh = BoxMeshGenerator(spec).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      GATE_CHECK(nc == static_cast<std::size_t>(kNx * kNy));
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = flatplate_wall_distance(mesh);
+      const double nu = 1.5;                    // ν = μ_mol/ρ
+      const double nu_inlet = 3.0 * nu;         // 入口 ν̂/ν = 3 → 4.5
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+
+      TurbBcSet bc;
+      bc.add("inlet", std::make_unique<TurbInletRatioBc>(3.0));
+      bc.add("wall", std::make_unique<TurbWallZeroBc>());
+      bc.add("farfield", std::make_unique<TurbPreserveBc>());
+      // "side"（z 面）は未登録 → preserve。
+
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), nu_inlet);
+      const SaModel model(field, dist);
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_source(&model);
+      transport.set_bc(&bc);
+      const ScalarTransportSpec smoke_spec;  // 既定 cfl = 5.0
+      for (int k = 0; k < 20; ++k) {
+        transport.step(field, prim, std::vector<double>(nc, nu), smoke_spec);
+      }
+
+      const std::span<const double> nu_hat = field.scalar(0);
+      // セル ID = i + nx·j（nx, ny は小さい正の定数なので size_t 演算で安全）。
+      const auto cell_index = [kNx](int i, int j) -> std::size_t {
+        return static_cast<std::size_t>(i) + static_cast<std::size_t>(kNx) *
+                                                 static_cast<std::size_t>(j);
+      };
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(std::isfinite(nu_hat[c]));
+        GATE_CHECK(nu_hat[c] >= 0.0);
+      }
+      // 列別の最小・最大（壁接 j=0 → 遠方 j=kNy−1 の順）を出力する。
+      for (int i = 0; i < kNx; i += 4) {
+        double lo = nu_hat[cell_index(i, 0)];
+        double hi = nu_hat[cell_index(i, 0)];
+        for (int j = 1; j < kNy; ++j) {
+          const double v = nu_hat[cell_index(i, j)];
+          lo = std::min(lo, v);
+          hi = std::max(hi, v);
+        }
+        std::cout << std::setprecision(17)
+                  << "  column " << i << ": min=" << lo << " max=" << hi << '\n';
+      }
+
+      // 単調非減少: 各列 i について j を増やす（壁から離れる）と ν̂ は減らない。
+      for (int i = 0; i < kNx; ++i) {
+        for (int j = 0; j + 1 < kNy; ++j) {
+          GATE_CHECK(nu_hat[cell_index(i, j)] <= nu_hat[cell_index(i, j + 1)]);
+        }
+      }
+      // 壁接セル < 入口列。入口列は i=0 の全内部セル、壁接行は j=0 の全セル。
+      double wall_row_max = 0.0;
+      double inlet_col_max = 0.0;
+      for (int i = 0; i < kNx; ++i) {
+        wall_row_max = std::max(wall_row_max, nu_hat[cell_index(i, 0)]);
+      }
+      for (int j = 0; j < kNy; ++j) {
+        inlet_col_max = std::max(inlet_col_max, nu_hat[cell_index(0, j)]);
+      }
+      std::cout << std::setprecision(17)
+                << "  wall row max=" << wall_row_max
+                << " inlet column max=" << inlet_col_max << '\n';
+      GATE_CHECK(wall_row_max < inlet_col_max);
+      report("sa_flatplate_channel_smoke");
     }
 
     if (!json_path.empty()) write_json(json_path);
