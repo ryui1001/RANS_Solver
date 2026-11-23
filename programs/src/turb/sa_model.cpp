@@ -4,8 +4,9 @@
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - f_v1/f_v2/f_w: temp1.tex Eq.(22),(5),(7),(6) を χ=0 と χ→∞ で安定な形に変形。
 //    - compute_eddy_viscosity: μ_t = ρν̂f_v1(χ)、κ_t = c_p μ_t/Pr_t。
-//    - evaluate: P = c_b1(1−f_t2)Ŝν̂、D = c_w1 f_w(ν̂/d)²、
-//      s = P − D + c_b2/σ|∇ν̂|²、Λ = c_w1 f_w ν̂_old/d²。
+//    - evaluate: P = c_b1(1−f_t2)Ŝν̂、
+//      s = P − [c_w1 f_w − c_b1/κ²·f_t2](ν̂_old/d)² + c_b2/σ|∇ν̂|²、
+//      Λ = c_w1 f_w ν̂_old/d²（temp1.tex Eq.(1) の破壊括弧。f_t2 は生成側なので明示）。
 //      Ŝ≤0 では r=0 として 0/0 を回避する（tmr_pages noteonrunning の趣旨）。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 6
@@ -114,13 +115,19 @@ void SaModel::evaluate(const TransportCellContext& ctx, double& s_out,
   const double r = std::min(10.0, nh / (s_hat * kappa2_d2)) * active;
 
   const double cw1_fw = kCw1 * f_w(r);  // Eq.(6),(7),(16)
-  // temp1.tex Eq.(1): 生成 c_b1(1−f_t2)Ŝν̂、破壊 c_w1 f_w(ν̂/d)²、
-  // 勾配項 c_b2/σ·|∇ν̂|²（∇ν̂² は ctx.grad_nu_hat2 で供給済み）。
+  // temp1.tex Eq.(1): 生成 c_b1(1−f_t2)Ŝν̂、破壊括弧
+  // [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)²、勾配項 c_b2/σ·|∇ν̂|²。
+  // f_t2 の寄与は符号上プラス（生成側）なので明示源へ入れ、ν̂_old で凍結する。
   const double production = kCb1 * (1.0 - ft2) * s_hat_raw * nh;
-  const double destruction = cw1_fw * (nh / d) * (nh / d);
-  s_out = production - destruction + (kCb2 / kSigma) * ctx.grad_nu_hat2;
+  const double nu_hat_over_d = nh / d;
+  const double q = nu_hat_over_d * nu_hat_over_d;
+  const double destruction = cw1_fw * q;
+  const double ft2_contribution = (kCb1 / (kKappa * kKappa)) * ft2 * q;
+  s_out = production - destruction + ft2_contribution +
+          (kCb2 / kSigma) * ctx.grad_nu_hat2;
 
-  // 破壊項を陰化: D ≈ Λ·ν̂_new。f_w と ν̂_old は step 入口の 1 回評価で凍結する。
+  // 破壊の主項だけを陰化: D ≈ Λ·ν̂_new。f_w と ν̂_old は step 入口の 1 回評価で凍結。
+  // +c_b1/κ²·f_t2(ν̂_old/d)² は正寄与なので対角へ入れず（不安定化防止）、s_out 側に残す。
   d_implicit_out = cw1_fw * nh / d2;
 }
 

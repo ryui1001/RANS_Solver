@@ -1,12 +1,13 @@
 // ============================================================================
 // ① 役割 (Role):
 //    SA(Spalart-Allmaras) 閉包・源項の統合 Gate。Golden 値・渦粘性の非負性・
-//    均一流での適合性（s=Λ=0）・未定義壁距離の拒否を検査する。
+//    均一流での適合性（s=Λ=0）・未定義壁距離の拒否・f_t2 破壊寄与を検査する。
 // ② 主な公開 API・数式 (Public API & Equations):
 //    SaModel::f_v1 / f_v2 / f_w、compute_eddy_viscosity、evaluate。
 //    χ = ν̂/ν、μ_t = ρν̂f_v1、κ_t = c_p μ_t/Pr_t、
-//    Ŝ = Ω + ν̂f_v2/(κ²d²)、P = c_b1(1−f_t2)Ŝν̂、D = c_w1 f_w(ν̂/d)²、
-//    s = P − D + c_b2/σ·|∇ν̂|²、Λ = c_w1 f_w ν̂_old/d²（出典: temp1.tex）。
+//    Ŝ = Ω + ν̂f_v2/(κ²d²)、P = c_b1(1−f_t2)Ŝν̂、
+//    s = P − [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)² + c_b2/σ·|∇ν̂|²、
+//    Λ = c_w1 f_w ν̂_old/d²（出典: temp1.tex Eq.(1) の破壊括弧）。
 //    定数リテラルは temp1.tex の式から次の Python で算出した（g=10 は二分法で r を解く）:
 //    python3 -c 'import math
 //    cb1=0.1355; sigma=2/3; cb2=0.622; kappa=0.41; cw2=0.3; cw3=2.0; cv1=7.1
@@ -22,6 +23,21 @@
 //    print(cw1,fv1(1.0),fv2(1.0),fw(1.0),fw(10.0),r10)'
 //    → 3.2390678167757287 0.0027862060510823023 0.0027784646759894116
 //      1.0 2.005153357418275 1.7551907980755832
+//    f_t2 破壊寄与ケース（χ=ν̂=ν=d=r=1、Ω は r=1 となるよう選択）の定数算出:
+//    python3 -c 'import math
+//    cb1=0.1355; cb2=0.622; sigma=2/3; kappa=0.41; cw2=0.3; cw3=2.0
+//    cv1=7.1; ct3=1.2; ct4=0.5; cw1=cb1/kappa**2+(1+cb2)/sigma
+//    fv1=lambda x: 1/(1+(cv1/x)**3) if x>0 else 0.0
+//    fv2=lambda x: 1-x/(1+x*fv1(x)); ft2=lambda x: ct3*math.exp(-ct4*x*x)
+//    fw=lambda g: g*((1+cw3**6)/(g**6+cw3**6))**(1/6)
+//    chi=1.0; nh=1.0; d=1.0; r=1.0
+//    s_hat=nh/(r*kappa**2*d**2); omega=s_hat-nh*fv2(chi)/(kappa**2*d**2)
+//    fw_1=fw(r+cw2*(r**6-r)); q=(nh/d)**2
+//    prod=cb1*(1-ft2(chi))*s_hat*nh
+//    s_full=prod-cw1*fw_1*q+(cb1/kappa**2)*ft2(chi)*q
+//    s_simple=prod-cw1*fw_1*q
+//    print(omega,s_full,s_simple,s_full-s_simple,cw1*fw_1*nh/d**2)'
+//    → 5.932311334467643 -2.433 -3.019685813618526 0.586685813618526 3.2390678167757287
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 6
 //    - openspec/changes/s6-turbulence-2d/design.md
@@ -244,6 +260,37 @@ int main(int argc, char** argv) {
       const WallDistanceField defined = make_defined_dist(1);
       GATE_CHECK(!rejects([&] { (void)SaModel(field, defined); }));
       report("sa_undefined_wall_distance_throws");
+    }
+
+    // 5. temp1.tex Eq.(1) の破壊括弧 [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)² を実際に見る。
+    //    χ = ν̂/ν = 1、ν̂ = d = 1、r = 1（クリップ前）とし、Ω を r=1 となるよう選ぶ。
+    //    f_t2(1)=0.7278367916551601 なので簡略式（f_t2 なし）との差は 0.5867 で明確。
+    //    Λ は簡略式と同じ c_w1 f_w ν̂_old/d²（正寄与を対角へ入れない）であることも検査。
+    {
+      TurbField field;
+      field.resize(1, 1);
+      const WallDistanceField dist = make_defined_dist(1, 1.0);
+      const SaModel model(field, dist);
+      TransportCellContext ctx;
+      ctx.nu_hat = 1.0;
+      ctx.d_wall = 1.0;
+      ctx.nu = 1.0;
+      ctx.rho = 1.0;
+      ctx.omega = 5.932311334467643;  // s_hat = ν̂/(rκ²d²) となる値（冒頭 Python で算出）
+      ctx.grad_nu_hat2 = 0.0;
+      double s = 0.0;
+      double lambda = 0.0;
+      model.evaluate(ctx, s, lambda);
+      const double expected_full = -2.433;
+      const double expected_simple = -3.019685813618526;
+      std::cout << std::setprecision(17)
+                << "  f_t2 s=" << s << " (full=" << expected_full
+                << ", no f_t2=" << expected_simple << ") lambda=" << lambda << '\n';
+      GATE_CHECK(std::abs(s - expected_full) < 1.0e-14);
+      GATE_CHECK(std::abs(s - expected_simple) > 1.0e-6);
+      GATE_CHECK(std::abs(expected_full - expected_simple) > 1.0e-6);
+      GATE_CHECK(std::abs(lambda - 3.2390678167757287) < 1.0e-14);
+      report("sa_destruction_ft2");
     }
 
     if (!json_path.empty()) write_json(json_path);
