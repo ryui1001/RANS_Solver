@@ -110,6 +110,10 @@ class ScalarTransport {
   // （2026-11-23 裁定: 残差と LU-SGS 線形化で同一作用素とする。元記述の「LS 勾配の算術面平均」は
   // 陰化と不整合になるため不採用。LS 勾配は源項の |∇ν̂|² のみに使う）。
   // step 直後に clip_min(0.0)（クリップ形のみ・D4）。
+  // （2026-11-23 Task 4 での観測・裁定: 既定 cfl=5 では面別対流 CFL が約 cfl/2 で、
+  // 非一様摂動に対し 2 sweep の対称 GS が発散し得る。Task 9（--turb sa 平板）は対流優勢で
+  // 必ず当たるため、Task 9 着手前にスカラー LU-SGS の sweep 分割を修正し、一様流 u=100 の
+  // Gate ケースで有界性を示すこと。暗黙作用素 A=D+L+U その物は変えない（分割のみ変更））
   void step(TurbField& field, std::span<const Primitive> prim,
             std::span<const double> mu_mol, const ScalarTransportSpec& spec);
   // 体積重み L2（workspace.cpp:137-156 と同じ重み・スカラー版）。収束判定が読む。
@@ -192,6 +196,9 @@ class CoupledSolver {
   CoupledSolver(Solver& mean_flow, ScalarTransport& transport);
   // 外側: 平均流 run（mu_t は残差評価ごとに現在の ν̂ から再計算される既存配線）→
   // 輸送 step × transport_steps_per_outer（平均流凍結）→ 両残差で収束判定。
+  // 収束条件: 平均流収束済み かつ |L_k − L_{k−1}|/max(|L_1|, ε) < transport_rel_tol。
+  // （2026-11-23 裁定: 分母は初回外側反復の残差 L_1。前回値を分母にすると残差の
+  // 幾何減衰で変化率がほぼ定数になり判定が機能しない）
   // field.n_scalars()==0 は平均流のみ（層流パス）。収束しなくても例外は投げず
   // converged=false と履歴を返す（Review Focus #5）。
   CoupledReport run(StateField& states, TurbField& field,
