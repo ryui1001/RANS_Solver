@@ -380,7 +380,7 @@ Spalart–Allmaras（SA、1 式）と k-ω SST（Menter 1994、TMR 命名 SSTm�
 
 #### ③ 実装範囲と対象外
 1. 壁距離（2D）: 構造格子は解析幾何で厳密、非構造は壁面交点探索＋内挿。定義は「セル中心から最近傍壁面」の 1 種類に固定。外部参照は `coflowingjet2d/mindist.dat`（節点値）。
-2. 乱流輸送系の部品 API（輸送変数 n = 1 / 2 を同一配線で扱う）と、閉包 map への乱流場供給。面・セルループ内に分岐を作らない。
+2. 乱流輸送系の部品 API（輸送変数 n = 1 / 2 を同一配線で扱う）と、閉包 map への乱流場供給。面・セルループ内に分岐を作らない。実装現状は記憶 layout が n=2 対応（スカラー主）で、輸送 step はスカラー 0 のみを通る。n=2 の配線完成は SST（6 章）まで残る（`docs/s6_implementation.md` 4 章）。
 3. SA: 生成・破壊項の陰処理、負値対策はクリップ形の 1 種類のみ（SA-neg は使わない）、壁 $\tilde\nu=0$・入口 $\tilde\nu/\nu=3$・遠方境界。
 4. SST: $k$・$\omega$ 輸送 2 本＋交差拡散項＋F1/F2 ブレンディング。壁境界は $k_{wall}=0$、$\omega_{wall}=10\cdot 6\nu/(\beta_1(\Delta d_1)^2)$。生成項リミッタは 1994 頁の $\min(\mathcal{P},\,20\beta^*\rho\omega k)$。
 5. 検証: 乱流 MMS の設計次数、conformability、層流極限、ZPG 平板の $u^+$–$y^+$、bump2d、後方段差、SA⇔SST 交差検証。
