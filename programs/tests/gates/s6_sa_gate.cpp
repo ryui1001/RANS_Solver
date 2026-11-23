@@ -7,8 +7,10 @@
 //    SaModel::f_v1 / f_v2 / f_w、compute_eddy_viscosity、evaluate。
 //    χ = ν̂/ν、μ_t = ρν̂f_v1、κ_t = c_p μ_t/Pr_t、
 //    Ŝ = Ω + ν̂f_v2/(κ²d²)、P = c_b1(1−f_t2)Ŝν̂、
-//    s = P − [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)² + c_b2/σ·|∇ν̂|²、
+//    s_out = P + c_b1/κ²·f_t2·q + c_b2/σ·|∇ν̂|²（q=(ν̂_old/d)²）、
 //    Λ = c_w1 f_w ν̂_old/d²（出典: temp1.tex Eq.(1) の破壊括弧）。
+//    破壊 D は陰項 −Λ·ν̂_new が全権表現（2026-11-24 裁定）。s_out へ −D を入れると
+//    定常不動点で有効源が P−2D になり、陰化/明示の対照が原理的に成立しなかった。
 //    定数リテラルは temp1.tex の式から次の Python で算出した（g=10 は二分法で r を解く）:
 //    python3 -c 'import math
 //    cb1=0.1355; sigma=2/3; cb2=0.622; kappa=0.41; cw2=0.3; cw3=2.0; cv1=7.1
@@ -35,10 +37,12 @@
 //    s_hat=nh/(r*kappa**2*d**2); omega=s_hat-nh*fv2(chi)/(kappa**2*d**2)
 //    fw_1=fw(r+cw2*(r**6-r)); q=(nh/d)**2
 //    prod=cb1*(1-ft2(chi))*s_hat*nh
-//    s_full=prod-cw1*fw_1*q+(cb1/kappa**2)*ft2(chi)*q
-//    s_simple=prod-cw1*fw_1*q
-//    print(omega,s_full,s_simple,s_full-s_simple,cw1*fw_1*nh/d**2)'
-//    → 5.932311334467643 -2.433 -3.019685813618526 0.586685813618526 3.2390678167757287
+//    ft2c=(cb1/kappa**2)*ft2(chi)*q
+//    s_new=prod+ft2c                      # 新契約（破壊 D は陰項へ）
+//    s_old=prod-cw1*fw_1*q+ft2c            # 旧契約（比較用・二重計上）
+//    print(omega,prod,ft2c,s_new,s_old,cw1*fw_1*nh/d**2)'
+//    → 5.932311334467643 0.2193820031572029 0.586685813618526
+//      0.8060678167757289 -2.433 3.2390678167757287
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 6
 //    - openspec/changes/s6-turbulence-2d/design.md
@@ -118,15 +122,18 @@ std::vector<rans::Primitive> uniform_prim(long long n_cells, double rho, double 
   return prim;
 }
 
-// 明示処理版のテスト用源項。SaModel の s はそのまま使い、陰係数 Λ だけを 0 にする
-// （製品コードの SaModel / ScalarTransport は一切変更しない）。
+// 全明示版のテスト用源項。新契約の s（P + f_t2' + grad）へ −Λ·ν̂_old = −D を戻し、
+// 陰係数を 0 にした旧来の全明示形 s = P − D + f_t2' + grad を返す。
+// （製品コードの SaModel / ScalarTransport は一切変更しない。）
 class ExplicitSaSource final : public rans::TransportSource {
  public:
   explicit ExplicitSaSource(const rans::TransportSource& inner) : inner_(inner) {}
   // NOLINTBEGIN(bugprone-easily-swappable-parameters): インタフェース固定の署名
   void evaluate(const rans::TransportCellContext& ctx, double& s_out,
                 double& d_implicit_out) const override {
-    inner_.evaluate(ctx, s_out, d_implicit_out);
+    double lambda = 0.0;
+    inner_.evaluate(ctx, s_out, lambda);
+    s_out -= lambda * std::max(0.0, ctx.nu_hat);  // Λ·ν̂_old = D を明示側へ戻す
     d_implicit_out = 0.0;
   }
   // NOLINTEND(bugprone-easily-swappable-parameters)
@@ -319,10 +326,12 @@ int main(int argc, char** argv) {
       report("sa_undefined_wall_distance_throws");
     }
 
-    // 5. temp1.tex Eq.(1) の破壊括弧 [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)² を実際に見る。
+    // 5. temp1.tex Eq.(1) の f_t2 寄与を新契約で見る。
     //    χ = ν̂/ν = 1、ν̂ = d = 1、r = 1（クリップ前）とし、Ω を r=1 となるよう選ぶ。
-    //    f_t2(1)=0.7278367916551601 なので簡略式（f_t2 なし）との差は 0.5867 で明確。
-    //    Λ は簡略式と同じ c_w1 f_w ν̂_old/d²（正寄与を対角へ入れない）であることも検査。
+    //    新契約の s_out = P + (c_b1/κ²)f_t2 q + c_b2/σ|∇ν̂|²（D は陰項 −Λν̂_new へ）。
+    //    不動点の有効源 s − Λν̂ = 0.8060678167757289 − 3.2390678167757287 = −2.433
+    //    が旧 s_out と一致し、temp1.tex Eq.(1) を再現することも同時に検査する。
+    //    Λ は f_t2 on/off で不変（c_w1 f_w ν̂_old/d²）であること。
     {
       TurbField field;
       field.resize(1, 1);
@@ -338,24 +347,26 @@ int main(int argc, char** argv) {
       double s = 0.0;
       double lambda = 0.0;
       model.evaluate(ctx, s, lambda);
-      const double expected_full = -2.433;
-      const double expected_simple = -3.019685813618526;
+      const double expected_new = 0.8060678167757289;       // P + f_t2 寄与
+      const double expected_no_ft2 = 0.2193820031572029;    // P のみ
+      const double lambda_expected = 3.2390678167757287;
       std::cout << std::setprecision(17)
-                << "  f_t2 s=" << s << " (full=" << expected_full
-                << ", no f_t2=" << expected_simple << ") lambda=" << lambda << '\n';
-      GATE_CHECK(std::abs(s - expected_full) < 1.0e-14);
-      GATE_CHECK(std::abs(s - expected_simple) > 1.0e-6);
-      GATE_CHECK(std::abs(expected_full - expected_simple) > 1.0e-6);
-      GATE_CHECK(std::abs(lambda - 3.2390678167757287) < 1.0e-14);
+                << "  f_t2 s=" << s << " (with f_t2=" << expected_new
+                << ", P only=" << expected_no_ft2 << ") lambda=" << lambda
+                << " effective=" << (s - lambda * ctx.nu_hat) << '\n';
+      GATE_CHECK(std::abs(s - expected_new) < 1.0e-14);
+      GATE_CHECK(std::abs(s - expected_no_ft2) > 1.0e-6);  // f_t2 寄与が見える
+      GATE_CHECK(std::abs(expected_new - expected_no_ft2) > 1.0e-6);
+      GATE_CHECK(std::abs(lambda - lambda_expected) < 1.0e-14);
+      // 陰項込みの有効源は旧 s_out（= −2.433）と一致 = temp1.tex Eq.(1)。
+      GATE_CHECK(std::abs((s - lambda * ctx.nu_hat) - (-2.433)) < 1.0e-14);
       report("sa_destruction_ft2");
     }
 
     // 6. SA 破壊項の陰線形化: 単一合成セル・d=2e-3・ν̂=1・流束 0・cfl=1e3 で 10 step。
-    //    実測（docs/s6_implementation.md 4.2 節）では Λdt≈4.5e7 で破壊が支配的になり、
-    //    陰化版・明示版とも 1 step 目に ν̂=0 へクリップされる。負化・発散は clip 前の
-    //    更新値に現れる: 陰化版は |ν̂|≲ν̂_old に抑えられるが、明示版は O(Λdt·ν̂_old)
-    //    へ発散する。この「clip 前値の有界性」を陰化の効きとして検査する。
-    //    また step 後の ν̂ は有限・非負・非増加（0 に張り付くため厳格単調ではない）。
+    //    新契約（破壊 D を陰項 −Λν̂_new で全権表現）では陰化の分子 ν̂+dt·s が正なので、
+    //    10 step すべてで有限かつ厳格単調減少する。全明示版（s に −D を含み Λ=0）は
+    //    同じ dt で clip 前の更新値が負化し、D4 が 0 へ戻す。分子共有の不具合は解消済み。
     {
       constexpr double kDWall = 2.0e-3;
       constexpr double kNu = 1.0;
@@ -377,20 +388,24 @@ int main(int argc, char** argv) {
       const SaModel probe_model(probe_field, dist);
       probe_model.evaluate(ctx, s_probe, lambda_probe);
       const double dt = sa_reference_dt_c(mesh, prim[0], kNu, kNuHat0, spec.cfl);
+      // 陰化: s = P + f_t2' + grad > 0 → 分子が正。
       const double preclip_implicit = preclip_update(kNuHat0, dt, s_probe, lambda_probe);
-      const double preclip_explicit = preclip_update(kNuHat0, dt, s_probe, 0.0);
+      // 全明示: s_explicit = s − Λν̂_old = P − D + f_t2' + grad（旧契約の s）。
+      const double s_explicit = s_probe - lambda_probe * kNuHat0;
+      const double preclip_explicit = preclip_update(kNuHat0, dt, s_explicit, 0.0);
       std::cout << std::setprecision(17)
-                << "  s=" << s_probe << " Lambda=" << lambda_probe << " dt=" << dt
+                << "  s(implicit)=" << s_probe << " s(explicit)=" << s_explicit
+                << " Lambda=" << lambda_probe << " dt=" << dt
                 << " preclip_implicit=" << preclip_implicit
                 << " preclip_explicit=" << preclip_explicit << '\n';
-      // 同じ s ・同じ dt で、陰化のみ clip 前値が ν̂_old 程度に抑えられる。
-      GATE_CHECK(std::isfinite(preclip_explicit));
-      GATE_CHECK(preclip_explicit < -1.0e6);          // 明示版は負化・発散
       GATE_CHECK(std::isfinite(preclip_implicit));
-      GATE_CHECK(std::abs(preclip_implicit) <= 2.0 * kNuHat0);  // 陰化版は有界
-      GATE_CHECK(std::abs(preclip_implicit) < std::abs(preclip_explicit));
+      GATE_CHECK(preclip_implicit > 0.0);             // 陰化の分子は正
+      GATE_CHECK(preclip_implicit < kNuHat0);         // 1 step で減衰
+      GATE_CHECK(std::isfinite(preclip_explicit));
+      GATE_CHECK(preclip_explicit < 0.0);             // 明示は負化
+      GATE_CHECK(preclip_explicit < -1.0e6);          // 実際は -4e7 程度へ発散
 
-      // 陰化版: 10 step すべてで有限・非負・非増加（D4 のクリップ後）。
+      // 陰化版: 10 step すべてで有限・正・厳格単調減少。
       ScalarTransport implicit_transport(mesh, gas, dist);
       TurbField implicit_field;
       implicit_field.resize(1, 1);
@@ -404,13 +419,12 @@ int main(int argc, char** argv) {
         std::cout << std::setprecision(17)
                   << "  implicit step " << (k + 1) << ": nuhat=" << nu_hat << '\n';
         GATE_CHECK(std::isfinite(nu_hat));
-        GATE_CHECK(nu_hat >= 0.0);
-        GATE_CHECK(nu_hat <= prev);  // 非増加（0 に張り付いた後は同値）
+        GATE_CHECK(nu_hat > 0.0);
+        GATE_CHECK(nu_hat < prev);  // 厳格単調減少
         prev = nu_hat;
       }
 
-      // 明示版（Λ=0 のテスト用源項）。同じ cfl・同じ条件で 10 step。
-      // 各 step の clip 前値は -4e7 程度に発散するが、D4 が 0 へ戻す。
+      // 全明示版（同じ cfl・同じ条件）。clip 前は負化し、D4 が 0 へ戻す。
       ScalarTransport explicit_transport(mesh, gas, dist);
       TurbField explicit_field;
       explicit_field.resize(1, 1);

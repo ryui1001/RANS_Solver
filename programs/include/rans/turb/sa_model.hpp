@@ -12,8 +12,11 @@
 //      f_w = g[(1+c_w3⁶)/(g⁶+c_w3⁶)]^{1/6}（Eq.(6)）、
 //      f_t2 = c_t3 exp(−c_t4 χ²)（Eq.(9)）。
 //    - P = c_b1(1−f_t2)Ŝν̂、D = [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)²（Eq.(1) の破壊括弧）、
-//      s = P − D + c_b2/σ·|∇ν̂|²、Λ = c_w1 f_w ν̂_old/d²。
-//      f_t2 破壊寄与は正（生成側）なので明示・ν̂_old 凍結で s_out へ加え、対角 Λ には入れない。
+//      s_out = P + c_b1/κ²·f_t2·q + c_b2/σ·|∇ν̂|²（q=(ν̂_old/d)²）、
+//      Λ = c_w1 f_w ν̂_old/d²。破壊項は陰項 −Λ·ν̂_new が全権表現（2026-11-24 裁定）。
+//      s_out へ −D を入れると対角 +Λφ と合わせて定常不動点で破壊が二重計上され、
+//      有効源が P−2D になる。陰項込みの有効源 s − Λν̂ が temp1.tex Eq.(1) と一致する。
+//      f_t2 寄与は正（生成側）なので明示・ν̂_old 凍結で s_out へ加え、対角 Λ には入れない。
 //    - Ω は ScalarTransport::prepare が ctx.omega へ 2D の
 //      |∂v/∂x − ∂u/∂y|（gradient_evaluator.cpp の grad3[3c+k] layout）で入れる。
 //    - Ŝ ≤ 0 のとき r = 0（0/0 回避。均一流 + ν̂=0 で NaN を出さない）。
@@ -50,7 +53,8 @@ class SaModel final : public TurbulenceModel, public TransportSource {
       std::span<double> kappa_t_out) const override;
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
-  // s_out = P − [c_w1 f_w − c_b1/κ² f_t2](ν̂_old/d)² + c_b2/σ|∇ν̂|²、
+  // s_out = P + c_b1/κ²·f_t2·q + c_b2/σ|∇ν̂|²（q=(ν̂_old/d)²。破壊 D は入れない —
+  // 陰項 −Λ·ν̂_new が全権表現。不動点で temp1.tex Eq.(1) と一致）。
   // d_implicit_out = Λ = c_w1 f_w ν̂_old/d²（f_t2 寄与は陰化しない）。
   // Λ の f_w と ν̂_old は前反復凍結（ScalarTransport::step 入口の 1 回評価）。
   // NOLINTBEGIN(bugprone-easily-swappable-parameters): インタフェース固定の署名
