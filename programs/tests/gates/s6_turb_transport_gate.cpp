@@ -20,13 +20,19 @@
 #include <string>
 #include <vector>
 
+#include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
+#include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/box_generator.hpp"
+#include "rans/mesh/wall_distance.hpp"
+#include "rans/turb/scalar_line_sgs.hpp"
+#include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/turb_field.hpp"
 
 namespace {
 std::vector<std::string> g_cases;
+double g_linear_gradient_worst = 0.0;
 
 void check(bool passed, const char* expression, int line) {
   if (!passed) {
@@ -50,6 +56,64 @@ bool rejects(Action&& action, rans::ErrCode code = rans::ErrCode::InvalidParamet
   }
   return false;
 }
+
+// 輸送 Gate 用の定義済み壁距離場。ここでは実計算を行わず、全セルに正の値を置く。
+rans::WallDistanceField make_defined_dist(long long n_cells, double value = 0.01) {
+  rans::WallDistanceField field;
+  field.n_cells = n_cells;
+  field.distance.assign(static_cast<std::size_t>(n_cells), value);
+  field.defined.assign(static_cast<std::size_t>(n_cells), 1);
+  field.n_undefined = 0;
+  field.d_min = value;
+  field.d_max = value;
+  return field;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+std::vector<rans::Primitive> uniform_prim(long long n_cells, double rho, double u, double v) {
+  std::vector<rans::Primitive> prim(static_cast<std::size_t>(n_cells));
+  for (auto& w : prim) {
+    w.rho = rho;
+    w.u = u;
+    w.v = v;
+    w.w = 0.0;
+    w.p = 1.0;
+    w.T = 1.0;
+    w.a = 1.0;
+  }
+  return prim;
+}
+
+// decay_uniform_implicit の dt_c をメッシュから独立に求めるための参照計算。
+// nu と nu_hat は役割が異なる（夫々分子・乱流動粘性係数）。
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+double reference_dt_c(const rans::Mesh& mesh, const rans::Primitive& w, double nu,
+                      double nu_hat, double cfl) {
+  double denom = 0.0;
+  for (const rans::FaceGeom& f : mesh.faces) {
+    const double udotn = w.u * f.area_vec[0] + w.v * f.area_vec[1] + w.w * f.area_vec[2];
+    const double delta = f.d_owner + f.d_neighbour;
+    denom += std::abs(udotn) + (nu + nu_hat) / (2.0 / 3.0) * f.area / delta;
+  }
+  return cfl * mesh.cell_volume[0] / denom;
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
+// 減衰源項: s = 0、破壊項の陰係数だけを返すテスト用部品。
+class DecaySource final : public rans::TransportSource {
+ public:
+  explicit DecaySource(double lambda) : lambda_(lambda) {}
+  // TransportSource の固定署名。s_out と d_implicit_out は役割が異なる。
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+  void evaluate(const rans::TransportCellContext&, double& s_out,
+                double& d_implicit_out) const override {
+    s_out = 0.0;
+    d_implicit_out = lambda_;
+  }
+
+ private:
+  double lambda_;
+};
 
 void write_json(const std::string& path, double linear_worst) {
   std::ofstream os(path);
@@ -187,8 +251,149 @@ int main(int argc, char** argv) {
         grad.compute_scalar_gradients(q, std::span<double>(g.data(), 3 * nc - 1));
       }, ErrCode::CountMismatch));
       report("scalar_gradient_linear_exact");
-      if (!json_path.empty()) write_json(json_path, worst);
+      g_linear_gradient_worst = worst;
     }
+
+    // 6. 一様流＋一様 ν̂ では内部面の対流・拡散残差が機械精度 0 になる。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 2.0);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.5);
+      const std::vector<double> mu_mol(nc, 0.7);
+      const auto res = transport.residual_l2(field, prim, mu_mol);
+      GATE_CHECK(res.size() == 1);
+      std::cout << std::setprecision(17)
+                << "  uniform residual L2: " << res[0] << '\n';
+      GATE_CHECK(res[0] < 1.0e-12);
+      report("uniform_field_zero_residual");
+    }
+
+    // 7. 流束ゼロ・ν 一定で線形 ν̂ の拡散残差は 0。ν̂ の振幅を 1e-13 に抑え、
+    //    (ν+ν̂_f)/σ を一定とみなせるようにして離散ラプラシアンの零空間を検査する。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 5, .ny = 3, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbField field;
+      field.resize(nc, 1);
+      auto phi = field.scalar(0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        phi[c] = 1.0 + 1.0e-13 * (mesh.cell_centroid[3 * c] - 0.5);
+      }
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 0.0, 0.0);
+      const std::vector<double> mu_mol(nc, 1.0);
+      const auto res = transport.residual_l2(field, prim, mu_mol);
+      std::cout << std::setprecision(17)
+                << "  linear diffusion residual L2: " << res[0] << '\n';
+      GATE_CHECK(res[0] < 1.0e-10);
+      report("linear_field_diffusion_exact");
+    }
+
+    // 8. 単一セル・一様場に s=0, Λ の減衰源を与えると陰 Euler の厳密解
+    //    ν̂_new = ν̂_old/(1+Λ·dt_c) になる（空間流束はメッシュ閉合で相殺）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbField field;
+      field.resize(1, 1);
+      field.scalar(0)[0] = 1.0;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const std::vector<double> mu_mol(1, 0.0);  // ν = 0、ν̂ だけが拡散係数
+      DecaySource source(2.0);
+      transport.set_source(&source);
+      ScalarTransportSpec spec;
+      spec.cfl = 5.0;
+      spec.line_sweeps = 2;
+      transport.step(field, prim, mu_mol, spec);
+      const double dt = reference_dt_c(mesh, prim[0], 0.0, 1.0, spec.cfl);
+      const double expected = 1.0 / (1.0 + 2.0 * dt);
+      std::cout << std::setprecision(17)
+                << "  decay dt_c=" << dt << " expected=" << expected
+                << " actual=" << field.scalar(0)[0] << '\n';
+      GATE_CHECK(std::abs(field.scalar(0)[0] - expected) < 1.0e-12);
+      report("decay_uniform_implicit");
+    }
+
+    // 9. 対角優位な合成連立を solve する。上三角・下三角の両方で
+    //    スイープの隣接対応と符号規約を検査する（1 スイープで厳密解に到達）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const ScalarLineSgs sgs(mesh);
+      const auto stencils = build_ls_stencils(mesh);
+      std::vector<double> diag(nc, 10.0), rhs(nc), x(nc, 0.0), x_exact(nc);
+      std::vector<std::vector<double>> lower(nc), upper(nc);
+      for (std::size_t c = 0; c < nc; ++c) {
+        lower[c].assign(stencils[c].neighbours.size(), 0.0);
+        upper[c].assign(stencils[c].neighbours.size(), 0.0);
+        x_exact[c] = static_cast<double>(c + 1);
+      }
+      auto build_rhs = [&](bool use_upper) {
+        std::fill(rhs.begin(), rhs.end(), 0.0);
+        for (std::size_t c = 0; c < nc; ++c) {
+          rhs[c] = diag[c] * x_exact[c];
+          for (std::size_t k = 0; k < stencils[c].neighbours.size(); ++k) {
+            const bool selected =
+                use_upper ? (stencils[c].neighbours[k] > static_cast<long long>(c))
+                          : (stencils[c].neighbours[k] < static_cast<long long>(c));
+            if (selected) rhs[c] += 0.5 * x_exact[static_cast<std::size_t>(stencils[c].neighbours[k])];
+          }
+        }
+      };
+      auto residual = [&](bool use_upper) {
+        double worst = 0.0;
+        for (std::size_t c = 0; c < nc; ++c) {
+          double value = diag[c] * x[c];
+          for (std::size_t k = 0; k < stencils[c].neighbours.size(); ++k) {
+            const bool selected =
+                use_upper ? (stencils[c].neighbours[k] > static_cast<long long>(c))
+                          : (stencils[c].neighbours[k] < static_cast<long long>(c));
+            if (selected) value += 0.5 * x[static_cast<std::size_t>(stencils[c].neighbours[k])];
+          }
+          worst = std::max(worst, std::abs(value - rhs[c]));
+        }
+        return worst;
+      };
+      double worst = 0.0;
+      for (bool use_upper : {true, false}) {
+        for (std::size_t c = 0; c < nc; ++c) {
+          std::fill(lower[c].begin(), lower[c].end(), 0.0);
+          std::fill(upper[c].begin(), upper[c].end(), 0.0);
+          for (std::size_t k = 0; k < stencils[c].neighbours.size(); ++k) {
+            const bool selected =
+                use_upper ? (stencils[c].neighbours[k] > static_cast<long long>(c))
+                          : (stencils[c].neighbours[k] < static_cast<long long>(c));
+            if (selected) {
+              if (use_upper) upper[c][k] = -0.5;
+              else lower[c][k] = -0.5;
+            }
+          }
+        }
+        build_rhs(use_upper);
+        std::fill(x.begin(), x.end(), 0.0);
+        sgs.solve(diag, rhs, lower, upper, x, 1);
+        worst = std::max(worst, residual(use_upper));
+      }
+      std::cout << std::setprecision(17) << "  line SGS residual: " << worst << '\n';
+      GATE_CHECK(worst < 1.0e-12);
+      report("line_sgs_diag_dominant");
+    }
+
+    if (!json_path.empty()) write_json(json_path, g_linear_gradient_worst);
   } catch (const SolverError& error) {
     std::cerr << "FAIL: SolverError code=" << static_cast<int>(error.code)
               << " context=" << error.context << " what=" << error.what() << '\n';
