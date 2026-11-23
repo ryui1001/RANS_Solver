@@ -712,7 +712,7 @@ int main(int argc, char** argv) {
       };
       auto build_states = [&gas, nc] {
         return StateField(nc, gas.to_conservative(
-            Primitive{1.0, 0.0, 0.0, 0.0, 101325.0, 300.0, 347.0}));
+            Primitive{1.0, 100.0, 0.0, 0.0, 101325.0, 300.0, 347.0}));
       };
       auto build_field = [nc] {
         TurbField f;
@@ -770,6 +770,37 @@ int main(int argc, char** argv) {
         GATE_CHECK(std::isfinite(rep.transport_l2[0]));
         report("coupled_not_converged_honest");
       }
+    }
+
+    // 19. 対流優勢（u=100）で入口 BC が駆動する場合でも ν̂ が有界に保たれること。
+    //     Task 4 で観測されたステップごとの増大（×4）を捕まえる回帰ケース。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 10, .ny = 1, .nz = 1,
+                                          .lx = 10.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const std::vector<double> mu_mol(nc, 0.01);  // ν = 0.01 → 入口外部値 0.03
+      TurbBcSet bc;
+      bc.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bc);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 100.0, 0.0);
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 0.0);
+      const ScalarTransportSpec spec;  // cfl=5, line_sweeps=2
+      double worst = 0.0;
+      for (int step = 0; step < 300; ++step) {
+        transport.step(field, prim, mu_mol, spec);
+        worst = std::max(worst, *std::max_element(field.scalar(0).begin(),
+                                                  field.scalar(0).end()));
+      }
+      std::cout << std::setprecision(17)
+                << "  convective max nu_hat: " << worst << " (limit 0.045)\n";
+      GATE_CHECK(std::isfinite(worst));
+      GATE_CHECK(worst <= 0.03 * 1.5);
+      report("convective_uniform_flow_bounded");
     }
 
     if (!json_path.empty()) write_json(json_path, g_linear_gradient_worst);

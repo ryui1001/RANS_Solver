@@ -171,6 +171,12 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   std::fill(diag_spatial_.begin(), diag_spatial_.end(), 0.0);
   std::fill(lam_sum_.begin(), lam_sum_.end(), 0.0);
   std::fill(dt_c_.begin(), dt_c_.end(), 0.0);
+  // 係数は毎ステップ作り直す。ここを忘れるとオフ行列がステップ間で累積し、
+  // 対角（毎回ゼロに戻す）との対応が崩れて対流優勢で発散する（fix round 2）。
+  for (std::size_t c = 0; c < nc; ++c) {
+    std::fill(off_coef_[c].begin(), off_coef_[c].end(), 0.0);
+    std::fill(lam_off_[c].begin(), lam_off_[c].end(), 0.0);
+  }
   std::vector<double> dt_denom(nc, 0.0);
   for (std::size_t c = 0; c < nc; ++c) {
     omega_[c] = std::abs(grad_v_[3 * c] - grad_u_[3 * c + 1]);
