@@ -327,6 +327,35 @@ int main(int argc, char** argv) {
       report("decay_uniform_implicit");
     }
 
+    // 8b. ρ≠1 でも dt_c の対流寄与が |u_f·n_f|A_f（ρ なし）であることを検出する。
+    //     ρ=2 で流束 mdot_f は 2 倍になるが、dt_c は ρ=1 の 0.25 と同じでなければならない。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbField field;
+      field.resize(1, 1);
+      field.scalar(0)[0] = 1.0;
+      const auto prim = uniform_prim(mesh.n_cells, 2.0, 1.0, 0.0);  // ρ = 2
+      const std::vector<double> mu_mol(1, 0.0);
+      DecaySource source(2.0);
+      transport.set_source(&source);
+      ScalarTransportSpec spec;
+      spec.cfl = 5.0;
+      spec.line_sweeps = 2;
+      transport.step(field, prim, mu_mol, spec);
+      const double dt = reference_dt_c(mesh, prim[0], 0.0, 1.0, spec.cfl);
+      const double expected = 1.0 / (1.0 + 2.0 * dt);
+      std::cout << std::setprecision(17)
+                << "  decay rho=2 dt_c=" << dt << " expected=" << expected
+                << " actual=" << field.scalar(0)[0] << '\n';
+      GATE_CHECK(std::abs(dt - 0.25) < 1.0e-14);  // ρ=1 のときと同じ dt_c
+      GATE_CHECK(std::abs(field.scalar(0)[0] - expected) < 1.0e-12);
+      report("decay_uniform_implicit_rho2");
+    }
+
     // 9. 対角優位な合成連立を solve する。上三角・下三角の両方で
     //    スイープの隣接対応と符号規約を検査する（1 スイープで厳密解に到達）。
     {

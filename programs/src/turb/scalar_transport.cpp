@@ -5,6 +5,8 @@
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - prepare(): ∇ν̂, Ω=|∂v/∂x−∂u/∂y|, ν=μ_mol/ρ、面 mdot と拡散係数、
 //      dt_c と陰化係数を step 入口で 1 回だけ計算（sweep 中は凍結）。
+//      拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）。
+//      LS 勾配は源項の c_b2/σ·|∇ν̂|² にだけ使う。
 //    - step(): (V/dt + A + VΛ)ν̂_new = V/dt·ν̂_old + V·s、A のオフ行列を
 //      lower/upper へ分割して ScalarLineSgs::solve を呼び、最後に clip_min(0)。
 //    - residual_l2(): √(Σ_c V_c·(R_c/V_c)²)（workspace.cpp:137-156 と同じ重み）。
@@ -190,7 +192,8 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     const double ceff = a * coef;
     const double wpos = std::max(mdot, 0.0);
     const double wneg = std::min(mdot, 0.0);
-    const double face_dt = std::abs(mdot) + coef;
+    // dt_c の対流寄与は |u_f·n_f|A_f（ρ は掛けない）。流束 mdot_f は ρ_f を保持する。
+    const double face_dt = std::abs(udotn) + coef;
 
     // dt_c の分母には境界面も 1 回だけ計上する（preserve の拡散流束は 0 だが、
     // 係数そのものは安全側の時間刻み下限として残す）。面の項は owner 側へ入れ、

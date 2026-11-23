@@ -10,7 +10,8 @@
 //    - struct rans::ScalarTransportSpec: cfl, line_sweeps。
 //    - class rans::ScalarTransport: set_source / set_bc / step / residual_l2。
 //      dt_c = cfl·V_c / (Σ_f |ū_f·ΔS_f| + Σ_f (ν_f+ν̂_f)/σ·A_f/(d_o+d_n))、
-//      対流は 1 次上流、拡散は LS 勾配由来の係数、 step 後に clip_min(0)（D4）。
+//      対流は 1 次上流、拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
+//      LS 勾配は源項の |∇ν̂|² のみ。step 後に clip_min(0)（D4）。
 //    - residual_l2: workspace.cpp:137-156 と同じ体積重みのスカラー版。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2
