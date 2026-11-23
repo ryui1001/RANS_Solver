@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@
 #include "rans/mesh/wall_distance.hpp"
 #include "rans/turb/scalar_line_sgs.hpp"
 #include "rans/turb/scalar_transport.hpp"
+#include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
 
 namespace {
@@ -420,6 +422,144 @@ int main(int argc, char** argv) {
       std::cout << std::setprecision(17) << "  line SGS residual: " << worst << '\n';
       GATE_CHECK(worst < 1.0e-12);
       report("line_sgs_diag_dominant");
+    }
+
+    // 10. 壁 BC: face_value は常に 0。壁面 ν̂_ext=0 で壁接セルの拡散残差は正（壁へ引かれる）。
+    {
+      TurbWallZeroBc wall;
+      GATE_CHECK(wall.face_value(2.0, 0.7) == 0.0);
+      GATE_CHECK(wall.face_value(-3.0, 0.0) == 0.0);
+
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbBcSet set;
+      set.add("xmin", std::make_unique<TurbWallZeroBc>());
+      transport.set_bc(&set);
+      TurbField field;
+      field.resize(nc, 1);
+      field.scalar(0)[0] = 1.0;  // 壁接セルに ν̂ > 0
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 0.0, 0.0);  // 対流流束ゼロ
+      const std::vector<double> mu_mol(nc, 0.7);  // ν = 0.7
+      const auto res = transport.residual_l2(field, prim, mu_mol);
+      // xmin 面のみ BC が効く。mdot=0 なので残差 = coef·ν̂_o、
+      // coef = (ν + 0.5·(ν̂_o+ν̂_ext))/σ · A/d_o = (0.7+0.5)/σ·1/0.5 = 3.6。
+      const double coef = (0.7 + 0.5) / (2.0 / 3.0) / 0.5;
+      std::cout << std::setprecision(17)
+                << "  wall zero residual L2: " << res[0] << " expected=" << coef << '\n';
+      GATE_CHECK(std::abs(res[0] - coef) < 1.0e-12);
+      GATE_CHECK(res[0] > 0.0);
+      report("bc_wall_zero");
+    }
+
+    // 11. 入口比 BC: face_value = ratio·ν（既定 ratio=3）。ν=2 → 6.0。
+    {
+      TurbInletRatioBc inlet;  // 既定 ratio = 3.0
+      GATE_CHECK(std::abs(inlet.face_value(5.0, 2.0) - 6.0) < 1.0e-14);
+      GATE_CHECK(std::abs(inlet.face_value(0.0, 0.0)) < 1.0e-14);
+      TurbInletRatioBc scaled(2.5);
+      GATE_CHECK(std::abs(scaled.face_value(0.0, 2.0) - 5.0) < 1.0e-14);
+      report("bc_inlet_ratio");
+    }
+
+    // 12. 保存 BC: face_value = interior。未登録 patch も owner 値（preserve）として振る舞う。
+    {
+      TurbPreserveBc preserve;
+      GATE_CHECK(preserve.face_value(7.5, 2.0) == 7.5);
+      GATE_CHECK(preserve.face_value(-1.0, 0.0) == -1.0);
+
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      TurbBcSet set;
+      set.add("xmin", std::make_unique<TurbWallZeroBc>());  // xmax は未登録 → preserve
+      transport.set_bc(&set);
+      TurbField field;
+      field.resize(nc, 1);
+      field.scalar(0)[0] = 1.0;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);  // u>0
+      const std::vector<double> mu_mol(nc, 0.7);
+      const auto res = transport.residual_l2(field, prim, mu_mol);
+      // xmin（壁 BC）: mdot=-1, ext=0 → 拡散のみ 3.6。
+      // xmax（未登録 preserve）: mdot=+1 → 残差 = mdot·ν̂_o = 1.0（拡散寄与なし）。
+      const double wall_part = (0.7 + 0.5) / (2.0 / 3.0) / 0.5;
+      std::cout << std::setprecision(17)
+                << "  preserve residual L2: " << res[0]
+                << " expected=" << (wall_part + 1.0) << '\n';
+      GATE_CHECK(std::abs(res[0] - (wall_part + 1.0)) < 1.0e-12);
+      report("bc_preserve");
+    }
+
+    // 13. BC セットの照合: 未登録は nullptr、同名再登録は SolverError。
+    {
+      TurbBcSet set;
+      GATE_CHECK(set.find("xmin") == nullptr);
+      set.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
+      const TurbBc* found = set.find("xmin");
+      GATE_CHECK(found != nullptr);
+      GATE_CHECK(std::abs(found->face_value(0.0, 2.0) - 6.0) < 1.0e-14);
+      GATE_CHECK(set.find("ymax") == nullptr);
+      GATE_CHECK(rejects([&] {
+        set.add("xmin", std::make_unique<TurbWallZeroBc>());
+      }, ErrCode::InvalidBc));
+      // 失敗した再登録で元の BC が壊れていないこと。
+      GATE_CHECK(std::abs(set.find("xmin")->face_value(0.0, 2.0) - 6.0) < 1.0e-14);
+      report("bc_set_lookup");
+    }
+
+    // 14. 入口の 1 次上流: mdot<0 の流入 face で BC 値が対流流束へ使われ、
+    //     owner セル残差の符号が流入（負）になる。流出向きでは対流寄与が消える。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 1, .nz = 1,
+                                          .lx = 3.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 0.0);
+      const std::vector<double> mu_mol(nc, 0.7);  // ν = 0.7 → ext = 2.1
+
+      TurbBcSet set;
+      set.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&set);
+
+      // u>0 → xmin 面の mdot = ρu·(−A) = −1（流入）。ext=2.1、coef=(0.7+1.05)/σ·A/d_o=5.25。
+      // R_0 = (wneg−coef)·ext = (−1−5.25)·2.1 = −13.125（他セルは 0）。
+      const auto prim_in = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const auto res_in = transport.residual_l2(field, prim_in, mu_mol);
+      const double expected_in = -(1.0 + 5.25) * 2.1;
+      std::cout << std::setprecision(17)
+                << "  inlet upwind residual L2: " << res_in[0]
+                << " expected=" << expected_in << '\n';
+      GATE_CHECK(std::abs(res_in[0] - std::abs(expected_in)) < 1.0e-12);
+
+      // u<0 → xmin 面は流出（mdot=+1）。対流の BC 寄与 wneg·ext が消え、
+      // 残差は拡散のみ (−5.25·2.1 = −11.025) になる。
+      const auto prim_out = uniform_prim(mesh.n_cells, 1.0, -1.0, 0.0);
+      const auto res_out = transport.residual_l2(field, prim_out, mu_mol);
+      const double expected_out = -5.25 * 2.1;
+      GATE_CHECK(std::abs(res_out[0] - std::abs(expected_out)) < 1.0e-12);
+      GATE_CHECK(res_in[0] > res_out[0]);  // 流入側ほど BC 値が強く効く
+
+      // BC を外す（preserve）と初期 ν̂=0 で残差は機械精度 0。
+      ScalarTransport preserve_transport(mesh, gas, dist);
+      const auto res_preserve = preserve_transport.residual_l2(field, prim_in, mu_mol);
+      GATE_CHECK(res_preserve[0] < 1.0e-12);
+
+      // 1 ステップで流入セル 0 の ν̂ が正へ動く（残差負 → ν̂ 増大）。
+      ScalarTransportSpec spec;
+      transport.step(field, prim_in, mu_mol, spec);
+      GATE_CHECK(std::isfinite(field.scalar(0)[0]));
+      GATE_CHECK(field.scalar(0)[0] > 0.0);
+      report("bc_inlet_upwind");
     }
 
     if (!json_path.empty()) write_json(json_path, g_linear_gradient_worst);

@@ -68,7 +68,8 @@ add_library(rans_solver_lib STATIC
   src/solver/grid_sequencing.cpp
   src/turb/turb_field.cpp
   src/turb/scalar_line_sgs.cpp
-  src/turb/scalar_transport.cpp)
+  src/turb/scalar_transport.cpp
+  src/turb/turb_bc.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
 

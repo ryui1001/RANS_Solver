@@ -12,9 +12,11 @@
 //      dt_c = cfl·V_c / (Σ_f |ū_f·ΔS_f| + Σ_f (ν_f+ν̂_f)/σ·A_f/(d_o+d_n))、
 //      対流は 1 次上流、拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
 //      LS 勾配は源項の |∇ν̂|² のみ。step 後に clip_min(0)（D4）。
+//      境界面は patch 名 → TurbBcSet::find() → face_value() を step 入口で 1 回解決し、
+//      面ループ内には find()・文字列比較・分岐を置かない。未登録 patch は preserve。
 //    - residual_l2: workspace.cpp:137-156 と同じ体積重みのスカラー版。
 // ③ 対応する設計書セクション (Design Reference):
-//    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2
+//    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2 / Task 3
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
 // ============================================================================
 #include <cstddef>
@@ -31,7 +33,7 @@
 
 namespace rans {
 
-class TurbBcSet;  // Task 3 で実装。本タスクでは前方宣言のみ（nullptr 時 preserve）。
+class TurbBcSet;  // 乱流スカラー専用 BC セット（turb_bc.hpp）。set_bc の引数型。
 
 struct TransportCellContext {
   double nu_hat = 0.0;
@@ -99,7 +101,7 @@ class ScalarTransport {
   [[maybe_unused]] const IdealGas& gas_;
   const WallDistanceField& dist_;
   const TransportSource* src_ = nullptr;
-  [[maybe_unused]] const TurbBcSet* bc_ = nullptr;  // T3 で実配線。nullptr 時 preserve。
+  const TurbBcSet* bc_ = nullptr;  // nullptr または未登録 patch は preserve。
 
   LeastSquaresGradient grad_;
   ScalarLineSgs sgs_;
@@ -114,6 +116,11 @@ class ScalarTransport {
   mutable std::vector<double> dt_c_;
   mutable std::vector<double> face_mdot_;
   mutable std::vector<double> face_coef_;
+  // 境界面の BC 解決結果（prepare() で 1 回だけ更新、面ループ内では読むだけ）。
+  mutable std::vector<double> face_ext_;      // 外部 ν̂。未登録 patch は owner 値。
+  mutable std::vector<double> face_bc_;       // BC 登録面 = 1、内部・preserve = 0。
+  mutable std::vector<double> bc_rhs_;        // BC 由来の既知流束（セル主）。
+  std::vector<std::size_t> bnd_face_conn_;    // mesh 面 ID → faces_ 添字（境界面のみ）。
   mutable std::vector<double> u_scalar_;
   mutable std::vector<double> v_scalar_;
   mutable std::vector<double> nu_;
