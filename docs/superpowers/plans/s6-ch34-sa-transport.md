@@ -93,8 +93,11 @@ struct TransportCellContext {   // 源項フックへ渡すセル量（T6 の Sa
 class TransportSource {         // 源項の差し替え口（ループ外で 1 回束縛）
  public:
   virtual ~TransportSource() = default;
-  // s_out = 生成 − 破壊 + c_b2/σ·|∇ν̂|² の明示寄与（残差加算）。
+  // s_out = 生成 + c_b2/σ·|∇ν̂|² の明示寄与（残差加算）。**破壊項を s_out に含めない**。
   // d_implicit_out = 破壊項の陰線形化係数 Λ ≥ 0（残差へ +Λ·ν̂_new、対角へ +Λ）。
+  // 破壊項は陰項 −Λ·ν̂_new で完全に表現する（2026-11-24 裁定。元記述の「生成 − 破壊」は
+  // s_out の −D と対角の +Λφ で定常不動点で破壊を二重計上し、有効源が P−2D になる。
+  // 発見経緯は台帳 Task 7 参照。陰化の対照テストが原理的に成立しなかったのが兆候）
   virtual void evaluate(const TransportCellContext& ctx,
                         double& s_out, double& d_implicit_out) const = 0;
 };
@@ -261,7 +264,9 @@ class SaModel final : public TurbulenceModel, public TransportSource {
   // 一次資料と不一致。f_t2 は χ≈1 で 0.73 と無視できず、5 章の参照実装比較で誤差源になる。
   // 陰化は破壊の主項のみ: Λ = c_w1 f_w ν̂_old/d²。+c_b1/κ²·f_t2·(ν̂_old/d)² は生成側なので
   // 明示（ν̂_old 凍結）で s_out に加算し、対角には入れない）、
-  // s = P − D + c_b2/σ·|∇ν̂|²、Λ = c_w1 f_w ν̂_old/d²（f_w・ν̂_old は前反復凍結）。
+  // s_out = P + c_b1/κ²·f_t2·q + c_b2/σ·|∇ν̂|²（q=(ν̂_old/d)²。D は s_out に入れない —
+  // 陰項 −Λ·ν̂_new が全権表現。不動点で temp1.tex Eq.(1) と一致）、
+  // Λ = c_w1 f_w ν̂_old/d²（f_w・ν̂_old は前反復凍結）。
   // Ω は grad_u/grad_v から 2D の |∂v/∂x − ∂u/∂y|（layout は gradient_evaluator.cpp:26-61 で確認）。
   // **Ŝ ≤ 0 のとき r = 0 とする**（r = ν̂/(Ŝκ²d²) の 0/0 回避。均一流+ν̂=0 で NaN を出さないため。
   // 根拠は tmr_pages の noteonrunning 趣旨・コメントに記録）。
