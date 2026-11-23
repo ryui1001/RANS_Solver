@@ -4,7 +4,7 @@
 //    EquationSystem と TimeIntegrator を結合して時間進行・定常収束を実行するソルバ部品。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - class rans::Solver: run(StateField&, StepControl) -> StepReport
-//    - workspace(), equation()
+//    - workspace(), equation(), gas()（外側連成の原始変数変換用・値は不変）
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.1, §4.3, §7.1
 //    - docs/refactoring_implementation_plan.md Task 3
@@ -29,6 +29,7 @@ class Solver {
 
   const ResidualWorkspace& workspace() const { return ws_; }
   const EquationSystem& equation() const { return eq_; }
+  const IdealGas& gas() const { return gas_; }
 
  private:
   const Mesh& mesh_;

@@ -64,6 +64,7 @@ add_library(rans_solver_lib STATIC
   src/time/newton_krylov_integrator.cpp
   src/solver/equation_system.cpp
   src/solver/solver.cpp
+  src/solver/coupled_solver.cpp
   src/io/field_dump.cpp
   src/solver/grid_sequencing.cpp
   src/turb/turb_field.cpp

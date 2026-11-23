@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -21,12 +22,24 @@
 #include <string>
 #include <vector>
 
+#include "rans/bc/boundary_condition.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/core/workspace.hpp"
+#include "rans/flux/roe_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/wall_distance.hpp"
+#include "rans/model/turbulence_model.hpp"
+#include "rans/recon/reconstructor.hpp"
+#include "rans/solver/coupled_solver.hpp"
+#include "rans/solver/equation_system.hpp"
+#include "rans/solver/solver.hpp"
+#include "rans/terms/inviscid_term.hpp"
+#include "rans/terms/time_term.hpp"
+#include "rans/terms/viscous_term.hpp"
+#include "rans/time/lusgs_integrator.hpp"
 #include "rans/turb/scalar_line_sgs.hpp"
 #include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/turb_bc.hpp"
@@ -71,6 +84,13 @@ rans::WallDistanceField make_defined_dist(long long n_cells, double value = 0.01
   return field;
 }
 
+// 全軸周期の小さな合成メッシュ。境界パッチが無いため境界条件の準備が不要。
+rans::Mesh periodic_box(int nx, int ny, int nz = 2) {
+  return rans::BoxMeshGenerator({.nx = nx, .ny = ny, .nz = nz,
+                                 .lx = 1.0, .ly = 1.0, .lz = 1.0,
+                                 .periodic_axes = {true, true, true}}).build();
+}
+
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 std::vector<rans::Primitive> uniform_prim(long long n_cells, double rho, double u, double v) {
   std::vector<rans::Primitive> prim(static_cast<std::size_t>(n_cells));
@@ -85,6 +105,32 @@ std::vector<rans::Primitive> uniform_prim(long long n_cells, double rho, double 
   }
   return prim;
 }
+
+// Gate 内テスト部品: 保持した ν̂ span から μ_t = k·ρ·ν̂ を評価する。
+// 製品コードには置かない。署名は現行の compute_eddy_viscosity（grad_v なし）に従う。
+class FieldNuTModel final : public rans::TurbulenceModel {
+ public:
+  FieldNuTModel(std::span<const double> nu_hat, double k)
+      : nu_hat_(nu_hat), k_(k) {}
+
+  // mu_t_out と kappa_t_out は役割が異なる（渦粘性・乱流熱伝導）。
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters)
+  void compute_eddy_viscosity(const rans::Mesh&, const rans::IdealGas&,
+                              std::span<const rans::Primitive> prim,
+                              std::span<const double>, std::span<const double>,
+                              std::span<double> mu_t_out,
+                              std::span<double> kappa_t_out) const override {
+    for (std::size_t c = 0; c < mu_t_out.size(); ++c) {
+      mu_t_out[c] = k_ * prim[c].rho * nu_hat_[c];
+      kappa_t_out[c] = 0.0;
+    }
+  }
+  // NOLINTEND(bugprone-easily-swappable-parameters)
+
+ private:
+  std::span<const double> nu_hat_;
+  double k_;
+};
 
 // decay_uniform_implicit の dt_c をメッシュから独立に求めるための参照計算。
 // nu と nu_hat は役割が異なる（夫々分子・乱流動粘性係数）。
@@ -560,6 +606,170 @@ int main(int argc, char** argv) {
       GATE_CHECK(std::isfinite(field.scalar(0)[0]));
       GATE_CHECK(field.scalar(0)[0] > 0.0);
       report("bc_inlet_upwind");
+    }
+
+    // 15. 閉包配線: FieldNuTModel を注入した ViscousTerm が μ_eff = μ_mol + k·ρ·ν̂ を
+    //     EquationSystem::cell_mu_eff() まで届ける。同一入力の 2 回評価はビット一致。
+    {
+      const Mesh mesh = periodic_box(3, 2);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      std::vector<double> nu_hat(nc);
+      for (std::size_t c = 0; c < nc; ++c) {
+        nu_hat[c] = 0.01 * static_cast<double>(c + 1);
+      }
+      auto visc = std::make_unique<ViscousTerm>(
+          std::make_unique<LeastSquaresGradient>(mesh),
+          std::make_unique<ConstantViscosity>(0.3),
+          std::make_unique<FieldNuTModel>(nu_hat, 0.7));
+      EquationSystem eq(
+          std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
+                                         std::make_unique<RoeFlux>()),
+          std::move(visc), nullptr, BoundarySet{},
+          std::make_unique<SteadyLocalTimeTerm>(5.0));
+      const auto prim = uniform_prim(mesh.n_cells, 1.2, 0.5, 0.25);
+      StateField states(nc);
+      for (std::size_t c = 0; c < nc; ++c) states[c] = gas.to_conservative(prim[c]);
+      ResidualWorkspace ws;
+      ws.resize(mesh.n_cells, static_cast<long long>(mesh.faces.size()));
+
+      eq.evaluate(mesh, gas, states, ws);
+      const std::vector<double>* mu_eff = eq.cell_mu_eff();
+      GATE_CHECK(mu_eff != nullptr && mu_eff->size() == nc);
+      double worst = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double expected = 0.3 + 0.7 * prim[c].rho * nu_hat[c];
+        worst = std::max(worst, std::abs((*mu_eff)[c] - expected));
+      }
+      std::cout << std::setprecision(17) << "  mu_eff worst error: " << worst << '\n';
+      GATE_CHECK(worst < 1.0e-15);
+      const std::vector<double> snapshot = *mu_eff;
+      eq.evaluate(mesh, gas, states, ws);
+      GATE_CHECK(std::memcmp(snapshot.data(), eq.cell_mu_eff()->data(),
+                             nc * sizeof(double)) == 0);
+      report("closure_mu_eff_bitexact");
+    }
+
+    // 16. 層流パス: ν̂ スカラー 0 本のとき外側ループは平均流 run だけを行い、
+    //     状態は素の Solver::run とビット一致、輸送履歴は空。
+    {
+      const Mesh mesh = periodic_box(4, 3);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      auto make_eq = [&mesh] {
+        return EquationSystem(
+            std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
+                                           std::make_unique<RoeFlux>()),
+            std::make_unique<ViscousTerm>(
+                std::make_unique<LeastSquaresGradient>(mesh),
+                std::make_unique<ConstantViscosity>(0.01),
+                std::make_unique<LaminarModel>()),
+            nullptr, BoundarySet{}, std::make_unique<SteadyLocalTimeTerm>(2.0));
+      };
+      Solver mean(mesh, gas, make_eq(), std::make_unique<LusgsIntegrator>(1.0));
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      ScalarTransport transport(mesh, gas, dist);
+      const Conservative base = gas.to_conservative(
+          Primitive{1.0, 120.0, 20.0, 0.0, 101325.0, 300.0, 347.0});
+      StateField plain(nc, base), coupled_states(nc, base);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double w = 1.0 + 0.02 * std::sin(static_cast<double>(c));
+        plain[c].rho_u *= w;
+        coupled_states[c].rho_u *= w;
+      }
+      const StepControl ctrl{.max_steps = 12, .residual_tol = 1.0e-10};
+      const StepReport expected = mean.run(plain, ctrl);
+      TurbField field;
+      field.resize(nc, 0);
+      GATE_CHECK(field.n_scalars() == 0);
+      CoupledSolver coupled(mean, transport);
+      const CoupledReport rep = coupled.run(coupled_states, field, ctrl, OuterControl{});
+      GATE_CHECK(std::memcmp(plain.data(), coupled_states.data(),
+                             nc * sizeof(Conservative)) == 0);
+      GATE_CHECK(rep.transport_l2.empty());
+      GATE_CHECK(rep.converged == expected.converged);
+      GATE_CHECK(rep.mean_flow.converged == expected.converged);
+      GATE_CHECK(rep.mean_flow.steps == expected.steps);
+      report("laminar_passthrough_bit_identical");
+    }
+
+    // 17 & 18 で共有する最小連成系。全セル一様の平均流は残差 0 で即収束し、
+    // 輸送側は減衰源で残差が単調減少する。FieldNuTModel の k=0 で平均流は乱流非依存。
+    {
+      const Mesh mesh = periodic_box(3, 3);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      std::vector<double> nu_hat(nc, 1.0);
+      auto make_eq = [&mesh, &nu_hat] {
+        return EquationSystem(
+            std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
+                                           std::make_unique<RoeFlux>()),
+            std::make_unique<ViscousTerm>(
+                std::make_unique<LeastSquaresGradient>(mesh),
+                std::make_unique<ConstantViscosity>(0.01),
+                std::make_unique<FieldNuTModel>(nu_hat, 0.0)),
+            nullptr, BoundarySet{}, std::make_unique<SteadyLocalTimeTerm>(2.0));
+      };
+      auto build_states = [&gas, nc] {
+        return StateField(nc, gas.to_conservative(
+            Primitive{1.0, 0.0, 0.0, 0.0, 101325.0, 300.0, 347.0}));
+      };
+      auto build_field = [nc] {
+        TurbField f;
+        f.resize(nc, 1);
+        std::fill(f.scalar(0).begin(), f.scalar(0).end(), 1.0);
+        return f;
+      };
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const StepControl ctrl{.max_steps = 60, .residual_tol = 1.0e-8};
+
+      // 17. 収束ケース: 平均流収束＋輸送残差の相対変化が閾値を下回るまで回す。
+      {
+        Solver mean(mesh, gas, make_eq(), std::make_unique<LusgsIntegrator>(1.0));
+        ScalarTransport transport(mesh, gas, dist);
+        DecaySource source(200.0);
+        transport.set_source(&source);
+        TurbField field = build_field();
+        StateField states = build_states();
+        const OuterControl outer{.max_outer = 6, .transport_rel_tol = 1.0e-3,
+                                 .transport_steps_per_outer = 20};
+        CoupledSolver coupled(mean, transport);
+        const CoupledReport rep = coupled.run(states, field, ctrl, outer);
+        std::cout << std::setprecision(17)
+                  << "  coupled transport L2:";
+        for (double value : rep.transport_l2) std::cout << ' ' << value;
+        std::cout << " (outer=" << rep.outer_iterations
+                  << ", converged=" << rep.converged << ")\n";
+        GATE_CHECK(rep.converged);
+        GATE_CHECK(rep.mean_flow.converged);
+        GATE_CHECK(rep.outer_iterations >= 2 && rep.outer_iterations <= outer.max_outer);
+        GATE_CHECK(rep.transport_l2.size() ==
+                   static_cast<std::size_t>(rep.outer_iterations));
+        for (std::size_t i = 1; i < rep.transport_l2.size(); ++i) {
+          GATE_CHECK(rep.transport_l2[i] < rep.transport_l2[i - 1]);  // 単調減少
+          GATE_CHECK(std::isfinite(rep.transport_l2[i]));
+        }
+        report("coupled_test_model_converges");
+      }
+
+      // 18. 未収束の正直な報告: max_outer=1 では例外を投げず converged=false。
+      {
+        Solver mean(mesh, gas, make_eq(), std::make_unique<LusgsIntegrator>(1.0));
+        ScalarTransport transport(mesh, gas, dist);
+        DecaySource source(200.0);
+        transport.set_source(&source);
+        TurbField field = build_field();
+        StateField states = build_states();
+        const OuterControl outer{.max_outer = 1, .transport_rel_tol = 1.0e-3,
+                                 .transport_steps_per_outer = 20};
+        CoupledSolver coupled(mean, transport);
+        const CoupledReport rep = coupled.run(states, field, ctrl, outer);
+        GATE_CHECK(!rep.converged);
+        GATE_CHECK(rep.outer_iterations == 1);
+        GATE_CHECK(rep.transport_l2.size() == 1);
+        GATE_CHECK(std::isfinite(rep.transport_l2[0]));
+        report("coupled_not_converged_honest");
+      }
     }
 
     if (!json_path.empty()) write_json(json_path, g_linear_gradient_worst);
