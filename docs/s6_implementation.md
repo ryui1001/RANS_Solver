@@ -445,3 +445,110 @@ ls results/S6/diverge_check/fig/*.png | wc -l
 - `uvx ruff@latest check --config programs/tools/pyproject.toml`: 変更ファイル（`programs/tools/plot_case.py`、`processing/case_violations.py`、`scripts/validation_runner.py`）は **0 件**（リポート全体 63 件は既存基準。本タスクでは変更なし）
 - `uvx mypy@latest --ignore-missing-imports` 対象 5 ファイル: **0 件**
 - `python3 /tmp/opencode/s6acq/check_jp3.py . docs/s6_implementation.md STATUS.md openspec/changes/s6-turbulence-2d/tasks.md programs/tools/plot_case.py programs/tools/processing/case_violations.py`: **0 件**
+
+---
+
+## 2026-11-23: 3 章 乱流輸送系骨格（tasks 3.1〜3.5）
+
+### 位置付けと構成
+- 平均流 5×5 離散（`M5` 44 箇所）と `ViscousTerm` の `mu_eff_` 配線より下流は**一切変更せず**、スカラー n 本（SA=1、SST=2 で同一配線）の乱流輸送系を独立部品として追加した（分離解 D1）。
+- 既定は層流のまま。`LaminarModel` 既定の `ctest` と Blasius 検証が回帰ゲートになる。
+- 本タスク（3 章回帰）では**コード・テストを変更していない**。ビルドと検証の実行、および本記録の追記のみである。
+
+### 新規・変更ファイル一覧（Task 1〜4）
+
+| Task | 新規／変更 | ファイル | 役割 |
+|---|---|---|---|
+| 1 | 新規 | `programs/include/rans/turb/turb_field.hpp` / `programs/src/turb/turb_field.cpp` | `TurbField`（n 本のスカラー場）、`resize` / `scalar` / `clip_min` / `max_chi` |
+| 1 | 変更 | `programs/include/rans/grad/gradient_evaluator.hpp` / `programs/src/grad/gradient_evaluator.cpp` | `LeastSquaresGradient::compute_scalar_gradients`（Primitive 4 本と同じ stencil・同じ丸め順） |
+| 2 | 新規 | `programs/include/rans/turb/scalar_transport.hpp` / `programs/src/turb/scalar_transport.cpp` | 1 次上流対流＋2 点面差分拡散＋源項フック、陰 Euler `step`、体積重み L2 残差 |
+| 2 | 変更 | `programs/src/turb/scalar_transport.cpp` | Task 3 で `set_bc` の実配線を追加（境界面の BC 値を面マスタ構築時に解決） |
+| 2 | 新規 | `programs/include/rans/turb/scalar_line_sgs.hpp` / `programs/src/turb/scalar_line_sgs.cpp` | LU-SGS の forward/backward sweep を `M5` から `double` スカラー版へ置き換え |
+| 3 | 新規 | `programs/include/rans/turb/turb_bc.hpp` / `programs/src/turb/turb_bc.cpp` | `TurbBcSet` / `TurbWallZeroBc` / `TurbInletRatioBc` / `TurbPreserveBc` |
+| 4 | 新規 | `programs/include/rans/solver/coupled_solver.hpp` / `programs/src/solver/coupled_solver.cpp` | 平均流 `run` と輸送 `step` の外側固定点ループ、`CoupledReport` |
+| 1〜4 | 変更 | `programs/CMakeLists.txt` | lib ソース行と gate 列挙 `s6_turb_transport_gate` を追加 |
+| 1〜4 | 変更 | `programs/tests/gates/s6_turb_transport_gate.cpp` | 20 ケースの統合 Gate（下表） |
+
+### 主要裁定（2026-11-23）
+- **TurbField はスカラー主レイアウト**: `values[s*n_cells + c]`。`scalar(s)` が連続 span を返す契約と両立するこちらを正本とし、計画書の旧記述（セル主）を訂正した（commit `d2fee50`）。
+- **拡散は 2 点面差分**: `coef·(ν̂_n − ν̂_o)` を残差と LU-SGS 線形化で同一作用素にした。LS 勾配の算術面平均は陰化と不整合になるため採用せず、LS 勾配は源項の `|∇ν̂|²` のみに使う（commit `d163e18` / `70ce61b`）。
+- **`dt_c` の対流寄与は ρ なし**: `dt_c = cfl·V_c / (Σ_f |u_f·n_f|A_f + Σ_f (ν+ν̂_f)/σ·A_f/δ_f)`。流束の `mdot_f` は ρ 付きのまま。ν̂ の CFL を速度基準にした（Gate `decay_uniform_implicit_rho2` で固定）。
+- **収束判定の分母は初回外側残差 `L_1`**: `|L_k − L_{k−1}| / max(|L_1|, ε) < transport_rel_tol`。前回値を分母にすると残差の幾何減衰で変化率がほぼ定数になり判定が機能しない（commit `c756cee`）。
+- **σ = 2/3 はハードコード**: `ScalarTransport` と `TurbField` には拡散プラントル数を外部から供給する口がない。6 章で SA の σ を渡す経路を追加するまで定数のままとする（既知の制約）。
+
+### LU-SGS 対流発散の不具合（fix round 2・commit `ce708af`）
+- **症状**: 対流優勢（u=100）＋入口 BC 駆動で ν̂ がステップごとに約 4 倍へ増大し、300 ステップ後最大値 **2.2e97** に発散した。
+- **真因**: `ScalarTransport::prepare()` は対角・源項和・`dt_c` を毎ステップ零埋めしていたが、`off_coef_` と `lam_off_` をリセットしていなかった。オフ行列がステップ間で累積し、対角（毎回ゼロへ戻る）との対応が崩れて `D+L+U = A` が成り立たなくなった。壊れた暗黙作用素で陰 Euler を解き続けたことが発散の原因である。
+- **修正**: `prepare()` の冒頭で `off_coef_[c]` と `lam_off_[c]` もセルごとに零埋めする（6 行追加）。暗黙作用素 `A` 自体とその分割は変更していない。
+- **実測**: 修正前 **2.2e97** → 修正後 **0.0266**（入口外部値 0.03 の 1.5 倍の上限 0.045 を下回る）。
+- **再現 Gate ケース**: `convective_uniform_flow_bounded`（10×1 直交メッシュ、u=100、300 ステップ）。
+
+### Gate ケース表（`s6_turb_transport_gate`、20 件 ALL PASS）
+`./build/s6_turb_transport_gate` の出力およびソースから列挙した（計画書の「12 件」は執筆時点の古い数）。
+
+| # | ケース名 | 検査内容 |
+|---|---|---|
+| 1 | `field_resize_zero_fill` | `resize` 後の零埋めとセル数・スカラー数の更新 |
+| 2 | `field_scalar_span_layout` | `scalar(s)` の連続 span と `clip_min` の他スカラー非干渉 |
+| 3 | `field_max_chi` | χ = max(ν̂/ν) の算出と不正 ν の拒否 |
+| 4 | `field_invalid_rejected` | サポート外スカラー数・範囲外 s・不正 ν の `SolverError` |
+| 5 | `scalar_gradient_linear_exact` | 一様直交格子で線形関数の LS 勾配が机械制造値と一致（worst を JSON へ記録） |
+| 6 | `uniform_field_zero_residual` | 一様流＋一様 ν̂ で内部面の対流・拡散残差が機械精度 0 |
+| 7 | `linear_field_diffusion_exact` | 流束 0・ν 一定で線形 ν̂ の拡散残差 < 1e-10 |
+| 8 | `decay_uniform_implicit` | 単一セル・減衰源で陰 Euler の厳密解と一致 |
+| 8b | `decay_uniform_implicit_rho2` | ρ=2 でも `dt_c` の対流寄与は ρ なし（0.25 で不変） |
+| 9 | `line_sgs_diag_dominant` | 対角優位の合成連立を上三角・下三角の双方で 1 sweep 厳密解 |
+| 10 | `bc_wall_zero` | 壁面 `face_value = 0` と壁接セルの拡散残差が正 |
+| 11 | `bc_inlet_ratio` | 入口比 BC（既定 3.0、ν=2 → 6.0） |
+| 12 | `bc_preserve` | 未登録 patch は owner 値（preserve）として振る舞う |
+| 13 | `bc_set_lookup` | 未登録 patch は nullptr・同名再登録は `SolverError` |
+| 14 | `bc_inlet_upwind` | 流入 face で BC 値が対流流束へ効き、流出向きでは消える |
+| 15 | `closure_mu_eff_bitexact` | `μ_eff = μ_mol + kρν̂` が `cell_mu_eff()` まで到達し、2 回評価がビット一致 |
+| 16 | `laminar_passthrough_bit_identical` | `n_scalars()==0` の `CoupledSolver` が素の `Solver::run` とビット一致 |
+| 17 | `coupled_test_model_converges` | 合成源項で外側ループが収束し、輸送残差が単調減少 |
+| 18 | `coupled_not_converged_honest` | `max_outer=1` で `converged=false`・履歴 1 件・例外なし |
+| 19 | `convective_uniform_flow_bounded` | 対流優勢 u=100 で ν̂ が有界（fix round 2 の回帰） |
+
+### 既知の留保
+- **`ScalarLineSgs::solve` の `sweeps >= 2` は数学的に no-op**: 各 sweep が `rhs` と凍結係数から `x` を再計算し、前 sweep の解を初期値として使わないため、2 回目以降は 1 回目と同じ `x` になる。既定 `line_sweeps=2` のまま 5 章の MMS で空間次数を測る前にトリアージする。現状の Gate は 1 sweep で厳密解へ到達するため影響しない。
+
+### 回帰検査（Step 1・2）
+- `bash programs/tools/scripts/build.sh`: OK
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **12/12 PASS**（gate 8 + verification 3 + `perf_bench_smoke`）
+- `bash programs/tools/scripts/test_python.sh -q`: **130 passed / 3 failed**。失敗は既知の `programs/tests/verification/test_checksums_format.py` 3 件のみ（`datasets/CHECKSUMS.sha256` トップレベル台帳不在）。テストは書き換えていない。
+
+### Blasius 層流回帰（Step 3・4）
+再現コマンド（リポジトリ直下）:
+
+```
+./build/blasius_verification --acceptance --no-field --steps 300 --out results/S6/blasius_regression.json
+```
+
+- 実行は完了（pid 3664729、ログ `/tmp/opencode/s6_blasius_regression.log`、出力 `results/S6/blasius_regression.json`）。3 格子すべて `converged=true` / `aborted=false`。
+- 比較対象は `/home/inui/.local/share/opencode/worktree/775ca8/s5-dev/results/S5/blasius.json`（本 worktree に `results/S5/` は無いため、正本の絶対パスを読み取り専用で使用）。
+- キー対応: `steps = grids[i].steps`、`ratio = grids[i].residual_ratio`、`bc_max = max(grids[i].boundary_account.{mass,momentum,energy})`、`e_max_u = grids[i].e_max_u`、`e_max_cf = grids[i].e_max_cf`、格子収束次数 = `cases.S5-C-06.subcriteria.S5-C-06c.{p_obs_u,p_obs_cf}`。
+
+**層流パス不変なので完全一致を期待したが、全項目で不一致だった。** 数値は一切変更せず差分をそのまま記録する。
+
+| 格子 | 量 | S6 回帰 | S5 正本 | 判定 |
+|---|---|---|---|---|
+| 64x48 | `steps` | 110 | 103 | 不一致 |
+| 64x48 | `ratio` | 7.86605042138453e-09 | 7.9340221459384e-09 | 不一致 |
+| 64x48 | `bc_max` | 2.3471917233324427e-11 | 4.563944830661939e-11 | 不一致 |
+| 64x48 | `e_max_u` | 0.004771182727003054 | 0.02439757834427625 | 不一致 |
+| 64x48 | `e_max_cf` | 0.02130528981249788 | 0.06419618320616247 | 不一致 |
+| 128x64 | `steps` | 69 | 61 | 不一致 |
+| 128x64 | `ratio` | 1.424817595680751e-10 | 1.841127985692615e-09 | 不一致 |
+| 128x64 | `bc_max` | 1.7515297524797683e-11 | 1.0757378521899278e-10 | 不一致 |
+| 128x64 | `e_max_u` | 0.0028082870765280266 | 0.024900071754116793 | 不一致 |
+| 128x64 | `e_max_cf` | 0.010845625366037922 | 0.06815798599202397 | 不一致 |
+| 256x96 | `steps` | 101 | 67 | 不一致 |
+| 256x96 | `ratio` | 2.249407714981223e-10 | 4.050688585052034e-09 | 不一致 |
+| 256x96 | `bc_max` | 1.7093384304358164e-11 | 5.9840931576084e-11 | 不一致 |
+| 256x96 | `e_max_u` | 0.003032284987833034 | 0.025298553041826044 | 不一致 |
+| 256x96 | `e_max_cf` | 0.006613473733517118 | 0.06957253016507306 | 不一致 |
+| — | `p_obs_u` | 1.9641428646928496 | 2.6823000141400906 | 不一致 |
+| — | `p_obs_cf` | 1.8450017712067508 | 2.2005015260584146 | 不一致 |
+
+- **観察（原因の断定はしない）**: S5 正本は `solver.scheme = "Roe"`・`max_steps = 150`・ファイル時刻 2026-11-18 19:35 で、`STATUS.md` の S5 節が確定値として記録する `scheme = L2Roe`・`ratio = 7.866e-9`・`e_max_u = 0.004771` などとは異なる。S6 回帰の `e_max_u`・`e_max_cf`・`p_obs_u`・`p_obs_cf` は `STATUS.md` 記載の S5 確定値と一致するが、128x64 / 256x96 の `steps`・`ratio`・`bc_max` はわずかに異なる（当該構成は並列還元の実行ゆらぎが既知。未検証）。比較対象の出所を次章着手前に確認する課題として残す。
+- **判定**: 不一致を理由に数値のすり合わせや基準の緩和は行わない。本タスクは **DONE_WITH_CONCERNS** として報告する。
