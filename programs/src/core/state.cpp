@@ -13,6 +13,7 @@
 #include "rans/core/state.hpp"
 
 #include <cmath>
+#include <string>
 
 namespace rans {
 

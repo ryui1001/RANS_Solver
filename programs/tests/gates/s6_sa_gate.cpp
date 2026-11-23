@@ -4,15 +4,17 @@
 //    均一流での適合性（s=Λ=0）・未定義壁距離の拒否・f_t2 破壊寄与に加え、
 //    厳格単調減少する陰線形化（二重計上修正後の契約）・D4 クリップの非負性、
 //    および壁 0 / 入口 ν̂/ν=3 / 遠方保存の BC 配線を検査する。
-//    最終タスクでは連成実行後の有限性・χ 異常検知・保存則収支・JSON 完全性を加える。
+//    最終タスクでは連成実行後の有限性・χ 異常検知・保存則収支・JSON 完全性を加え、
+//    final review 指摘の入力ガード 3 件（sweeps / ρ / 入口比）も検査する。
 // ② 主な公開 API・数式 (Public API & Equations):
 //    SaModel::f_v1 / f_v2 / f_w、compute_eddy_viscosity、evaluate。
 //    χ = ν̂/ν、μ_t = ρν̂f_v1、κ_t = c_p μ_t/Pr_t、
 //    Ŝ = Ω + ν̂f_v2/(κ²d²)、P = c_b1(1−f_t2)Ŝν̂、
 //    s_out = P + c_b1/κ²·f_t2·q + c_b2/σ·|∇ν̂|²（q=(ν̂_old/d)²）、
 //    Λ = c_w1 f_w ν̂_old/d²（出典: temp1.tex Eq.(1) の破壊括弧）。
-//    破壊 D は陰項 −Λ·ν̂_new が全権表現（2026-11-24 裁定）。s_out へ −D を入れると
-//    定常不動点で有効源が P−2D になり、陰化/明示の対照が原理的に成立しなかった。
+//    破壊の主項は陰項 −Λ·ν̂_new が全権表現（2026-11-24 裁定）。s_out へ破壊の主項を
+//    入れると定常不動点で有効源が P − 2×(破壊の主項) になり、陰化/明示の対照が
+//    原理的に成立しなかった。D は Eq.(1) の括弧全体を指す。
 //    定数リテラルは temp1.tex の式から次の Python で算出した（g=10 は二分法で r を解く）:
 //    python3 -c 'import math
 //    cb1=0.1355; sigma=2/3; cb2=0.622; kappa=0.41; cw2=0.3; cw3=2.0; cv1=7.1
@@ -40,7 +42,7 @@
 //    fw_1=fw(r+cw2*(r**6-r)); q=(nh/d)**2
 //    prod=cb1*(1-ft2(chi))*s_hat*nh
 //    ft2c=(cb1/kappa**2)*ft2(chi)*q
-//    s_new=prod+ft2c                      # 新契約（破壊 D は陰項へ）
+//    s_new=prod+ft2c                      # 新契約（破壊の主項は陰項へ）
 //    s_old=prod-cw1*fw_1*q+ft2c            # 旧契約（比較用・二重計上）
 //    print(omega,prod,ft2c,s_new,s_old,cw1*fw_1*nh/d**2)'
 //    → 5.932311334467643 0.2193820031572029 0.586685813618526
@@ -144,8 +146,9 @@ std::vector<rans::Primitive> uniform_prim(long long n_cells, double rho, double 
   return prim;
 }
 
-// 全明示版のテスト用源項。新契約の s（P + f_t2' + grad）へ −Λ·ν̂_old = −D を戻し、
-// 陰係数を 0 にした旧来の全明示形 s = P − D + f_t2' + grad を返す。
+// 全明示版のテスト用源項。新契約の s（P + f_t2' + grad）へ
+// −Λ·ν̂_old = −(破壊の主項) を戻し、陰係数を 0 にした旧来の全明示形
+// s = P − (破壊の主項) + f_t2' + grad を返す。
 // （製品コードの SaModel / ScalarTransport は一切変更しない。）
 class ExplicitSaSource final : public rans::TransportSource {
  public:
@@ -155,7 +158,7 @@ class ExplicitSaSource final : public rans::TransportSource {
                 double& d_implicit_out) const override {
     double lambda = 0.0;
     inner_.evaluate(ctx, s_out, lambda);
-    s_out -= lambda * std::max(0.0, ctx.nu_hat);  // Λ·ν̂_old = D を明示側へ戻す
+    s_out -= lambda * std::max(0.0, ctx.nu_hat);  // Λ·ν̂_old = 破壊の主項を明示側へ戻す
     d_implicit_out = 0.0;
   }
   // NOLINTEND(bugprone-easily-swappable-parameters)
@@ -372,7 +375,7 @@ int main(int argc, char** argv) {
 
     // 5. temp1.tex Eq.(1) の f_t2 寄与を新契約で見る。
     //    χ = ν̂/ν = 1、ν̂ = d = 1、r = 1（クリップ前）とし、Ω を r=1 となるよう選ぶ。
-    //    新契約の s_out = P + (c_b1/κ²)f_t2 q + c_b2/σ|∇ν̂|²（D は陰項 −Λν̂_new へ）。
+    //    新契約の s_out = P + (c_b1/κ²)f_t2 q + c_b2/σ|∇ν̂|²（破壊の主項は陰項 −Λν̂_new へ）。
     //    不動点の有効源 s − Λν̂ = 0.8060678167757289 − 3.2390678167757287 = −2.433
     //    が旧 s_out と一致し、temp1.tex Eq.(1) を再現することも同時に検査する。
     //    Λ は f_t2 on/off で不変（c_w1 f_w ν̂_old/d²）であること。
@@ -408,8 +411,8 @@ int main(int argc, char** argv) {
     }
 
     // 6. SA 破壊項の陰線形化: 単一合成セル・d=2e-3・ν̂=1・流束 0・cfl=1e3 で 10 step。
-    //    新契約（破壊 D を陰項 −Λν̂_new で全権表現）では陰化の分子 ν̂+dt·s が正なので、
-    //    10 step すべてで有限かつ厳格単調減少する。全明示版（s に −D を含み Λ=0）は
+    //    新契約（破壊の主項を陰項 −Λν̂_new で全権表現）では陰化の分子 ν̂+dt·s が正なので、
+    //    10 step すべてで有限かつ厳格単調減少する。全明示版（s に破壊の主項を含み Λ=0）は
     //    同じ dt で clip 前の更新値が負化し、D4 が 0 へ戻す。分子共有の不具合は解消済み。
     {
       constexpr double kDWall = 2.0e-3;
@@ -434,7 +437,7 @@ int main(int argc, char** argv) {
       const double dt = sa_reference_dt_c(mesh, prim[0], kNu, kNuHat0, spec.cfl);
       // 陰化: s = P + f_t2' + grad > 0 → 分子が正。
       const double preclip_implicit = preclip_update(kNuHat0, dt, s_probe, lambda_probe);
-      // 全明示: s_explicit = s − Λν̂_old = P − D + f_t2' + grad（旧契約の s）。
+      // 全明示: s_explicit = s − Λν̂_old = P − (破壊の主項) + f_t2' + grad（旧契約の s）。
       const double s_explicit = s_probe - lambda_probe * kNuHat0;
       const double preclip_explicit = preclip_update(kNuHat0, dt, s_explicit, 0.0);
       std::cout << std::setprecision(17)
@@ -887,7 +890,49 @@ int main(int argc, char** argv) {
       report("sa_conservation_identity");
     }
 
-    // 15. JSON 完全性（Task 9）: --json 指定時も無指定時も 1 度書き出し、
+    // 15. 入力ガード（final review 指摘）: sweeps<1・ρ<=0・入口比 NaN/0/負が
+    //     SolverError で拒否されることを検査（ケース内で catch して「投げたこと」を見る）。
+    //     正しい入力が拒否されないことも同時に確認する。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      TurbField field;
+      field.resize(nc, 1);
+      field.scalar(0)[0] = 1.0;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 0.0, 0.0);
+      const std::vector<double> mu_mol(nc, 1.0);
+
+      ScalarTransport transport(mesh, gas, dist);
+      ScalarTransportSpec zero_sweeps;
+      zero_sweeps.line_sweeps = 0;
+      GATE_CHECK(rejects([&] { transport.step(field, prim, mu_mol, zero_sweeps); }));
+      const ScalarTransportSpec valid_spec;
+      GATE_CHECK(!rejects([&] { transport.step(field, prim, mu_mol, valid_spec); }));
+
+      auto bad_rho = prim;
+      bad_rho[0].rho = 0.0;
+      GATE_CHECK(rejects([&] { transport.step(field, bad_rho, mu_mol, valid_spec); }));
+      bad_rho[0].rho = -1.0;
+      GATE_CHECK(rejects([&] { transport.step(field, bad_rho, mu_mol, valid_spec); }));
+      bad_rho[0].rho = std::numeric_limits<double>::quiet_NaN();
+      GATE_CHECK(rejects([&] { transport.step(field, bad_rho, mu_mol, valid_spec); }));
+
+      GATE_CHECK(rejects([&] {
+        (void)TurbInletRatioBc(std::numeric_limits<double>::quiet_NaN());
+      }));
+      GATE_CHECK(rejects([&] {
+        (void)TurbInletRatioBc(std::numeric_limits<double>::infinity());
+      }));
+      GATE_CHECK(rejects([&] { (void)TurbInletRatioBc(0.0); }));
+      GATE_CHECK(rejects([&] { (void)TurbInletRatioBc(-1.0); }));
+      GATE_CHECK(!rejects([&] { (void)TurbInletRatioBc(3.0); }));
+      report("sa_input_guards");
+    }
+
+    // 16. JSON 完全性（Task 9）: --json 指定時も無指定時も 1 度書き出し、
     //     gate 名・全ケース名・verdict=ALL PASS が揃うことを読み返して検査する。
     {
       if (json_path.empty()) {
@@ -899,7 +944,8 @@ int main(int argc, char** argv) {
           "sa_destruction_implicit_stable", "sa_clip_no_negative",
           "sa_bc_wall_zero_face", "sa_bc_inlet_ratio_3", "sa_bc_farfield_preserve",
           "sa_flatplate_channel_smoke", "sa_finite_after_coupled_run",
-          "sa_chi_outlier_detected", "sa_conservation_identity", "sa_json_written"};
+          "sa_chi_outlier_detected", "sa_conservation_identity", "sa_input_guards",
+          "sa_json_written"};
       GATE_CHECK(g_cases.size() + 1 == expected.size());
       for (std::size_t i = 0; i < g_cases.size(); ++i) {
         GATE_CHECK(g_cases[i] == expected[i]);

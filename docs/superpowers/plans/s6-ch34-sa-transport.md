@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 平均流 5×5 離散を一切変更せず、スカラー n 本（n=1/n=2 同一配線）の乱流輸送系を既存ソルバに載せ、SA 1 式モデルを `s6_sa_gate` 通過まで実装する。
+**Goal:** 平均流 5×5 離散を一切変更せず、スカラー n 本（**記憶 layout は n=2 対応〔スカラー主〕、輸送 step は現状スカラー 0 のみ**）の乱流輸送系を既存ソルバに載せ、SA 1 式モデルを `s6_sa_gate` 通過まで実装する。
 
 **Architecture:** 分離解（design.md D1）。乱流場 `TurbField` を新設し、対流（1 次上流）・拡散（LS 勾配＋算術面平均）・源項（SA のみ新設、破壊項は陰線形化）をスカラー部品として組み立て、線形ソルバは既存 LU-SGS の sweep 構造を double へ置き換えたスカラー版。閉包は `TurbulenceModel` 注入のまま（`SaModel` が `TurbField` を参照して `mu_t` を出すので `ViscousTerm` は不変）、外側連成は `CoupledSolver` が平均流 run と輸送 step を往復する。
 
@@ -49,7 +49,7 @@
 ```cpp
 // turb_field.hpp — n 本スカラー場（スカラー主: values[s*n_cells + c]。2026-11-23 裁定:
 // scalar(s) が連続 span を返す契約と両立するこちらを正本とする。元記述のセル主は span と両立しない）。
-// n=1/n=2 同一配線の本体。
+// n=2 記憶 layout（スカラー主）の本体。輸送 step は現状スカラー 0 のみ。
 class TurbField {
  public:
   void resize(std::size_t n_cells, int n_scalars);   // 0 埋め。n_scalars ∈ {0,1,2}（それ以外は SolverError）
@@ -96,7 +96,8 @@ class TransportSource {         // 源項の差し替え口（ループ外で 1 
   // s_out = 生成 + c_b2/σ·|∇ν̂|² の明示寄与（残差加算）。**破壊項を s_out に含めない**。
   // d_implicit_out = 破壊項の陰線形化係数 Λ ≥ 0（残差へ +Λ·ν̂_new、対角へ +Λ）。
   // 破壊項は陰項 −Λ·ν̂_new で完全に表現する（2026-11-24 裁定。元記述の「生成 − 破壊」は
-  // s_out の −D と対角の +Λφ で定常不動点で破壊を二重計上し、有効源が P−2D になる。
+  // s_out の破壊の主項と対角の +Λφ で定常不動点で破壊を二重計上し、
+  // 有効源が P − 2×(破壊の主項) になる（D は Eq.(1) の括弧全体を指す）。
   // 発見経緯は台帳 Task 7 参照。陰化の対照テストが原理的に成立しなかったのが兆候）
   virtual void evaluate(const TransportCellContext& ctx,
                         double& s_out, double& d_implicit_out) const = 0;
@@ -264,7 +265,7 @@ class SaModel final : public TurbulenceModel, public TransportSource {
   // 一次資料と不一致。f_t2 は χ≈1 で 0.73 と無視できず、5 章の参照実装比較で誤差源になる。
   // 陰化は破壊の主項のみ: Λ = c_w1 f_w ν̂_old/d²。+c_b1/κ²·f_t2·(ν̂_old/d)² は生成側なので
   // 明示（ν̂_old 凍結）で s_out に加算し、対角には入れない）、
-  // s_out = P + c_b1/κ²·f_t2·q + c_b2/σ·|∇ν̂|²（q=(ν̂_old/d)²。D は s_out に入れない —
+  // s_out = P + c_b1/κ²·f_t2·q + c_b2/σ·|∇ν̂|²（q=(ν̂_old/d)²。破壊の主項は s_out に入れない —
   // 陰項 −Λ·ν̂_new が全権表現。不動点で temp1.tex Eq.(1) と一致）、
   // Λ = c_w1 f_w ν̂_old/d²（f_w・ν̂_old は前反復凍結）。
   // Ω は grad_u/grad_v から 2D の |∂v/∂x − ∂u/∂y|（layout は gradient_evaluator.cpp:26-61 で確認）。
@@ -335,7 +336,7 @@ class SaModel final : public TurbulenceModel, public TransportSource {
 - Consumes: 全 Task の成果物。`flat_plate_main` の既存 `WallDistance` 呼び出し（`flat_plate_main.cpp:167-168`）を `--turb sa` 時に共有する
 - Produces: `--turb sa` 実行で `CoupledReport` の要約（外側反復数・輸送残差）を stdout に印字。`--field-out` 併用時は既存書式のまま（ν̂ 列の追加は**しない** — 5 章で相談）
 
-- [ ] **Step 1**: Gate 残ケース追加（RED）: `sa_finite_after_coupled_run`（Task 8 のチャネルメッシュで CoupledSolver を 5 外側反復 → 全場有限）、`sa_chi_outlier_detected`（ν̂=1e6·ν を注入した場で `TurbField::max_chi > 3e4` を検知。閾値 3e4 は既知の落とし穴（スキル cfd-sa-turbulence））、`sa_conservation_identity`（任意の場で Σ_c R_c·V_c と（面正味流束＋源項合計）の恒等式が機械精度 — 組み立ての自己整合検査）、`sa_json_written`（`--json` 出力に gate 名・全ケース名・`ALL PASS` が揃う）
+- [ ] **Step 1**: Gate 残ケース追加（RED）: `sa_finite_after_coupled_run`（Task 8 のチャネルメッシュで CoupledSolver を 5 外側反復 → 全場有限）、`sa_chi_outlier_detected`（ν̂=1e6·ν を注入した場で `TurbField::max_chi > 3e4` を検知。閾値 3e4 は既知の落とし穴（スキル cfd-sa-turbulence））、`sa_conservation_identity`（任意の場で Σ_c R_c·V_c と（面正味流束＋源項合計）の恒等式が機械精度 — 組み立ての自己整合検査）、`sa_json_written`（`--json` 出力に gate 名・全ケース名・`ALL PASS` が揃う）。**final review 裁定（2026-11-24）**: `sa_input_guards`（final review 指摘のガード 3 件〔sweeps / ρ / 入口比〕）を追加し 16 ケース
 - [ ] **Step 2**: 失敗確認（RED）
 - [ ] **Step 3**: `flat_plate_main` に `--turb sa` を追加（`WallDistanceField` → `TurbField`（ν̂ 初期 = 3ν∞ 一様）→ `SaModel` → `ScalarTransport`（BC: plate=wall、inlet=ratio3、farfield/outflow=preserve）→ `CoupledSolver`）。既定 laminar は現行の `LaminarModel` 経路のまま 1 行も意味を変えない
 - [ ] **Step 4**: `ctest` → **13/13**

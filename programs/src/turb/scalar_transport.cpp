@@ -8,6 +8,8 @@
 //      境界面の外部 ν̂ は patch 名 → find() → face_value() をこの入口でだけ解決し、
 //      面ループ内には find()・文字列比較・if 分岐を置かない。拡散は外部値を使った
 //      2 点面差分（LU-SGS 線形化と同一作用素）。LS 勾配は源項の c_b2/σ·|∇ν̂|² のみ。
+//    - validate_inputs(): 場サイズに加えて全セル ρ>0 を検査（ν=μ_mol/ρ の inf 化と
+//      入口 BC の TurbInletRatioBc 汚染を防ぐ）。ループ外の step 入口検証のみ。
 //    - step(): (V/dt + A + VΛ)ν̂_new = V/dt·ν̂_old + V·s + 境界既知流束、A のオフ行列を
 //      lower/upper へ分割して ScalarLineSgs::solve を呼び、最後に clip_min(0)。
 //    - residual_l2(): √(Σ_c V_c·(R_c/V_c)²)（workspace.cpp:137-156 と同じ重み）。
@@ -25,6 +27,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <string>
 
 #include "rans/core/state.hpp"
 #include "rans/turb/turb_bc.hpp"
@@ -153,6 +156,14 @@ void ScalarTransport::validate_inputs(const TurbField& field,
       mu_mol.size() != nc) {
     throw SolverError(ErrCode::CountMismatch,
                       "ScalarTransport: 場・原始変数・分子粘性のサイズが不一致");
+  }
+  // ν = μ_mol/ρ が inf 化すると入口 BC (ν̂_ext = ratio·ν) まで汚染される。
+  // 計算ループの前で 1 回だけ検査する（NaN も >0 の否定で拾う）。
+  for (std::size_t c = 0; c < nc; ++c) {
+    if (!(prim[c].rho > 0.0)) {
+      throw SolverError(ErrCode::InvalidParameter,
+                        "ScalarTransport: 密度が正でない", std::to_string(c));
+    }
   }
 }
 

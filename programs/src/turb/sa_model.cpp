@@ -6,9 +6,11 @@
 //    - compute_eddy_viscosity: μ_t = ρν̂f_v1(χ)、κ_t = c_p μ_t/Pr_t。
 //    - evaluate: P = c_b1(1−f_t2)Ŝν̂、
 //      s_out = P + c_b1/κ²·f_t2·q + c_b2/σ|∇ν̂|²（q=(ν̂_old/d)²）、
-//      Λ = c_w1 f_w ν̂_old/d²（temp1.tex Eq.(1) の破壊主項）。
-//      破壊項は陰項 −Λ·ν̂_new が全権表現。s_out に −D を入れると対角 +Λφ と合わせて
-//      定常不動点で破壊が二重計上され、有効源が P−2D になる（2026-11-24 裁定）。
+//      Λ = c_w1 f_w ν̂_old/d²（破壊の主項 c_w1 f_w(ν̂/d)² の陰化係数）。
+//      D は temp1.tex Eq.(1) の括弧全体 [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)² を指し、
+//      陰化するのは破壊の主項のみ。破壊項は陰項 −Λ·ν̂_new が全権表現。
+//      s_out に破壊の主項を入れると対角 +Λφ と合わせて定常不動点で破壊が二重計上され、
+//      有効源が P − 2×(破壊の主項) + f_t2 寄与 + grad になる（2026-11-24 裁定）。
 //      Ŝ≤0 では r=0 として 0/0 を回避する（tmr_pages noteonrunning の趣旨）。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 6
@@ -117,11 +119,12 @@ void SaModel::evaluate(const TransportCellContext& ctx, double& s_out,
   const double r = std::min(10.0, nh / (s_hat * kappa2_d2)) * active;
 
   const double cw1_fw = kCw1 * f_w(r);  // Eq.(6),(7),(16)
-  // temp1.tex Eq.(1): 生成 c_b1(1−f_t2)Ŝν̂、破壊括弧
+  // temp1.tex Eq.(1): 生成 c_b1(1−f_t2)Ŝν̂、破壊括弧（= D）
   // [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)²、勾配項 c_b2/σ·|∇ν̂|²。
-  // 破壊 D = c_w1 f_w q は s_out へ入れない。陰項 −Λ·ν̂_new が全権表現し、
+  // D は括弧全体を指す（一次資料の定義）。陰化するのは破壊の主項 c_w1 f_w q のみで、
+  // これは s_out へ入れない。陰項 −Λ·ν̂_new が全権表現し、
   // 不動点（ν̂_new = ν̂_old）で有効源 s − Λν̂ が Eq.(1) と一致する。
-  // s_out の −D と対角 +Λφ を併用すると P−2D の二重計上になる（2026-11-24 裁定）。
+  // s_out へ破壊の主項と対角 +Λφ を併用すると二重計上になる（2026-11-24 裁定）。
   // f_t2 寄与は符号上プラス（生成側）なので明示・ν̂_old 凍結で s_out へ残す。
   const double production = kCb1 * (1.0 - ft2) * s_hat_raw * nh;
   const double nu_hat_over_d = nh / d;

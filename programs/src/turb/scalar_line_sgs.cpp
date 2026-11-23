@@ -9,6 +9,7 @@
 //      後退 x[c]  = x*[c]  + Σ_k upper[c][k]·x[nb_k]   / diag[c]
 //      （nb_k = stencils_[c].neighbours[k]。lusgs_integrator.cpp:199-240 と同じ
 //        前進は star 値・後退は更新済み値を参照する順序。）
+//      sweeps < 1 は SolverError。無言 return で「解いたふり」しないための入口検証。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
 
 #include "rans/core/state.hpp"
 
@@ -49,7 +51,11 @@ void ScalarLineSgs::solve(std::span<const double> diag, std::span<const double> 
                         "ScalarLineSgs::solve: 対角が正でない", std::to_string(c));
     }
   }
-  if (sweeps <= 0) return;
+  if (sweeps < 1) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "ScalarLineSgs::solve: sweeps は 1 以上が必要",
+                      std::to_string(sweeps));
+  }
 
   std::vector<double> x_star(nc);
   for (int sweep = 0; sweep < sweeps; ++sweep) {

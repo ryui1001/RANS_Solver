@@ -59,7 +59,7 @@
 
 ## 3. 乱流輸送系の骨格(A2)
 
-- [x] 3.1 乱流輸送系の部品 API を定義する(輸送変数 n 本、対流・拡散・源項・境界の統一 API、n = 1 / 2 を同一配線で扱う)。面・セルループ内に分岐を持たない
+- [x] 3.1 乱流輸送系の部品 API を定義する（輸送変数 n 本、対流・拡散・源項・境界の統一 API。**記憶 layout は n=2 対応〔スカラー主〕、輸送 step は現状スカラー 0 のみ**）。面・セルループ内に分岐を持たない
   - 完了 2026-11-23: `TurbField`（スカラー主・n=0/1/2）／`LeastSquaresGradient::compute_scalar_gradients`／`TransportSource`／`ScalarTransport`／`ScalarLineSgs`／`TurbBcSet` を追加。対流は 1 次上流、拡散は 2 点面差分、模型選択・BC 解決はループ外の 1 回だけ。統合 Gate `s6_turb_transport_gate` は **20 ケース ALL PASS**。
 - [x] 3.2 乱流変数を載せる状態フィールドとワークスペースを追加し、既存の平均流 `StateField` / `ResidualWorkspace` の確保・破棄手順に統合する
   - 完了 2026-11-24: `TurbField` は独立部品として保持し、driver の `Solver` 構築箇所で `resize(n_cells, 1)` する（`--turb sa` 経路）。`StateField` / `ResidualWorkspace` は変更せず、`CoupledSolver` の層流パス（n=0）が素の `Solver::run` とビット一致することを Gate `laminar_passthrough_bit_identical` が検査。
