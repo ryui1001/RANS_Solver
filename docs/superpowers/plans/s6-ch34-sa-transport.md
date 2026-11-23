@@ -256,7 +256,11 @@ class SaModel final : public TurbulenceModel, public TransportSource {
       std::span<const double> grad_u, std::span<const double> grad_v,
       std::span<const double> mu_mol,
       std::span<double> mu_t_out, std::span<double> kappa_t_out) const override;
-  // Ŝ = Ω + ν̂·f_v2/(κ²d²)、P = c_b1(1−f_t2)Ŝν̂、D = c_w1 f_w(ν̂/d)²、
+  // Ŝ = Ω + ν̂·f_v2/(κ²d²)、P = c_b1(1−f_t2)Ŝν̂、D = [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)²
+  // （2026-11-24 裁定: temp1.tex Eq.(1) の破壊括弧は f_t2 項つき。元記述の c_w1 f_w のみは
+  // 一次資料と不一致。f_t2 は χ≈1 で 0.73 と無視できず、5 章の参照実装比較で誤差源になる。
+  // 陰化は破壊の主項のみ: Λ = c_w1 f_w ν̂_old/d²。+c_b1/κ²·f_t2·(ν̂_old/d)² は生成側なので
+  // 明示（ν̂_old 凍結）で s_out に加算し、対角には入れない）、
   // s = P − D + c_b2/σ·|∇ν̂|²、Λ = c_w1 f_w ν̂_old/d²（f_w・ν̂_old は前反復凍結）。
   // Ω は grad_u/grad_v から 2D の |∂v/∂x − ∂u/∂y|（layout は gradient_evaluator.cpp:26-61 で確認）。
   // **Ŝ ≤ 0 のとき r = 0 とする**（r = ν̂/(Ŝκ²d²) の 0/0 回避。均一流+ν̂=0 で NaN を出さないため。
