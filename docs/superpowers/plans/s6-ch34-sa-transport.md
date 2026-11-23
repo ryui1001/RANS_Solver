@@ -22,7 +22,7 @@
 - AGENTS 規約: `.hpp`/`.cpp` 1対1・1 ファイル 400〜500 行以内・冒頭 3 項目ヘッダ（役割／公開 API と数式／設計参照）・面・セルループ内に `if` 分岐を作らない（部品選択はループ外）。
 - `datasets/`・`results/`・原本 PDF を git に追加しない。`git add -f` 禁止。コミットメッセージは自然な日本語（中文・ハングル混入なし。走査: `python3 /tmp/opencode/s6acq/check_jp3.py . <相対パス>` 指摘 0 件）。
 - 検査基準（リポジトリ直下 `/home/inui/.local/share/opencode/worktree/775ca8/S6-Qwen`）:
-  `bash programs/tools/scripts/build.sh` → `uvx --from cmake ctest --test-dir build --output-on-failure`（11/11 → 12/12 → 13/13）→ `bash programs/tools/scripts/test_python.sh -q`（既知失敗は `programs/tests/verification/test_checksums_format.py` の 3 件のみ）→ 変更・新規 .cpp の clang-tidy の新規指摘 0 件（`programs/tools/scripts/static_analysis.sh`。baseline: `viscous_term.cpp:26,47` の既存 bugprone 2 件と uvx 環境の `omp.h` 未解決は許容）。
+  `bash programs/tools/scripts/build.sh` → `uvx --from cmake ctest --test-dir build --output-on-failure`（11/11 → 12/12 → 13/13）→ `bash programs/tools/scripts/test_python.sh -q`（既知失敗は `programs/tests/verification/test_checksums_format.py` の 3 件のみ）→ 変更・新規 .cpp の clang-tidy の新規指摘 0 件（リポジトリ全体の baseline は大きい（実測 148 件）ため基準にしない。判定は差分ファイル単位。uvx 環境の `omp.h` 未解決は許容）。
 
 ## Review Focus
 
@@ -47,7 +47,9 @@
 - Produces:
 
 ```cpp
-// turb_field.hpp — n 本スカラー場（セル主: values[c*n + s]）。n=1/n=2 同一配線の本体。
+// turb_field.hpp — n 本スカラー場（スカラー主: values[s*n_cells + c]。2026-11-23 裁定:
+// scalar(s) が連続 span を返す契約と両立するこちらを正本とする。元記述のセル主は span と両立しない）。
+// n=1/n=2 同一配線の本体。
 class TurbField {
  public:
   void resize(std::size_t n_cells, int n_scalars);   // 0 埋め。n_scalars ∈ {0,1,2}（それ以外は SolverError）
