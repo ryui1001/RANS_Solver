@@ -323,6 +323,12 @@ class SaModel final : public TurbulenceModel, public TransportSource {
 **Files:**
 - Modify: `programs/tests/gates/s6_sa_gate.cpp`（残ケース＋JSON 完成）
 - Modify: `programs/main/flat_plate_main.cpp`（`--turb {laminar,sa}` オプション。既定 `laminar` は現行コードパスをそのまま通す）
+- Modify: `programs/include/rans/turb/scalar_transport.hpp`、`programs/src/turb/scalar_transport.cpp`
+  （2026-11-24 裁定: `sa_conservation_identity` はセル別残差が必要だが公開 API は `residual_l2`（L2 のみ）で検証不能。
+  公開アクセサ `residual_cells()`（セル別残差を返す診断用。`residual_l2` はそれを再利用するようリファクタし、
+  数式・既存挙動は不変）を追加する。恒等式の右辺（面正味流束）を Gate が独立計算するには流束ループの複写が
+  必要になるため、必要なら診断用アクセサ `net_boundary_flux_sum()`（境界面流束の符号付き合計）も同じく追加してよい。
+  Gate 内での流束組み立てループの再実装はロジック複写の缺陷として不採用。追加アクセサは診断専用と明記すること）
 - Modify: `docs/s6_implementation.md`（4 章節の確定）、`STATUS.md`、`openspec/changes/s6-turbulence-2d/tasks.md`（3.1〜3.5・4.1〜4.5 のチェックと完了記録）
 
 **Interfaces:**
