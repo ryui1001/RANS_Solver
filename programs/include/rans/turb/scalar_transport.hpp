@@ -8,13 +8,18 @@
 //    - class rans::TransportSource: evaluate(ctx, s_out, d_implicit_out)。
 //      s_out は残差への明示加算、d_implicit_out は破壊項の陰係数 Λ（対角 +Λ）。
 //    - struct rans::ScalarTransportSpec: cfl, line_sweeps。
-//    - class rans::ScalarTransport: set_source / set_bc / step / residual_l2。
+//    - class rans::ScalarTransport: set_source / set_bc / step / residual_l2、
+//      および診断・検証専用の residual_cells / net_boundary_flux_sum。
 //      dt_c = cfl·V_c / (Σ_f |ū_f·ΔS_f| + Σ_f (ν_f+ν̂_f)/σ·A_f/(d_o+d_n))、
 //      対流は 1 次上流、拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
 //      LS 勾配は源項の |∇ν̂|² のみ。step 後に clip_min(0)（D4）。
 //      境界面は patch 名 → TurbBcSet::find() → face_value() を step 入口で 1 回解決し、
 //      面ループ内には find()・文字列比較・分岐を置かない。未登録 patch は preserve。
 //    - residual_l2: workspace.cpp:137-156 と同じ体積重みのスカラー版。
+//    - residual_cells / net_boundary_flux_sum: 診断・検証専用（Gate の保存則収支検査）。
+//      residual_cells[c] は prepare() 後の凍結係数で組み立てたセル別残差。
+//      net_boundary_flux_sum は境界面流束の符号付き合計（内部面は active=1 で寄与しない）。
+//      恒等式 Σ_c R_c = net_boundary_flux_sum + Σ_c V_c(Λ_c φ_c − s_c)。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2 / Task 3
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
@@ -69,6 +74,15 @@ class ScalarTransport {
   std::vector<double> residual_l2(const TurbField& field, std::span<const Primitive> prim,
                                   std::span<const double> mu_mol) const;
 
+  // 以下 2 つは診断・検証専用。製品の収束判定は residual_l2 のみが読む。
+  // セル別残差（面流束の owner/neighbour 打消し込み・源項 V(Λφ−s) 込み）。
+  std::vector<double> residual_cells(const TurbField& field,
+                                     std::span<const Primitive> prim,
+                                     std::span<const double> mu_mol) const;
+  // 境界面流束の符号付き合計。内部面は active=1 で寄与しない。
+  double net_boundary_flux_sum(const TurbField& field, std::span<const Primitive> prim,
+                               std::span<const double> mu_mol) const;
+
  private:
   // 面 1 枚の接続情報。境界面は neighbour=owner・active=0 として配列外の
   // ダミースロットへ書き、ループ内の境界判定分岐をなくす。
@@ -83,6 +97,9 @@ class ScalarTransport {
     double d_neighbour = 0.0;
     double active = 0.0;  // 内部・周期面 = 1、境界面 = 0
   };
+
+  // 診断アクセサと残差組み立てで共有する 1 面の流束（prepare() 後の凍結係数を読む）。
+  double face_flux_at(std::size_t face_index, std::span<const double> phi) const;
 
   std::size_t stencil_index(long long cell, long long other) const;
   void validate_inputs(const TurbField& field, std::span<const Primitive> prim,

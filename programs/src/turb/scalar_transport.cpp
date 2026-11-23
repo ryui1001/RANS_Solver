@@ -11,6 +11,10 @@
 //    - step(): (V/dt + A + VΛ)ν̂_new = V/dt·ν̂_old + V·s + 境界既知流束、A のオフ行列を
 //      lower/upper へ分割して ScalarLineSgs::solve を呼び、最後に clip_min(0)。
 //    - residual_l2(): √(Σ_c V_c·(R_c/V_c)²)（workspace.cpp:137-156 と同じ重み）。
+//      residual_cells() を再利用するため L2 の数式・丸め順は不変。
+//    - residual_cells() / net_boundary_flux_sum(): 診断・検証専用のアクセサ。
+//      前者はセル別残差、後者は境界面流束の符号付き合計（内部面は寄与しない）。
+//      両者は face_flux_at()（prepare() 後の凍結係数から 1 面の流束を計算）を共有する。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2 / Task 3
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
@@ -321,7 +325,24 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
   field.clip_min(0, 0.0);  // クリップ形のみ（D4）
 }
 
-std::vector<double> ScalarTransport::residual_l2(const TurbField& field,
+double ScalarTransport::face_flux_at(std::size_t fi, std::span<const double> phi) const {
+  const FaceConn& f = faces_[fi];
+  const std::size_t o = static_cast<std::size_t>(f.owner);
+  const std::size_t n = static_cast<std::size_t>(f.neighbour);
+  const double mdot = face_mdot_[fi];
+  const double wpos = std::max(mdot, 0.0);
+  const double wneg = std::min(mdot, 0.0);
+  const double a = f.active;
+  const double h = face_bc_[fi];
+  const double active_bc = a + (1.0 - a) * h;
+  const double conv_o = wpos + (1.0 - a) * (1.0 - h) * wneg;
+  const double conv_e = active_bc * wneg;
+  const double diff_coef = active_bc * face_coef_[fi];
+  const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
+  return (conv_o + diff_coef) * phi[o] + (conv_e - diff_coef) * other_phi;
+}
+
+std::vector<double> ScalarTransport::residual_cells(const TurbField& field,
                                                  std::span<const Primitive> prim,
                                                  std::span<const double> mu_mol) const {
   const ScalarTransportSpec default_spec;
@@ -334,26 +355,37 @@ std::vector<double> ScalarTransport::residual_l2(const TurbField& field,
   // prepare() と同じ分岐なしの係数で、内部・BC 境界・preserve を扱う。
   for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
     const FaceConn& f = faces_[fi];
-    const std::size_t o = static_cast<std::size_t>(f.owner);
-    const std::size_t n = static_cast<std::size_t>(f.neighbour);
-    const double mdot = face_mdot_[fi];
-    const double wpos = std::max(mdot, 0.0);
-    const double wneg = std::min(mdot, 0.0);
-    const double a = f.active;
-    const double h = face_bc_[fi];
-    const double active_bc = a + (1.0 - a) * h;
-    const double conv_o = wpos + (1.0 - a) * (1.0 - h) * wneg;
-    const double conv_e = active_bc * wneg;
-    const double diff_coef = active_bc * face_coef_[fi];
-    const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
-    const double face_flux = (conv_o + diff_coef) * phi[o] + (conv_e - diff_coef) * other_phi;
-    residual[o] += face_flux;
-    residual[n] += -a * face_flux;
+    const double face_flux = face_flux_at(fi, phi);
+    residual[static_cast<std::size_t>(f.owner)] += face_flux;
+    residual[static_cast<std::size_t>(f.neighbour)] += -f.active * face_flux;
   }
   for (std::size_t c = 0; c < nc; ++c) {
     const double vol = mesh_.cell_volume[c];
     residual[c] += vol * (lam_src_[c] * phi[c] - s_src_[c]);
   }
+  return residual;
+}
+
+double ScalarTransport::net_boundary_flux_sum(const TurbField& field,
+                                              std::span<const Primitive> prim,
+                                              std::span<const double> mu_mol) const {
+  const ScalarTransportSpec default_spec;
+  prepare(field, prim, mu_mol, default_spec);
+  const std::span<const double> phi = field.scalar(0);
+  double sum = 0.0;
+  // 診断専用。流束の組み立ては face_flux_at() の 1 本だけを使い、
+  // 境界面（active=0）の正味流束を足す。内部面は active=1 で寄与しない。
+  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+    sum += (1.0 - faces_[fi].active) * face_flux_at(fi, phi);
+  }
+  return sum;
+}
+
+std::vector<double> ScalarTransport::residual_l2(const TurbField& field,
+                                                  std::span<const Primitive> prim,
+                                                  std::span<const double> mu_mol) const {
+  const std::vector<double> residual = residual_cells(field, prim, mu_mol);
+  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
   std::vector<double> out(static_cast<std::size_t>(field.n_scalars()), 0.0);
   double sum = 0.0;
   for (std::size_t c = 0; c < nc; ++c) {

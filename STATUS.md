@@ -62,7 +62,7 @@
 
 ---
 
-## S6 の現在状態（`in_progress` — 1〜3 章完了、criteria は部分承認済、次は 4 章）
+## S6 の現在状態（`in_progress` — 1〜4 章完了、criteria は部分承認済、次は 5 章）
 
 ### 分割（2026-11-21）
 - S6 = **2D 乱流閉包（SA 1 式 + k-ω SST 1994 版・TMR 命名 SSTm）と 2D 検証**。3D TMR bump3d との数値比較・3D 前処理と高速化は **S6b** へ分離し、`nasa_tmr_bump3d.toml` は S6b が持つ（`docs/roadmap.md` の S6 / S6b）。
@@ -109,12 +109,17 @@
 - **Blasius 回帰は一致（比較基準の訂正付き）**: 初回は s5-dev の旧 `Roe` / `max_steps=150` 実行（2026-11-18）を誤って基準にしたが、回帰基準を `STATUS.md` の S5 確定値（L2Roe・steps 300・2026-11-19 統合後）へ切り替えた。全誤差量（`e_max_u` / `e_max_cf`）と格子収束次数（`p_obs_u=1.9641` / `p_obs_cf=1.8450`）は確定値と一致し、64x48 の反復経路量も一致 → **回帰 PASS**。128x64 / 256x96 の反復経路量（steps・ratio・bc_max）の差は実行ゆらぎか 2026-11-19 測定時との条件差か未特定（決定性チェックは実行コストに見合わず中止）。平均流離散化無変更は `git log 8de67c2..HEAD` で裏取り済み。詳細は `docs/s6_implementation.md`。
 - 既知の留保: `ScalarLineSgs::solve` の `sweeps>=2` は数学的に no-op。5 章 MMS 前にトリアージする。
 
+### 4 章 乱流 SA 閉包と源項の完了（2026-11-24・tasks 4.1〜4.5）
+- **4 章完了・次は 5 章**。SaModel（temp1.tex Eq.(1) の破壊括弧を f_t2 込みで採用、破壊は陰項 −Λν̂_new が全権）／陰線形化／D4 クリップ 1 種／乱流 BC（壁 0・入口 ν̂/ν=3・遠方保存）を実装。`s6_sa_gate` **15/15 ALL PASS**、`ctest` **13/13**、`test_python.sh` は既知 3 件のみ fail。平均流 5×5 離散・既定の層流パスは不変（実機 stdout は `diff` 完全一致）。
+- **driver 配線**: `flat_plate_main --turb sa` で WallDistance → TurbField（ν̂=3ν∞）→ SaModel → ScalarTransport → CoupledSolver。層流では WallDistance の遅延計算を維持し、`--field-out` 書式も不変（ν̂ 列なし）。実機スモーク（48×24・100 steps）は exit 0、外側 20 反復（上限到達）、輸送残差 1.356904e-03、converged=false、平均流 final_res 1244.6983、全計算列有限（`k` / `omega` は SST 未実装の既存 NaN）。ログは `results/S6/flat_plate_sa_smoke.log`（Git 登録外）。
+- 診断アクセサ `residual_cells` / `net_boundary_flux_sum` を追加し、保存則収支 `ΣR = 境界正味流束 + ΣV(Λφ−s)` を Gate が機械精度（誤差 0）で検査。`residual_l2` の数式・既存挙動は不変。負 ν̂ 許容形（SA-neg）は f_v1 の符号・陰係数・D4 の観点から不採用（理由は `docs/s6_implementation.md` 4.8 節）。
+
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol`、乱流 MMS の `tol_p`（＋ 不使用のまま残した mindist 旧キー 3 つと判定帯 1 つ）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
-- ~~**次の実装は tasks 2.6**~~ → **2.6 完了（2026-11-22）**。`mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）は実測で解消し、壁距離の遠方クランプ修正と Gate 化まで完了。3.1〜3.5 は完了（上記 3 章節）。次の実装は **4.1（SA 閉包と源項）** から進める。
+- ~~**次の実装は tasks 2.6**~~ → **2.6 完了（2026-11-22）**。`mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）は実測で解消し、壁距離の遠方クランプ修正と Gate 化まで完了。3.1〜3.5 と 4.1〜4.5 も完了（上記 3・4 章節）。次の実装は **5.1（SA の 2D 検証・乱流 MMS）** から進める。
 - **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（現状 `test_python.sh` は 127 passed / 3 failed）。
-- 3 章（乱流輸送系の骨格）は完了。**次は 4 章（SA 閉包と源項 → s6_sa_gate）**。壁距離の合否判定は曲壁 0.25（第 2 回）・構造格子 1.0e-12（第 3 回）・mindist 3 キー（第 4 回、verdict=pass）を実施済み。
+- 3 章（乱流輸送系の骨格）と 4 章（SA 閉包と源項 → s6_sa_gate → driver 配線）は完了。**次は 5 章（SA の 2D 検証・乱流 MMS）**。壁距離の合否判定は曲壁 0.25（第 2 回）・構造格子 1.0e-12（第 3 回）・mindist 3 キー（第 4 回、verdict=pass）を実施済み。
 
 ---
 

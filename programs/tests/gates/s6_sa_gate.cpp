@@ -4,6 +4,7 @@
 //    均一流での適合性（s=Λ=0）・未定義壁距離の拒否・f_t2 破壊寄与に加え、
 //    厳格単調減少する陰線形化（二重計上修正後の契約）・D4 クリップの非負性、
 //    および壁 0 / 入口 ν̂/ν=3 / 遠方保存の BC 配線を検査する。
+//    最終タスクでは連成実行後の有限性・χ 異常検知・保存則収支・JSON 完全性を加える。
 // ② 主な公開 API・数式 (Public API & Equations):
 //    SaModel::f_v1 / f_v2 / f_w、compute_eddy_viscosity、evaluate。
 //    χ = ν̂/ν、μ_t = ρν̂f_v1、κ_t = c_p μ_t/Pr_t、
@@ -51,20 +52,37 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "rans/bc/boundary_condition.hpp"
+#include "rans/bc/farfield_bc.hpp"
+#include "rans/bc/wall_bc.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/core/workspace.hpp"
+#include "rans/flux/roe_flux.hpp"
+#include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/mesh/wall_distance.hpp"
+#include "rans/model/molecular_viscosity.hpp"
+#include "rans/recon/reconstructor.hpp"
+#include "rans/solver/coupled_solver.hpp"
+#include "rans/solver/equation_system.hpp"
+#include "rans/solver/solver.hpp"
+#include "rans/terms/inviscid_term.hpp"
+#include "rans/terms/time_term.hpp"
+#include "rans/terms/viscous_term.hpp"
+#include "rans/time/lusgs_integrator.hpp"
 #include "rans/turb/sa_model.hpp"
 #include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/turb_bc.hpp"
@@ -217,7 +235,8 @@ void write_json(const std::string& path) {
   }
   os << "\n  ],\n  \"mu_t_worst_error\": " << g_mu_t_worst
      << ",\n  \"conformability_s\": " << g_conformability_s
-     << ",\n  \"conformability_lambda\": " << g_conformability_lambda << "\n}\n";
+     << ",\n  \"conformability_lambda\": " << g_conformability_lambda
+     << ",\n  \"verdict\": \"ALL PASS\"\n}\n";
   os.close();
   GATE_CHECK(!os.fail());
 }
@@ -710,7 +729,199 @@ int main(int argc, char** argv) {
       report("sa_flatplate_channel_smoke");
     }
 
-    if (!json_path.empty()) write_json(json_path);
+    // 12. 連成実行後の有限性（Task 9）: Task 8 と同じ 20×10 チャネルに SaModel を
+    //     平均流の粘性項と輸送源項の両方へ注入し、CoupledSolver を 5 外側反復回す。
+    //     平均流・ν̂・μ_t の全場が有限で、ν̂ と μ_t が非負であることを検査する。
+    {
+      constexpr int kNx = 20;
+      constexpr int kNy = 10;
+      const BoxSpec spec{.nx = kNx, .ny = kNy, .nz = 1,
+                         .lx = 2.0, .ly = 1.0, .lz = 1.0,
+                         .patch_names{"inlet", "farfield", "wall", "farfield", "side", "side"}};
+      const Mesh mesh = BoxMeshGenerator(spec).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = flatplate_wall_distance(mesh);
+      const double nu = 1.5;
+      const FreestreamState fs{101325.0, 300.0, 30.0, 0.0, 0.0};
+      BoundarySet bcs;
+      bcs.add("inlet", std::make_unique<SubsonicInflowBc>(fs));
+      bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
+      bcs.add("wall", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
+      bcs.add("side", std::make_unique<SlipWallBc>());
+
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 3.0 * nu);
+      const SaModel source(field, dist);
+      EquationSystem eq(
+          std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
+                                         std::make_unique<RoeFlux>()),
+          std::make_unique<ViscousTerm>(
+              std::make_unique<LeastSquaresGradient>(mesh),
+              std::make_unique<ConstantViscosity>(nu),
+              std::make_unique<SaModel>(field, dist)),
+          nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(1.0));
+      Solver mean(mesh, gas, std::move(eq), std::make_unique<LusgsIntegrator>(1.0));
+
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_source(&source);
+      TurbBcSet tbc;
+      tbc.add("inlet", std::make_unique<TurbInletRatioBc>(3.0));
+      tbc.add("wall", std::make_unique<TurbWallZeroBc>());
+      transport.set_bc(&tbc);
+
+      StateField states(nc, gas.to_conservative(
+          Primitive{1.2, 30.0, 0.0, 0.0, 101325.0, 300.0, 347.0}));
+      const StepControl ctrl{.max_steps = 10, .residual_tol = 1.0e-8};
+      const OuterControl outer{.max_outer = 5, .transport_rel_tol = 1.0e-3,
+                               .transport_steps_per_outer = 20};
+      CoupledSolver coupled(mean, transport);
+      const CoupledReport rep = coupled.run(states, field, ctrl, outer);
+      GATE_CHECK(rep.outer_iterations == 5);
+      GATE_CHECK(rep.transport_l2.size() == static_cast<std::size_t>(outer.max_outer));
+      for (double value : rep.transport_l2) GATE_CHECK(std::isfinite(value));
+      for (std::size_t c = 0; c < nc; ++c) {
+        const Conservative& q = states[c];
+        GATE_CHECK(std::isfinite(q.rho) && std::isfinite(q.rho_u) &&
+                   std::isfinite(q.rho_v) && std::isfinite(q.rho_w) &&
+                   std::isfinite(q.rho_E));
+        const double nu_hat = field.scalar(0)[c];
+        GATE_CHECK(std::isfinite(nu_hat) && nu_hat >= 0.0);
+      }
+      const ViscousTerm* viscous = mean.equation().viscous();
+      GATE_CHECK(viscous != nullptr);
+      for (double mu_t : viscous->mu_t()) GATE_CHECK(std::isfinite(mu_t) && mu_t >= 0.0);
+      std::cout << std::setprecision(17)
+                << "  coupled outer=" << rep.outer_iterations
+                << " final transport L2=" << rep.transport_l2.back() << '\n';
+      report("sa_finite_after_coupled_run");
+    }
+
+    // 13. χ 異常検知（Task 9）: 通常の入口比 ν̂/ν=3 は正常と判定し、
+    //     1e6 倍を注入した場は max_chi > 3e4 で検知する。閾値 3e4 はスキル
+    //     cfd-sa-turbulence に記録された落とし穴（χ が大きすぎると f_v1 が 1 に
+    //     張り付き ν̂ の変化が渦粘性へ反映されなくなる）に由来する。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 2, .ny = 2, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const std::vector<double> nu(nc, 1.5);
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 3.0 * nu[0]);
+      GATE_CHECK(field.max_chi(nu) <= 3.0e4);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 1.0e6 * nu[0]);
+      const double chi = field.max_chi(nu);
+      std::cout << std::setprecision(17) << "  injected max chi=" << chi << '\n';
+      GATE_CHECK(chi > 3.0e4);
+      report("sa_chi_outlier_detected");
+    }
+
+    // 14. 保存則収支（Task 9）: 内部面流束は owner/neighbour で打ち消し合うため、
+    //     Σ_c R_c = 境界正味流束 + Σ_c V_c(Λ_c φ_c − s_c)。
+    //     右辺の面流束は ScalarTransport の診断アクセサ（net_boundary_flux_sum）を
+    //     使い、Gate 内で流束ループを複写しない。源項ありの V(Λφ−s) は公開 API
+    //     SaModel::evaluate から再計算する（一様場なので ω=∇ν̂=0）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 3, .nz = 1,
+                                          .lx = 2.0, .ly = 1.0, .lz = 1.0,
+                                          .patch_names{"inlet", "farfield", "wall",
+                                                       "farfield", "side", "side"}}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = flatplate_wall_distance(mesh);
+      const double nu = 1.5;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const std::vector<double> mu_mol(nc, nu);
+      TurbBcSet bc;
+      bc.add("inlet", std::make_unique<TurbInletRatioBc>(3.0));
+      bc.add("wall", std::make_unique<TurbWallZeroBc>());
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 3.0 * nu);
+
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bc);
+      transport.set_source(nullptr);
+      const auto residual_none = transport.residual_cells(field, prim, mu_mol);
+      const double bnd_none = transport.net_boundary_flux_sum(field, prim, mu_mol);
+      double sum_none = 0.0;
+      double mag_none = std::abs(bnd_none);
+      for (std::size_t c = 0; c < nc; ++c) {
+        sum_none += residual_none[c];
+        mag_none += std::abs(residual_none[c]);
+      }
+      const double scale_none = std::max(1.0, mag_none);
+      std::cout << std::setprecision(17)
+                << "  no source: sum R=" << sum_none << " boundary=" << bnd_none
+                << " err=" << std::abs(sum_none - bnd_none) << '\n';
+      GATE_CHECK(std::abs(sum_none - bnd_none) <= 1.0e-12 * scale_none);
+
+      const SaModel model(field, dist);
+      transport.set_source(&model);
+      const auto residual_sa = transport.residual_cells(field, prim, mu_mol);
+      const double bnd_sa = transport.net_boundary_flux_sum(field, prim, mu_mol);
+      double source_sum = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        const TransportCellContext ctx{field.scalar(0)[c], dist.at(static_cast<long long>(c)),
+                                       nu, prim[c].rho, 0.0, 0.0};
+        double s = 0.0;
+        double lambda = 0.0;
+        model.evaluate(ctx, s, lambda);
+        source_sum += mesh.cell_volume[c] * (lambda * field.scalar(0)[c] - s);
+      }
+      double sum_sa = 0.0;
+      double mag_sa = std::abs(bnd_sa) + std::abs(source_sum);
+      for (std::size_t c = 0; c < nc; ++c) {
+        sum_sa += residual_sa[c];
+        mag_sa += std::abs(residual_sa[c]);
+      }
+      const double scale_sa = std::max(1.0, mag_sa);
+      const double expected_sa = bnd_sa + source_sum;
+      std::cout << std::setprecision(17)
+                << "  SA source: sum R=" << sum_sa << " expected=" << expected_sa
+                << " (boundary=" << bnd_sa << " + source=" << source_sum
+                << ") err=" << std::abs(sum_sa - expected_sa) << '\n';
+      GATE_CHECK(std::abs(sum_sa - expected_sa) <= 1.0e-12 * scale_sa);
+      report("sa_conservation_identity");
+    }
+
+    // 15. JSON 完全性（Task 9）: --json 指定時も無指定時も 1 度書き出し、
+    //     gate 名・全ケース名・verdict=ALL PASS が揃うことを読み返して検査する。
+    {
+      if (json_path.empty()) {
+        json_path = (std::filesystem::temp_directory_path() / "s6_sa_gate.json").string();
+      }
+      const std::vector<std::string> expected{
+          "sa_golden_values", "sa_mu_t_nonnegative", "sa_conformability_zero",
+          "sa_undefined_wall_distance_throws", "sa_destruction_ft2",
+          "sa_destruction_implicit_stable", "sa_clip_no_negative",
+          "sa_bc_wall_zero_face", "sa_bc_inlet_ratio_3", "sa_bc_farfield_preserve",
+          "sa_flatplate_channel_smoke", "sa_finite_after_coupled_run",
+          "sa_chi_outlier_detected", "sa_conservation_identity", "sa_json_written"};
+      GATE_CHECK(g_cases.size() + 1 == expected.size());
+      for (std::size_t i = 0; i < g_cases.size(); ++i) {
+        GATE_CHECK(g_cases[i] == expected[i]);
+      }
+      // 全ケース名を JSON へ揃えるため、自身の名前を登録してから書き出す。
+      // 検査に失敗した時点で exit するので、PASS の印字は検証の後に行う。
+      g_cases.push_back("sa_json_written");
+      write_json(json_path);
+      std::ifstream is(json_path);
+      GATE_CHECK(is.good());
+      const std::string content((std::istreambuf_iterator<char>(is)),
+                                std::istreambuf_iterator<char>());
+      GATE_CHECK(content.find("\"gate\": \"s6_sa_gate\"") != std::string::npos);
+      for (const std::string& name : expected) {
+        GATE_CHECK(content.find("{\"name\": \"" + name + "\", \"pass\": true}") !=
+                   std::string::npos);
+      }
+      GATE_CHECK(content.find("\"verdict\": \"ALL PASS\"") != std::string::npos);
+      std::cout << "  json=" << json_path << " cases=" << expected.size() << '\n';
+      std::cout << "  sa_json_written: PASS\n";
+    }
+
   } catch (const SolverError& error) {
     std::cerr << "FAIL: SolverError code=" << static_cast<int>(error.code)
               << " context=" << error.context << " what=" << error.what() << '\n';

@@ -59,19 +59,29 @@
 
 ## 3. 乱流輸送系の骨格(A2)
 
-- [ ] 3.1 乱流輸送系の部品 API を定義する(輸送変数 n 本、対流・拡散・源項・境界の統一 API、n = 1 / 2 を同一配線で扱う)。面・セルループ内に分岐を持たない
-- [ ] 3.2 乱流変数を載せる状態フィールドとワークスペースを追加し、既存の平均流 `StateField` / `ResidualWorkspace` の確保・破棄手順に統合する
-- [ ] 3.3 閉包 map へ乱流場を渡す経路を追加し、`ViscousTerm` の `mu_t_ / kappa_t_ / mu_eff_` 既存配線をそのまま流用する
-- [ ] 3.4 外側連成ループ(平均流解 → $\mu_t$ 更新 → 輸送系解 → 収束判定)を追加する。収束判定は平均流残差と輸送系残差の両方を含む
-- [ ] 3.5 乱流モデルを層流に設定した S5 承認構成で `ctest` 8/8 と Blasius 検証を再現実行し、change 適用前との一致を記録する(回帰の基礎)
+- [x] 3.1 乱流輸送系の部品 API を定義する(輸送変数 n 本、対流・拡散・源項・境界の統一 API、n = 1 / 2 を同一配線で扱う)。面・セルループ内に分岐を持たない
+  - 完了 2026-11-23: `TurbField`（スカラー主・n=0/1/2）／`LeastSquaresGradient::compute_scalar_gradients`／`TransportSource`／`ScalarTransport`／`ScalarLineSgs`／`TurbBcSet` を追加。対流は 1 次上流、拡散は 2 点面差分、模型選択・BC 解決はループ外の 1 回だけ。統合 Gate `s6_turb_transport_gate` は **20 ケース ALL PASS**。
+- [x] 3.2 乱流変数を載せる状態フィールドとワークスペースを追加し、既存の平均流 `StateField` / `ResidualWorkspace` の確保・破棄手順に統合する
+  - 完了 2026-11-24: `TurbField` は独立部品として保持し、driver の `Solver` 構築箇所で `resize(n_cells, 1)` する（`--turb sa` 経路）。`StateField` / `ResidualWorkspace` は変更せず、`CoupledSolver` の層流パス（n=0）が素の `Solver::run` とビット一致することを Gate `laminar_passthrough_bit_identical` が検査。
+- [x] 3.3 閉包 map へ乱流場を渡す経路を追加し、`ViscousTerm` の `mu_t_ / kappa_t_ / mu_eff_` 既存配線をそのまま流用する
+  - 完了 2026-11-23: `ViscousTerm` へ `SaModel`（`TurbField` を参照）を注入するだけの配線。Gate `closure_mu_eff_bitexact` が `mu_eff = mu_mol + μ_t` と同一入力 2 回評価のビット一致を検査。
+- [x] 3.4 外側連成ループ(平均流解 → $\mu_t$ 更新 → 輸送系解 → 収束判定)を追加する。収束判定は平均流残差と輸送系残差の両方を含む
+  - 完了 2026-11-23: `CoupledSolver::run` が平均流 run → 輸送 step × N → L2 記録を行い、平均流収束かつ輸送残差の相対変化（分母は初回 L1）で判定。上限到達時は `converged=false` を正直に返す（`coupled_not_converged_honest`）。2026-11-24 に `flat_plate_main --turb sa` へ配線し、実機で外側 20 反復・未収束を記録。
+- [x] 3.5 乱流モデルを層流に設定した S5 承認構成で `ctest` 8/8 と Blasius 検証を再現実行し、change 適用前との一致を記録する(回帰の基礎)
+  - 完了 2026-11-23: Blasius 3 格子の全誤差量・格子収束次数（`p_obs_u=1.9641` / `p_obs_cf=1.8450`）は `STATUS.md` の S5 確定値と一致（回帰 PASS）。2026-11-24 の driver 配線後も `./build/flat_plate_main --nx 48 --ny 24 --steps 100` の stdout は変更前と `diff` 完全一致、`ctest` は **13/13**。
 
 ## 4. SA 実装(B1〜B3)
 
-- [ ] 4.1 SA の生成項・破壊項・輸送拡散を実装する(出典: knowledge 001、低 Re 整理は 002、実装の訂正は 007。式番号をコメントへ対応付ける)
-- [ ] 4.2 破壊項の陰線形化を入れ、剛性に対する CFL 下限と発散時の挙動を測定する
-- [ ] 4.3 負 $\tilde\nu$ 対策をクリップ形 1 種類だけで実装し、負許容形を置かないことを確認する
-- [ ] 4.4 乱流境界条件を実装する(壁 $\tilde\nu = 0$、入口 $\tilde\nu/\nu = 3$、遠方・流出での保存)
-- [ ] 4.5 `s6_sa_gate` を 1 本追加する。同一実行内で conformability(均一流で源項が機械精度)、乱流量の有限性、異常値検知、保存則収支をまとめて判定する
+- [x] 4.1 SA の生成項・破壊項・輸送拡散を実装する(出典: knowledge 001、低 Re 整理は 002、実装の訂正は 007。式番号をコメントへ対応付ける)
+  - 完了 2026-11-24: `SaModel` が temp1.tex Eq.(1)〜(23) の定数・式を実装。破壊括弧は f_t2 込み（一次資料どおり）で、生成 c_b1(1−f_t2)Ŝν̂・c_b2/σ|∇ν̂|²・拡散 (ν+ν̂)/σ。式 ↔ 出典 ↔ 関数の対応表は `docs/s6_implementation.md` 4.4 節。
+- [x] 4.2 破壊項の陰線形化を入れ、剛性に対する CFL 下限と発散時の挙動を測定する
+  - 完了 2026-11-24: `Λ = c_w1 f_w ν̂_old/d²` を step 入口で凍結し対角 +VΛ へ。cfl ∈ {1, 5, 20, 100, 1000} の再実測表は `docs/s6_implementation.md` 4.2 / 4.5 節。全 cfl で Λ·dt_c ≫ 1 であり、陰化なしは clip 前が負化して D4 が 0 へ戻す。
+- [x] 4.3 負 $\tilde\nu$ 対策をクリップ形 1 種類だけで実装し、負許容形を置かないことを確認する
+  - 完了 2026-11-24: `TurbField::clip_min()` の 1 本のみ（`src/turb/` に切替フラグ・負許容形なしを diff で確認）。Gate `sa_clip_no_negative` が負向き合成源でも ν̂ ≥ 0 ・ μ_t ≥ 0 を検査。SA-neg 不採用の理由は `docs/s6_implementation.md` 4.8 節。
+- [x] 4.4 乱流境界条件を実装する(壁 $\tilde\nu = 0$、入口 $\tilde\nu/\nu = 3$、遠方・流出での保存)
+  - 完了 2026-11-24: `TurbWallZeroBc` / `TurbInletRatioBc(3.0)` / `TurbPreserveBc` を配線。Gate 3 ケース（符号付き壁面流束・入口 4.5・遠方ビット一致）と 20×10 チャネルの 20 step スモークが通過。`flat_plate_main --turb sa` では plate=wall、inflow=ratio3、farfield/outflow=preserve。
+- [x] 4.5 `s6_sa_gate` を 1 本追加する。同一実行内で conformability(均一流で源項が機械精度)、乱流量の有限性、異常値検知、保存則収支をまとめて判定する
+  - 完了 2026-11-24: Gate `s6_sa_gate` は **15 ケース ALL PASS**（元 11 ケース＋`sa_finite_after_coupled_run` / `sa_chi_outlier_detected` / `sa_conservation_identity` / `sa_json_written`）。conformability は s = Λ = 0 の機械精度、異常値検知は ν̂ = 1e6ν で χ > 3e4、保存則収支は ΣR = 境界正味流束 + ΣV(Λφ−s) が誤差 0。`--json` 出力に gate 名・全ケース名・`verdict: ALL PASS` を記録。`ctest` **13/13**。
 
 ## 5. SA の 2D 検証(B4)
 
