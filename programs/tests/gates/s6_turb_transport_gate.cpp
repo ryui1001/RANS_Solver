@@ -107,7 +107,7 @@ std::vector<rans::Primitive> uniform_prim(long long n_cells, double rho, double 
 }
 
 // Gate 内テスト部品: 保持した ν̂ span から μ_t = k·ρ·ν̂ を評価する。
-// 製品コードには置かない。署名は現行の compute_eddy_viscosity（grad_v なし）に従う。
+// 製品コードには置かない。署名は compute_eddy_viscosity（∇v 追加後）に追従する。
 class FieldNuTModel final : public rans::TurbulenceModel {
  public:
   FieldNuTModel(std::span<const double> nu_hat, double k)
@@ -118,6 +118,7 @@ class FieldNuTModel final : public rans::TurbulenceModel {
   void compute_eddy_viscosity(const rans::Mesh&, const rans::IdealGas&,
                               std::span<const rans::Primitive> prim,
                               std::span<const double>, std::span<const double>,
+                              std::span<const double>,
                               std::span<double> mu_t_out,
                               std::span<double> kappa_t_out) const override {
     for (std::size_t c = 0; c < mu_t_out.size(); ++c) {
