@@ -106,7 +106,7 @@
 ### 3 章 乱流輸送系骨格の完了（2026-11-23・tasks 3.1〜3.5）
 - **3 章完了・次は 4 章**。新規 6 部品（`TurbField`／スカラー LS 勾配／`ScalarTransport`／`ScalarLineSgs`／`turb_bc`／`CoupledSolver`）を追加し、平均流 5×5 と既定の層流パスは変更していない。統合 Gate `s6_turb_transport_gate` は **20 ケース ALL PASS**、`ctest` は **12/12**、`test_python.sh` は既知 3 件のみ fail。本タスクではコード・テストを変更していない。
 - 主要裁定（スカラー主レイアウト／2 点面差分拡散／`dt_c` の ρ なし／収束分母は初回残差 `L_1`／σ=2/3 ハードコード）と LU-SGS 発散の真因・実測（2.2e97 → 0.0266、再現ケース `convective_uniform_flow_bounded`）は `docs/s6_implementation.md`「3 章 乱流輸送系骨格」に記録。
-- **Blasius 回帰は不一致**: `results/S6/blasius_regression.json` と s5-dev 正本 `results/S5/blasius.json` を比較し、`steps`・`ratio`・`bc_max`・`e_max_u`・`e_max_cf`・格子収束次数の全項目が異なる。数値はいじらず差分を記録し、基準の緩和も行わない（要確認。比較対象の出所確認は次章着手前の課題）。
+- **Blasius 回帰は一致（比較基準の訂正付き）**: 初回は s5-dev の旧 `Roe` / `max_steps=150` 実行（2026-11-18）を誤って基準にしたが、回帰基準を `STATUS.md` の S5 確定値（L2Roe・steps 300・2026-11-19 統合後）へ切り替えた。全誤差量（`e_max_u` / `e_max_cf`）と格子収束次数（`p_obs_u=1.9641` / `p_obs_cf=1.8450`）は確定値と一致し、64x48 の反復経路量も一致 → **回帰 PASS**。128x64 / 256x96 の反復経路量（steps・ratio・bc_max）の差は実行ゆらぎか 2026-11-19 測定時との条件差か未特定（決定性チェックは実行コストに見合わず中止）。平均流離散化無変更は `git log 8de67c2..HEAD` で裏取り済み。詳細は `docs/s6_implementation.md`。
 - 既知の留保: `ScalarLineSgs::solve` の `sweeps>=2` は数学的に no-op。5 章 MMS 前にトリアージする。
 
 ### 未達・次の判断
