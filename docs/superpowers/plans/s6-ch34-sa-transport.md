@@ -104,8 +104,11 @@ class ScalarTransport {
   ScalarTransport(const Mesh& mesh, const IdealGas& gas, const WallDistanceField& dist);
   void set_source(const TransportSource* src);   // nullptr = 源項なし
   void set_bc(const class TurbBcSet* bc);        // nullptr = 全境界 preserve（T3 で実装）
-  // 陰 Euler 1 step。dt_c = cfl·V_c/(Σ_f|u_f·n_f|A_f + Σ_f (ν+ν̂_f)/σ·A_f/δ_f)、δ_f=d_owner+d_neighbour。
-  // 対流は 1 次上流（mdot_f = ρ_f ū_f·ΔS_f、面値は算術平均）、拡散は LS 勾配の算術面平均。
+  // 陰 Euler 1 step。dt_c = cfl·V_c/(Σ_f|u_f·n_f|A_f + Σ_f (ν+ν̂_f)/σ·A_f/δ_f)、δ_f=d_owner+d_neighbour
+  // （対流寄与は ρ なし。2026-11-23 裁定: ν̂ の CFL は速度基準。流束の mdot_f は ρ 付きのまま）。
+  // 対流は 1 次上流（mdot_f = ρ_f ū_f·ΔS_f、面値は算術平均）、拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)
+  // （2026-11-23 裁定: 残差と LU-SGS 線形化で同一作用素とする。元記述の「LS 勾配の算術面平均」は
+  // 陰化と不整合になるため不採用。LS 勾配は源項の |∇ν̂|² のみに使う）。
   // step 直後に clip_min(0.0)（クリップ形のみ・D4）。
   void step(TurbField& field, std::span<const Primitive> prim,
             std::span<const double> mu_mol, const ScalarTransportSpec& spec);
