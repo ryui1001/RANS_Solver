@@ -1,21 +1,36 @@
 // ============================================================================
 // ① 役割 (Role):
-//    層流平板境界層解析の標準工場（ドライバ）実行プログラム。
+//    平板境界層解析の標準工場（ドライバ）実行プログラム。既定は層流、
+//    --turb sa 指定時は SA 1 方程式を注入して CoupledSolver で外側連成する。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - FlatPlateGenerator, IdealGas, ConstantViscosity / SutherlandViscosity,
-//      LaminarModel, InviscidTerm, ViscousTerm, BoundarySet, SteadyLocalTimeTerm,
-//      LusgsIntegrator, Solver を部品として組み立てて実行
+//      LaminarModel / SaModel, InviscidTerm, ViscousTerm, BoundarySet,
+//      SteadyLocalTimeTerm, LusgsIntegrator, Solver を部品として組み立てて実行
+//    - --turb sa: WallDistanceField → TurbField（ν̂ 初期 3ν∞）→ SaModel →
+//      ScalarTransport → CoupledSolver。壁距離は dump_field と共有する。
+//      SA の標準出力には ν̂ クリップ発動数と μ_t 範囲を診断として添える（5 章）。
+//    - --field-out 指定時は通常終了・異常終了の解場を write_field_dump で保存
+//      （層流・SA とも同じ書式。ν̂ 列は追加しない）
+//    - --wall-law-out 指定時は SA 経路のみ壁則用 CSV を別途保存（--field-out 書式は不変）。
+//      u_τ = sqrt(τ_w/ρ) は NoSlipWallBc の G2/G3 壁面法線微分と LS 勾配の
+//      接線成分から構成した粘性応力 τ_w とセル密度 ρ から算出し、
+//      y+ = d u_τ ρ/μ、u+ = u/u_τ を各セル中心で評価する（d は壁面重心距離）。
+//      ν̂ は TurbField のスカラー 0 をそのまま出力する。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §1, §4.3, §8
 //    - docs/refactoring_implementation_plan.md Task 4
 // ============================================================================
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "rans/bc/boundary_condition.hpp"
 #include "rans/bc/farfield_bc.hpp"
@@ -28,17 +43,24 @@
 #include "rans/flux/shus_flux.hpp"
 #include "rans/flux/slau_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
+#include "rans/io/field_dump.hpp"
 #include "rans/mesh/flat_plate_generator.hpp"
+#include "rans/mesh/wall_distance.hpp"
 #include "rans/model/molecular_viscosity.hpp"
 #include "rans/model/turbulence_model.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/recon/slope_limiter.hpp"
+#include "rans/solver/coupled_solver.hpp"
 #include "rans/solver/equation_system.hpp"
 #include "rans/solver/solver.hpp"
 #include "rans/terms/inviscid_term.hpp"
 #include "rans/terms/time_term.hpp"
 #include "rans/terms/viscous_term.hpp"
 #include "rans/time/lusgs_integrator.hpp"
+#include "rans/turb/sa_model.hpp"
+#include "rans/turb/scalar_transport.hpp"
+#include "rans/turb/turb_bc.hpp"
+#include "rans/turb/turb_field.hpp"
 
 int main(int argc, char** argv) {
   using namespace rans;
@@ -46,9 +68,14 @@ int main(int argc, char** argv) {
   std::string visc_mode = "constant";
   std::string flux_mode = "roe";
   std::string recon_mode = "upwind4";
+  std::string turb_mode = "laminar";
   std::string out_path;
+  std::string field_out;
+  std::string wall_law_out;
   double cfl = 8.0;
   long long steps = 200;
+  int max_outer = 20;
+  int transport_steps_per_outer = 20;
   int nx = 32;
   int ny = 24;
 
@@ -69,10 +96,20 @@ int main(int argc, char** argv) {
     else if (arg == "--nx") nx = std::stoi(next("--nx"));
     else if (arg == "--ny") ny = std::stoi(next("--ny"));
     else if (arg == "--out") out_path = next("--out");
+    else if (arg == "--field-out") field_out = next("--field-out");
+    else if (arg == "--wall-law-out") wall_law_out = next("--wall-law-out");
+    else if (arg == "--outer-iters") max_outer = std::stoi(next("--outer-iters"));
+    else if (arg == "--transport-steps") {
+      transport_steps_per_outer = std::stoi(next("--transport-steps"));
+    }
+    else if (arg == "--turb") turb_mode = next("--turb");
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
                    "[--flux roe|rusanov|ausm|shus|slau] [--recon upwind4|muscl2|first] "
-                   "[--cfl 8.0] [--steps 200] [--nx 32] [--ny 24] [--out path]\n";
+                   "[--turb laminar|sa] [--cfl 8.0] [--steps 200] "
+                   "[--outer-iters 20] [--transport-steps 20] "
+                   "[--nx 32] [--ny 24] [--out path] [--field-out stem] "
+                   "[--wall-law-out path]\n";
       return 0;
     } else {
       std::cerr << "unknown option: " << arg << "\n";
@@ -142,6 +179,217 @@ int main(int argc, char** argv) {
   bcs.add("symmetry", std::make_unique<SlipWallBc>());
   bcs.add("plate", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
 
+  // 4b. SA 経路（--turb sa）: 既定の層流経路は下の 5 以降を 1 行も変えずに通す。
+  //     WallDistance はここで 1 回だけ計算し、SaModel と解場ダンプで共有する。
+  //     層流経路の dump_field 内にある遅延計算はそのまま残す（順序・回数を不変に保つ）。
+  if (turb_mode == "sa") {
+    WallDistance wd({.wall_patch_names = {"plate"}, .n_candidate_faces = 4});
+    const WallDistanceField& wf = wd.compute(mesh);
+
+    TurbBcSet turb_bcs;
+    turb_bcs.add("plate", std::make_unique<TurbWallZeroBc>());
+    turb_bcs.add("inflow", std::make_unique<TurbInletRatioBc>(3.0));
+    turb_bcs.add("farfield", std::make_unique<TurbPreserveBc>());
+    turb_bcs.add("outflow", std::make_unique<TurbPreserveBc>());
+    // "symmetry" は未登録（既定の preserve）。
+
+    TurbField turb;
+    turb.resize(static_cast<std::size_t>(mesh.n_cells), 1);
+    std::fill(turb.scalar(0).begin(), turb.scalar(0).end(), 3.0 * nu_inf);
+
+    EquationSystem eq(
+        std::make_unique<InviscidTerm>(std::move(recon), std::move(flux)),
+        std::make_unique<ViscousTerm>(
+            std::make_unique<LeastSquaresGradient>(mesh), std::move(mol_visc),
+            std::make_unique<SaModel>(turb, wf)),
+        nullptr,
+        std::move(bcs),
+        std::make_unique<SteadyLocalTimeTerm>(cfl));
+    Solver sa_solver(mesh, gas, std::move(eq), std::make_unique<LusgsIntegrator>(1.0));
+
+    ScalarTransport transport(mesh, gas, wf);
+    const SaModel source(turb, wf);
+    transport.set_source(&source);
+    transport.set_bc(&turb_bcs);
+    CoupledSolver coupled(sa_solver, transport);
+
+    StateField states = make_uniform_field(
+        mesh.n_cells,
+        gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
+
+    // 書式は層流経路の dump_field と同一（ν̂ 列は追加しない）。
+    const auto sa_dump = [&](const FieldDumpRun& run) {
+      if (field_out.empty()) return;
+      const ViscousTerm* viscous = sa_solver.equation().viscous();
+      if (!viscous) {
+        std::cerr << "flat_plate_main: 粘性項がないため解場を出力できません\n";
+        return;
+      }
+      try {
+        const FieldDumpSpec spec{
+            .case_name = "flat_plate",
+            .mesh_name = "flat_plate_" + std::to_string(nx) + "x" + std::to_string(ny),
+            .wall_patch_names = {"plate"},
+            .fs = {.p_inf = p_inf, .T_inf = T_inf, .rho_inf = rho_inf,
+                   .q_inf = 0.5 * rho_inf * U_inf * U_inf,
+                   .gamma = gas.gamma(), .R = gas.R(), .mu_inf = mu0, .nu_inf = nu_inf,
+                   .U_inf = {fs.u, fs.v, fs.w}},
+            .run = run};
+        write_field_dump(field_out, spec,
+                         {.mesh = &mesh, .gas = &gas, .states = &states, .wall = &wf,
+                          .mu_mol = viscous->mu_mol(), .mu_t = viscous->mu_t(),
+                          .residual = sa_solver.workspace().residual,
+                          .wall_measures = viscous->wall_measures()});
+      } catch (const SolverError& e) {
+        std::cerr << "flat_plate_main: 解場出力に失敗しました: " << e.what() << "\n";
+      }
+    };
+
+    CoupledReport creport;
+    try {
+      creport = coupled.run(
+          states, turb, {.max_steps = steps, .residual_tol = 1e-8},
+          OuterControl{.max_outer = max_outer, .transport_rel_tol = 1e-3,
+                       .transport_steps_per_outer = transport_steps_per_outer});
+    } catch (const SolverError& e) {
+      if (field_out.empty()) throw;
+      std::cerr << "flat_plate_main: " << e.what() << "\n";
+      sa_dump({.steps = -1,
+               .initial_residual_l2 = std::numeric_limits<double>::quiet_NaN(),
+               .final_residual_l2 = std::numeric_limits<double>::quiet_NaN(),
+               .converged = false, .aborted = true, .abort_detail = e.what()});
+      return 3;
+    }
+
+    const double final_transport =
+        creport.transport_l2.empty() ? std::numeric_limits<double>::quiet_NaN()
+                                     : creport.transport_l2.back();
+    // 5 章のスモーク実測用診断。ν̂ のクリップ発動数は ScalarTransport が
+    // 非分岐で数えたものをそのまま読む（解・収束判定には使わない）。
+    const ViscousTerm* viscous = sa_solver.equation().viscous();
+    double mu_t_min = std::numeric_limits<double>::quiet_NaN();
+    double mu_t_max = std::numeric_limits<double>::quiet_NaN();
+    if (viscous && !viscous->mu_t().empty()) {
+      const auto mu_bounds =
+          std::minmax_element(viscous->mu_t().begin(), viscous->mu_t().end());
+      mu_t_min = *mu_bounds.first;
+      mu_t_max = *mu_bounds.second;
+    }
+    std::cout << std::setprecision(8)
+              << "flat_plate_main: nx=" << nx << " ny=" << ny
+              << " turb=sa outer_iterations=" << creport.outer_iterations
+              << " transport_l2=" << final_transport
+              << " converged=" << (creport.converged ? "true" : "false")
+              << " mean_steps=" << creport.mean_flow.steps
+              << " mean_final_res=" << creport.mean_flow.final_residual_l2
+              << " clip_last=" << transport.clip_cells_last_step()
+              << " clip_total=" << transport.clip_cells_total()
+              << " clip_steps=" << transport.clip_steps()
+              << " mu_t_min=" << mu_t_min << " mu_t_max=" << mu_t_max << "\n";
+
+    if (!out_path.empty()) {
+      std::ofstream os(out_path);
+      os << std::setprecision(17)
+         << "{\"nx\":" << nx << ",\"ny\":" << ny
+         << ",\"viscosity\":\"" << visc_mode << "\""
+         << ",\"flux\":\"" << flux_mode << "\""
+         << ",\"recon\":\"" << recon_mode << "\""
+         << ",\"turb\":\"sa\""
+         << ",\"steps\":" << creport.mean_flow.steps
+         << ",\"outer_iterations\":" << creport.outer_iterations
+         << ",\"transport_l2\":" << final_transport
+         << ",\"converged\":" << (creport.converged ? "true" : "false")
+         << ",\"mean_initial_res\":" << creport.mean_flow.initial_residual_l2
+         << ",\"mean_final_res\":" << creport.mean_flow.final_residual_l2
+         << ",\"transport_l2_history\":[";
+      for (std::size_t k = 0; k < creport.transport_l2.size(); ++k) {
+        if (k != 0) os << ',';
+        os << creport.transport_l2[k];
+      }
+      os << "]}\n";
+    }
+
+    // 壁則用の独立 CSV（--field-out の列・書式は一切変更しない）。
+    // u_τ は壁面粘性応力 τ_w の接線成分から sqrt(τ_w/ρ) で求める。τ_w は
+    // NoSlipWallBc の G2/G3 壁面法線微分（LS 勾配の法線成分は除去）で構成される。
+    // 同じ x 列の壁面 u_τ をその列の全セルへ対応付け、y+ = d u_τ ρ/μ、u+ = u/u_τ。
+    if (!wall_law_out.empty()) {
+      try {
+        const BoundaryPatch* plate_patch = mesh.find_patch("plate");
+        std::vector<char> is_plate(mesh.faces.size(), 0);
+        if (plate_patch) {
+          for (long long face_id : plate_patch->face_ids) {
+            if (face_id >= 0 && static_cast<std::size_t>(face_id) < is_plate.size()) {
+              is_plate[static_cast<std::size_t>(face_id)] = 1;
+            }
+          }
+        }
+        std::vector<std::pair<double, double>> wall_x_utau;
+        if (viscous) {
+          for (const WallMeasure& measure : viscous->wall_measures()) {
+            const auto fi = static_cast<std::size_t>(measure.face);
+            if (fi >= is_plate.size() || is_plate[fi] == 0) continue;
+            const long long owner = mesh.faces[fi].owner;
+            if (owner < 0 || owner >= mesh.n_cells) continue;
+            const Primitive q = gas.to_primitive(states[static_cast<std::size_t>(owner)], owner);
+            if (q.rho > 0.0 && measure.tau_t >= 0.0) {
+              wall_x_utau.emplace_back(mesh.faces[fi].centroid[0],
+                                       std::sqrt(measure.tau_t / q.rho));
+            }
+          }
+        }
+        std::sort(wall_x_utau.begin(), wall_x_utau.end(),
+                  [](const std::pair<double, double>& a, const std::pair<double, double>& b) {
+                    return a.first < b.first;
+                  });
+        std::ofstream os(wall_law_out);
+        os << std::setprecision(17)
+           << "cell_id,x,y,d,u,v,rho,mu_mol,mu_t,nu_hat,u_tau,y_plus,u_plus,cf\n";
+        if (!wall_x_utau.empty() && viscous &&
+            viscous->mu_mol().size() == static_cast<std::size_t>(mesh.n_cells)) {
+          const auto& mu_mol = viscous->mu_mol();
+          const auto& mu_t = viscous->mu_t();
+          for (long long c = 0; c < mesh.n_cells; ++c) {
+            const auto idx = static_cast<std::size_t>(c);
+            const double x = mesh.cell_centroid[3 * idx];
+            auto it = std::lower_bound(
+                wall_x_utau.begin(), wall_x_utau.end(), x,
+                [](const std::pair<double, double>& entry, double value) {
+                  return entry.first < value;
+                });
+            if (it == wall_x_utau.end()) --it;
+            if (it != wall_x_utau.begin() &&
+                std::fabs((it - 1)->first - x) < std::fabs(it->first - x)) {
+              --it;
+            }
+            const double u_tau = it->second;
+            if (!(u_tau > 0.0)) continue;
+            const Primitive q = gas.to_primitive(states[idx], c);
+            const double d = wf.distance[idx];
+            os << c << ',' << x << ',' << mesh.cell_centroid[3 * idx + 1] << ',' << d << ','
+               << q.u << ',' << q.v << ',' << q.rho << ',' << mu_mol[idx] << ','
+               << mu_t[idx] << ',' << turb.scalar(0)[idx] << ',' << u_tau << ','
+               << d * u_tau * q.rho / mu_mol[idx] << ',' << q.u / u_tau << ','
+               << (u_tau * u_tau * q.rho / (0.5 * rho_inf * U_inf * U_inf)) << '\n';
+          }
+        }
+      } catch (const SolverError& e) {
+        std::cerr << "flat_plate_main: 壁則CSV出力に失敗しました: " << e.what() << "\n";
+      }
+    }
+
+    sa_dump({.steps = creport.mean_flow.steps,
+             .initial_residual_l2 = creport.mean_flow.initial_residual_l2,
+             .final_residual_l2 = creport.mean_flow.final_residual_l2,
+             .converged = creport.converged, .aborted = creport.mean_flow.aborted,
+             .abort_detail = creport.mean_flow.abort_detail});
+    return creport.mean_flow.aborted ? 1 : 0;
+  }
+  if (turb_mode != "laminar") {
+    std::cerr << "invalid --turb: " << turb_mode << "\n";
+    return 2;
+  }
+
   // 5. Equation system & LU-SGS integrator
   EquationSystem eq(
       std::make_unique<InviscidTerm>(std::move(recon), std::move(flux)),
@@ -158,7 +406,49 @@ int main(int argc, char** argv) {
   StateField states = make_uniform_field(
       mesh.n_cells,
       gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
-  const StepReport report = solver.run(states, {.max_steps = steps, .residual_tol = 1e-8});
+  const auto dump_field = [&](const FieldDumpRun& run) {
+    if (field_out.empty()) return;
+    const ViscousTerm* viscous = solver.equation().viscous();
+    if (!viscous) {
+      std::cerr << "flat_plate_main: 粘性項がないため解場を出力できません\n";
+      return;
+    }
+    try {
+      WallDistance wd({.wall_patch_names = {"plate"}, .n_candidate_faces = 4});
+      const WallDistanceField& wf = wd.compute(mesh);
+      const FieldDumpSpec spec{
+          .case_name = "flat_plate",
+          .mesh_name = "flat_plate_" + std::to_string(nx) + "x" + std::to_string(ny),
+          .wall_patch_names = {"plate"},
+          .fs = {.p_inf = p_inf, .T_inf = T_inf, .rho_inf = rho_inf,
+                 .q_inf = 0.5 * rho_inf * U_inf * U_inf,
+                 .gamma = gas.gamma(), .R = gas.R(), .mu_inf = mu0, .nu_inf = nu_inf,
+                 .U_inf = {fs.u, fs.v, fs.w}},
+          .run = run};
+      write_field_dump(field_out, spec,
+                       {.mesh = &mesh, .gas = &gas, .states = &states, .wall = &wf,
+                        .mu_mol = viscous->mu_mol(), .mu_t = viscous->mu_t(),
+                        .residual = solver.workspace().residual,
+                        .wall_measures = viscous->wall_measures()});
+    } catch (const SolverError& e) {
+      // 出力失敗で計算側の終了コードや元の例外情報を覆い隠さない。
+      std::cerr << "flat_plate_main: 解場出力に失敗しました: " << e.what() << "\n";
+    }
+  };
+
+  StepReport report;
+  try {
+    report = solver.run(states, {.max_steps = steps, .residual_tol = 1e-8});
+  } catch (const SolverError& e) {
+    if (field_out.empty()) throw;
+    std::cerr << "flat_plate_main: " << e.what() << "\n";
+    // run() の内部報告は返らないため、反復数は -1、未取得の残差はメタで null。
+    dump_field({.steps = -1,
+                .initial_residual_l2 = std::numeric_limits<double>::quiet_NaN(),
+                .final_residual_l2 = std::numeric_limits<double>::quiet_NaN(),
+                .converged = false, .aborted = true, .abort_detail = e.what()});
+    return 3;
+  }
 
   std::cout << std::setprecision(8)
             << "flat_plate_main: nx=" << nx << " ny=" << ny
@@ -186,5 +476,10 @@ int main(int argc, char** argv) {
        << "}\n";
   }
 
+  dump_field({.steps = report.steps,
+              .initial_residual_l2 = report.initial_residual_l2,
+              .final_residual_l2 = report.final_residual_l2,
+              .converged = report.converged, .aborted = report.aborted,
+              .abort_detail = report.abort_detail});
   return report.aborted ? 1 : 0;
 }
