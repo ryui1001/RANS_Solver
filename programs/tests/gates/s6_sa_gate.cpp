@@ -679,7 +679,9 @@ int main(int argc, char** argv) {
       field.resize(nc, 1);
       std::fill(field.scalar(0).begin(), field.scalar(0).end(), nu_inlet);
       const SaModel model(field, dist);
-      ScalarTransport transport(mesh, gas, dist);
+      // 境界層プロファイルの実測リテラルは 1 次対流の値。既定切替から守るため明示注入する。
+      ScalarTransport transport(mesh, gas, dist,
+                                 std::make_unique<FirstOrderScalarReconstructor>());
       transport.set_source(&model);
       transport.set_bc(&bc);
       const ScalarTransportSpec smoke_spec;  // 既定 cfl = 5.0
@@ -767,7 +769,9 @@ int main(int argc, char** argv) {
           nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(1.0));
       Solver mean(mesh, gas, std::move(eq), std::make_unique<LusgsIntegrator>(1.0));
 
-      ScalarTransport transport(mesh, gas, dist);
+      // 連成後の最終 L2 は 1 次対流の実測値。既定切替から守るため明示注入する。
+      ScalarTransport transport(mesh, gas, dist,
+                                 std::make_unique<FirstOrderScalarReconstructor>());
       transport.set_source(&source);
       TurbBcSet tbc;
       tbc.add("inlet", std::make_unique<TurbInletRatioBc>(3.0));

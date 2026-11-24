@@ -704,3 +704,48 @@ SA 経路では `WallDistance` を EquationSystem 構築前に 1 回計算し、
 ### 4.9 4 章の検査結果
 
 `ctest` **13/13**、`./build/s6_sa_gate` **15/15 ALL PASS**（JSON は 15 ケース＋`verdict`）、`test_python.sh` は既知 3 件のみ fail、変更・新規 `.cpp` の clang-tidy 新規指摘 0 件、混入走査 0 件。層流既定パスは `diff` で完全一致を確認済み。4 章は完了とし、次は 5 章（SA の 2D 検証・乱流 MMS）へ進む。MMS の空間次数目標は人間相談事項のまま変更しない。
+
+---
+
+## 2026-11-24: 5 章 既存 Gate 36 ケースの対流依存リテラル・トリアージ（Task 4）
+
+設計書 7.4 の方針どおり、**従来リテラルは書き換えず**、1 次対流の挙動を検証しているケースへ `FirstOrderScalarReconstructor` を明示注入した。既定の再構成部品は 1 次のまま（既定切替は Task 5）。
+
+### 5.1 プローブ 1: 既定を 2 次へ一時切替しての実測
+
+- 手順: `scalar_transport.hpp` の既定引数を一時的に `MusclScalarReconstructor(std::make_unique<ScalarVenkatakrishnanLimiter>())` へ替えてビルドし、`s6_turb_transport_gate`（20 件）と `s6_sa_gate`（16 件）を実行。両 Gate の stdout 全文を 1 次既定のベースラインと行単位で比較した。プローブ後ヘッダは復元済み（SHA-256 `0a85431ba8561b98452b11cf9cd468b2175a924380f7c16e2f484b40cc40bbde`）。
+- 結果: **失敗ケース 0 件**、**値が変わったケース 5 件**（輸送 3 件・SA 2 件）。`coupled_not_converged_honest` は元の Gate が値を印字しないため、プローブ時だけ一時 print を入れて実測し、直後に復元した。
+
+| Gate | ケース | 1 次既定の実測 → 2 次既定の実測 | そのケースが主張する物理 | 分類／採った手 |
+|---|---|---|---|---|
+| transport | `coupled_test_model_converges` | 輸送 L2 `4.4586007277009971e-10 8.9701392016320555e-22 1.804678129224695e-33` → `4.8520271815710928e-10 1.0949262022645769e-21 2.4502006025385105e-33`（outer=3 は不変） | 外側反復の収束と残差の単調減少。空間次数の検証ではない | **従来値を維持**／1 次を明示注入 |
+| transport | `coupled_not_converged_honest` | 1 回目 L2 `4.4586007277009971e-10` → `4.8520271815710928e-10` | 未収束時に例外を投げず `converged=false` を報告すること | **従来値を維持**／1 次を明示注入（ケース 17 と同じ履歴） |
+| transport | `convective_uniform_flow_bounded` | `convective max nu_hat = 0.026642638183439156` → `0.030021016307229378`（上限 0.045 は両方クリア） | LU-SGS 発散修正（2.2e97 → 0.0266）の回帰。1 次対流の履歴そのものが判定対象 | **従来値を維持**／1 次を明示注入 |
+| sa | `sa_flatplate_channel_smoke` | 列 0 min `2.4308402981054935` → `2.4313929819232731`、列 4 min `0.021048127015966929` → `0.020446349640621406`、列 8 min `0.00018892570929185599` → `0.00016981274659344308`、列 12 min `2.057389481052371e-06` → `1.7444269335223292e-06`、列 16 min `3.6836740995422889e-06` → `3.5749582889879953e-06`、壁行 max `2.4308402981054935` → `2.4313929819232731`（全列の min/max が変化） | 壁から離れるほど ν̂ が単調非減少する境界層形状。次数ではなく SA 源項と壁 BC の物理を検証 | **従来値を維持**／1 次を明示注入 |
+| sa | `sa_finite_after_coupled_run` | `final transport L2 = 498.63686402703166` → `503.57699538201399` | 連成 5 外側反復後の全場有限性・ν̂/μ_t 非負（ロバストネス） | **従来値を維持**／1 次を明示注入 |
+
+残り **31 件は値が変わらなかった**（＝「そもそも無関係」）。内訳は ① スカラー輸送部品を使わないケース、② 一様場・一様流で再構成勾配が零になるケース、③ u = 0 で対流流束がゼロのケース、④ 1 セルで内部面が無いケース。いずれも 2 次再構成が 1 次と同じ値を返す。「2 次ケースとして新設」に該当する既存ケースは無く、空間次数の実測は Task 5 以降の MMS で行う（実測値から目標値を捏造しない）。
+
+### 5.2 編集
+
+- `s6_turb_transport_gate.cpp` の 3 箇所（ケース 17 / 18 / 19）と `s6_sa_gate.cpp` の 2 箇所（ケース 11 / 12）で、`ScalarTransport` 構築時に `std::make_unique<FirstOrderScalarReconstructor>()` を明示注入した。
+- 期待値・境界処理・陰行列（`diag_spatial_` / `off_coef_` / `lam_sum_` / `lam_off_`）・`dt_c`・criteria は無変更。`git diff` で期待値の数字を変えた行が無いことを確認済み。ケース数も 20 / 16 のまま。
+
+### 5.3 プローブ 2: 既定 2 次での不変性確認
+
+`scalar_transport.hpp` の既定を再度 2 次へ一時切替してビルド・実行し、直後に 1 次へ復元した。コマンドと実測出力:
+
+```
+bash programs/tools/scripts/build.sh
+./build/s6_turb_transport_gate
+./build/s6_sa_gate
+
+s6_turb_transport_gate: ALL PASS   (20 PASS)
+  coupled transport L2: 4.4586007277009971e-10 8.9701392016320555e-22 1.804678129224695e-33 (outer=3, converged=1)
+  convective max nu_hat: 0.026642638183439156 (limit 0.045)
+s6_sa_gate: ALL PASS               (16 PASS)
+  wall row max=2.4308402981054935 inlet column max=2.8956114103976756
+  coupled outer=5 final transport L2=498.63686402703166
+```
+
+両 Gate の stdout 全文が 1 次既定のベースラインとバイト単位で一致（`diff -u` の差分 0 行）。すなわち既定を 2 次へ切り替えても既存 36 ケースは旧リテラルのまま全 PASS し、Task 5 の既定切替に対して Gate は不変である。

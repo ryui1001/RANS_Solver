@@ -725,7 +725,9 @@ int main(int argc, char** argv) {
       // 17. 収束ケース: 平均流収束＋輸送残差の相対変化が閾値を下回るまで回す。
       {
         Solver mean(mesh, gas, make_eq(), std::make_unique<LusgsIntegrator>(1.0));
-        ScalarTransport transport(mesh, gas, dist);
+        // 収束判定の L2 リテラルは 1 次対流の実測値。既定切替から守るため明示注入する。
+        ScalarTransport transport(mesh, gas, dist,
+                                   std::make_unique<FirstOrderScalarReconstructor>());
         DecaySource source(200.0);
         transport.set_source(&source);
         TurbField field = build_field();
@@ -754,7 +756,9 @@ int main(int argc, char** argv) {
       // 18. 未収束の正直な報告: max_outer=1 では例外を投げず converged=false。
       {
         Solver mean(mesh, gas, make_eq(), std::make_unique<LusgsIntegrator>(1.0));
-        ScalarTransport transport(mesh, gas, dist);
+        // ケース 17 と同じ 1 次対流の履歴を共有するため明示注入する。
+        ScalarTransport transport(mesh, gas, dist,
+                                   std::make_unique<FirstOrderScalarReconstructor>());
         DecaySource source(200.0);
         transport.set_source(&source);
         TurbField field = build_field();
@@ -782,7 +786,9 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, 0.01);  // ν = 0.01 → 入口外部値 0.03
       TurbBcSet bc;
       bc.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
-      ScalarTransport transport(mesh, gas, dist);
+      // 発散回帰の上限 0.045 は 1 次対流の実測に基づく。明示注入で旧値を再現する。
+      ScalarTransport transport(mesh, gas, dist,
+                                 std::make_unique<FirstOrderScalarReconstructor>());
       transport.set_bc(&bc);
       const auto prim = uniform_prim(mesh.n_cells, 1.0, 100.0, 0.0);
       TurbField field;
