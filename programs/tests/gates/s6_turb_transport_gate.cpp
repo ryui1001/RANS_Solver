@@ -838,7 +838,7 @@ int main(int argc, char** argv) {
     }
 
     // 20. [Task 6b] 一様 ν̂ ≡ 2・一様速度・源なし・全 patch Dirichlet 2 で
-    //     residual_cells() が零なら、step() は場を機械精度で動かしてはならない。
+    //     residual_cells() が零なら、step() は場を 1 ビットも動かしてはならない。
     //     Task 6 レビューで実測した「残差零なのに 1 step で ν̂ が飛ぶ」欠陥の RED ケース。
     {
       const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
@@ -876,7 +876,10 @@ int main(int argc, char** argv) {
                 << *std::min_element(field.scalar(0).begin(), field.scalar(0).end())
                 << " max="
                 << *std::max_element(field.scalar(0).begin(), field.scalar(0).end()) << '\n';
-      GATE_CHECK(drift < 1.0e-12);  // 残差自体が 3.6e-15 なので機械精度の不変を要求
+      // 中核不変条件はビット一致で検査する（上述の drift 印字は回帰特定用に残す）。
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(field.scalar(0)[c] == before[c]);
+      }
       report("step_uniform_zero_residual_no_drift");
     }
 
@@ -937,7 +940,10 @@ int main(int argc, char** argv) {
                 << "  nonuniform step: phi drift max=" << drift << " min="
                 << *std::min_element(phi.begin(), phi.end()) << " max="
                 << *std::max_element(phi.begin(), phi.end()) << '\n';
-      GATE_CHECK(drift < 1.0e-12);
+      // 中核不変条件はビット一致で検査する（上述の drift 印字は回帰特定用に残す）。
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(field.scalar(0)[c] == before[c]);
+      }
       report("step_nonuniform_zero_residual_no_drift");
     }
 
