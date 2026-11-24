@@ -749,3 +749,109 @@ s6_sa_gate: ALL PASS               (16 PASS)
 ```
 
 両 Gate の stdout 全文が 1 次既定のベースラインとバイト単位で一致（`diff -u` の差分 0 行）。すなわち既定を 2 次へ切り替えても既存 36 ケースは旧リテラルのまま全 PASS し、Task 5 の既定切替に対して Gate は不変である。
+
+---
+
+## 2026-11-24: 5 章 Task 5 — SA 対流の既定 2 次化と実機スモーク実測
+
+### 5.4 既定切替と Gate の対応
+
+`programs/include/rans/turb/scalar_transport.hpp` の ctor 既定引数を
+`std::make_unique<MusclScalarReconstructor>(std::make_unique<ScalarVenkatakrishnanLimiter>())`
+へ変更した（κ = 0、制限関数の k = 1.0 は設計書どおりの既定）。`flat_plate_main.cpp` の SA 経路は
+`ScalarTransport transport(mesh, gas, wf);` のままなので、main 側の変更は診断出力のみで
+再構成部品の選択はしていない。`--turb_recon` のような実行時切替オプションは追加していない。
+
+`s6_scalar_recon_gate` のケース 12 は「既定（1 次）== 明示 1 次」を見ていたため、
+既定が 2 次へ変わると要求そのものが無効になる。そこで既定依存を外し、
+**切替前に実測した 1 次値**（2026-11-24・全 12 セル）を固定基準として照合する形へ書き換えた。
+これはテスト期待値の書き換えではなく、検証対象の置き換えである。
+
+| セル | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| 1 次基準値 | 1.2748254995647954 | 1.0091581607178406 | 1.1667848813641484 | 1.3350019481711075 | 1.7879127247501034 | 1.4272581601290528 |
+
+| セル | 6 | 7 | 8 | 9 | 10 | 11 |
+|---|---|---|---|---|---|---|
+| 1 次基準値 | 1.5748984730129205 | 1.8123878248407308 | 2.4577083841084160 | 2.1102935107980305 | 2.2698127048192362 | 2.5736549012262384 |
+
+新ケース `default_reconstruction_is_second_order_bitwise` を 1 本立てた。
+既定と「同じ部品（κ=0 MUSCL + Venkatakrishnan k=1）の明示注入」がビット一致すること、
+および 1 次明示注入とは差が出ること（実測 `default vs first-order max gap = 4.0475308232024165e-04`）
+を同時に見るので、一致が自明（補正ゼロ）でないことを担保している。
+
+- **RED（切替前）**: 新ケースが `field_default.scalar(0)[c] == field_muscl2.scalar(0)[c]` で FAIL（exit 1）。
+  ケース 12 の基準照合は切替前後とも PASS（明示 1 次は既定に依存しないため）。
+  旧ケース 12 の「既定 == 明示 1 次」を残していたなら切替後に FAIL する形でもある。
+- **GREEN（切替後）**: `s6_scalar_recon_gate` **17/17 ALL PASS**（新ケースを含む）。
+- 他の Gate には既定依存で 1 次数値を読むケースは残っていない（`s6_turb_transport_gate` 20/20、
+  `s6_sa_gate` 16/16 が旧リテラルで全 PASS）。Ruling 6(b) の見落としは該当なし。
+
+### 5.5 層流 stdout の回帰
+
+```
+./build/flat_plate_main --nx 48 --ny 24 --steps 100 > /tmp/opencode/s6acq/fp_laminar_before_ch5.txt
+# 切替後
+./build/flat_plate_main --nx 48 --ny 24 --steps 100 > /tmp/opencode/s6acq/fp_laminar_after_ch5.txt
+diff /tmp/opencode/s6acq/fp_laminar_before_ch5.txt /tmp/opencode/s6acq/fp_laminar_after_ch5.txt
+```
+
+`diff` の終了コード 0・差分 0 行。`init_res=1076.598 final_res=30987.219 converged=false` は不変。
+
+### 5.6 実機スモーク（2 次既定）
+
+ログ: `results/S6/flat_plate_sa_smoke_ch5.log`（`.gitignore` により Git 登録外）。
+
+| 項目 | 実測 |
+|---|---|
+| コマンド | `./build/flat_plate_main --nx 48 --ny 24 --steps 100 --turb sa` |
+| 終了コード | 0 |
+| 外側反復数 | 20（既定 `OuterControl::max_outer` に到達） |
+| 最終輸送残差 L2 | 1.4645138e-03 |
+| converged | **false**（4 章末と同様に未収束。上限到達を pass にしていない） |
+| 平均流 steps / final_res | 100 / 1244.6983 |
+| クリップ発動数（直近 step / 全 step 累計 / 発動 step 数） | 244 / 91136 / 396（400 step 中） |
+| μ_t 範囲 | 0 〜 3.7845287e-06（有限・非負） |
+| 有限性 | 残差・μ_t とも有限。NaN・発散は検出されず |
+
+クリップ発動数は `ScalarTransport::step()` の末尾で、既存の `field.clip_min(0, 0.0)` の直前に
+`clipped += static_cast<std::size_t>(value < 0.0);` のブール加算で数えた。
+セルループ内に `if` は置かず、クリップ形は D4 の 1 種類のみ。`clip_min` の署名・戻り値も変更していない。
+計測値は解・陰行列・`dt_c`・収束判定へは一切使わない。
+
+### 5.7 1 次系との実機差（`/tmp` 配下の一時ビルド・コミット外）
+
+同じクリップ計測を入れたまま既定だけを 1 次へ戻した一時ツリー
+`/tmp/opencode/s6acq/first_order_tree` を `/tmp` に作り、同一コマンドで比較した。
+コミット対象のファイルは変更していない。
+
+| 項目 | 1 次（明示相当の既定） | 2 次（今回の既定） |
+|---|---|---|
+| 外側反復数 / converged | 20 / false | 20 / false |
+| 最終輸送残差 L2 | 1.356904e-03 | 1.4645138e-03（約 +7.9%） |
+| 平均流 steps / final_res | 100 / 1244.6983 | 100 / 1244.6983 |
+| クリップ発動（直近 / 累計 / step 数） | 0 / 53 / 1 | 244 / 91136 / 396 |
+| μ_t 範囲 | 1.2192059e-64 〜 2.3833885e-06 | 0 〜 3.7845287e-06 |
+| 最も深い生 ν̂（クリップ前・一時計測） | -2.1518741e-05 | -2.1518741e-05 |
+
+2 次化で輸送残差が変わり、Gate のビット一致ケースと合わせて実機でも 2 次系が効いていることを確認した。
+クリップ発動回数は 53 回から 91136 回へ増えた。内訳を一時計測で調べたところ、
+生 ν̂ < -1e-15 が 47854 回、< -1e-12 が 21500 回、< -1e-9 が 3896 回、< -1e-6 が 47 回で、
+大半は桁落ちレベルの微小な負値である。最も深い負値は 1 次と同じ -2.1518741e-05 で、
+発散・NaN・μ_t の負値は出ていない。ただし発動回数の急増は事実として記録し、
+未収束（`converged=false`）と併せて **DONE_WITH_CONCERNS** の根拠とする。
+数値をいじって収束させたことは一度もない。
+
+### 5.8 検査結果
+
+- `bash programs/tools/scripts/build.sh`: 成功。
+- `./build/s6_scalar_recon_gate`: **17/17 ALL PASS**（ケース 12 は既定非依存化、新ケース 1 本を含む）。
+- `./build/s6_turb_transport_gate`: **20/20 ALL PASS**。
+- `./build/s6_sa_gate`: **16/16 ALL PASS**。
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **14/14**。
+- `bash programs/tools/scripts/test_python.sh -q`: 130 passed / 3 failed。失敗は既知の
+  `programs/tools/test_checksums_format.py` 3 件（`datasets/CHECKSUMS.sha256` が無い）のみ。
+- 変更した 3 つの `.cpp` の clang-tidy: 新規指摘 0 件（既存ヘッダの baseline 5 件は変更外）。
+- 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更ファイル>`: 0 件。
+- `git diff` 目視: 書き換えたリテラルはケース 12 の 1 次基準値のみで、他の Gate 期待値は不変。
+  `results/` は Git 登録外（`git check-ignore` で確認）。

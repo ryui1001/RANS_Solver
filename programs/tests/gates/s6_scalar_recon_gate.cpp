@@ -540,27 +540,28 @@ int main(int argc, char** argv) {
 
     // ---- Task 3: ScalarTransport への注入と deferred correction ----
 
-    // 12. FirstOrderScalarReconstructor を明示注入しても既定（1 次）と機械精度で一致する。
-    //     1 次部品では ΔF = 0 なので補正が乗らず、注入前の挙動が不変であることを見る。
+    // 12. FirstOrderScalarReconstructor を明示注入した結果が、既定 1 次時代の
+    //     スナップショットと機械精度で一致する。1 次部品では ΔF = 0 なので補正が
+    //     乗らず、注入前の挙動が不変であることを見る。5 章で既定が 2 次へ変わった
+    //     ため「既定 == 明示 1 次」という期待は成立しなくなる。ここでは既定に
+    //     依存せず、切替前に実測した 1 次値を固定基準として照合する。
     {
+      // 既定 1 次時代のスナップショット（2026-11-24 実測・全 12 セル）。
+      const std::vector<double> first_order_snapshot = {
+          1.2748254995647954, 1.0091581607178406, 1.1667848813641484,
+          1.3350019481711075, 1.7879127247501034, 1.4272581601290528,
+          1.5748984730129205, 1.8123878248407308, 2.4577083841084160,
+          2.1102935107980305, 2.2698127048192362, 2.5736549012262384};
       const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 3, .nz = 1,
                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
       const IdealGas gas(1.4, 287.0);
       const WallDistanceField dist = make_defined_dist(mesh.n_cells);
       const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      GATE_CHECK(first_order_snapshot.size() == nc);
       const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.2);
       const std::vector<double> mu_mol(nc, 0.5);
       const ConstSource source(0.3, 0.7);
       const ScalarTransportSpec spec;
-
-      TurbField field_default;
-      field_default.resize(static_cast<int>(nc), 1);
-      for (std::size_t c = 0; c < nc; ++c) {
-        field_default.scalar(0)[c] = 1.0 + 0.5 * static_cast<double>(c);
-      }
-      ScalarTransport transport_default(mesh, gas, dist);
-      transport_default.set_source(&source);
-      transport_default.step(field_default, prim, mu_mol, spec);
 
       TurbField field_explicit;
       field_explicit.resize(static_cast<int>(nc), 1);
@@ -573,11 +574,68 @@ int main(int argc, char** argv) {
       transport_explicit.step(field_explicit, prim, mu_mol, spec);
 
       for (std::size_t c = 0; c < nc; ++c) {
-        GATE_CHECK(field_default.scalar(0)[c] == field_explicit.scalar(0)[c]);
+        GATE_CHECK(field_explicit.scalar(0)[c] == first_order_snapshot[c]);
       }
       std::cout << std::setprecision(17)
                 << "  first-order injection cell0: " << field_explicit.scalar(0)[0] << '\n';
       report("deferred_correction_zero_for_first_order_part");
+    }
+
+    // 12b. 既定の再構成部品が 2 次系（κ=0 MUSCL + Venkatakrishnan k=1）であることを
+    //     同じ部品の明示注入とのビット一致で固定する。1 次明示注入とは必ず差が出る
+    //     ことも同時に見て、一致が自明（補正ゼロ）でないことを担保する。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 3, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.2);
+      const std::vector<double> mu_mol(nc, 0.5);
+      const ConstSource source(0.3, 0.7);
+      const ScalarTransportSpec spec;
+
+      // 2 次効果が乗るよう、x 方向に 2 次、y 方向に 1 次の初期場を置く。
+      auto make_initial = [&] {
+        TurbField f;
+        f.resize(static_cast<int>(nc), 1);
+        for (std::size_t c = 0; c < nc; ++c) {
+          const double x = mesh.cell_centroid[3 * c];
+          const double y = mesh.cell_centroid[3 * c + 1];
+          f.scalar(0)[c] = 1.0 + 0.1 * x * x + 0.05 * y;
+        }
+        return f;
+      };
+
+      TurbField field_default = make_initial();
+      ScalarTransport transport_default(mesh, gas, dist);
+      transport_default.set_source(&source);
+      transport_default.step(field_default, prim, mu_mol, spec);
+
+      TurbField field_muscl2 = make_initial();
+      ScalarTransport transport_muscl2(
+          mesh, gas, dist,
+          std::make_unique<MusclScalarReconstructor>(
+              std::make_unique<ScalarVenkatakrishnanLimiter>()));
+      transport_muscl2.set_source(&source);
+      transport_muscl2.step(field_muscl2, prim, mu_mol, spec);
+
+      TurbField field_first = make_initial();
+      ScalarTransport transport_first(
+          mesh, gas, dist, std::make_unique<FirstOrderScalarReconstructor>());
+      transport_first.set_source(&source);
+      transport_first.step(field_first, prim, mu_mol, spec);
+
+      double max_gap = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(field_default.scalar(0)[c] == field_muscl2.scalar(0)[c]);
+        max_gap = std::max(max_gap, std::abs(field_default.scalar(0)[c] -
+                                             field_first.scalar(0)[c]));
+      }
+      std::cout << std::setprecision(17)
+                << "  default vs first-order max gap: " << max_gap << '\n';
+      GATE_CHECK(max_gap > 1.0e-12);
+      report("default_reconstruction_is_second_order_bitwise");
     }
 
     // 13. 固定点ケース: 一様速度で線形場を流す。2 次系では線形場が 1 ステップ後も

@@ -14,6 +14,7 @@
 //      入口 BC の TurbInletRatioBc 汚染を防ぐ）。ループ外の step 入口検証のみ。
 //    - step(): (V/dt + A + VΛ)ν̂_new = V/dt·ν̂_old + V·s + 境界既知流束、A のオフ行列を
 //      lower/upper へ分割して ScalarLineSgs::solve を呼び、最後に clip_min(0)。
+//      クリップ発動数は直前にブール加算で数えるだけで、解・係数・収束判定は不変。
 //    - residual_l2(): √(Σ_c V_c·(R_c/V_c)²)（workspace.cpp:137-156 と同じ重み）。
 //      residual_cells() を再利用するため L2 の数式・丸め順は不変。
 //    - residual_cells() / net_boundary_flux_sum(): 診断・検証専用のアクセサ。
@@ -415,6 +416,15 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
   // 1 sweep 固定。旧 line_sweeps>=2 は前進・後退とも前 sweep の解を読まないため
   // 数学的に no-op（2 回目以降は 1 回目と同一）で、API から削除した（5 章 Step 6）。
   sgs_.solve(diag, rhs, lower, upper, field.scalar(0), 1);
+  // クリップ発動数を既存 clip_min に対して非分岐で計測する（D4: クリップ形は 1 種類のみ）。
+  // ブール加算なのでセルループ内に if 分岐を置かない。値は書き換えず、解への影響はない。
+  std::size_t clipped = 0;
+  for (const double value : field.scalar(0)) {
+    clipped += static_cast<std::size_t>(value < 0.0);
+  }
+  clip_cells_last_step_ = clipped;
+  clip_cells_total_ += clipped;
+  clip_steps_ += static_cast<std::size_t>(clipped > 0);
   field.clip_min(0, 0.0);  // クリップ形のみ（D4）
 }
 

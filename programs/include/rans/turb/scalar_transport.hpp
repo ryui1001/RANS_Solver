@@ -16,6 +16,7 @@
 //      ΔF = F2_conv − F1_conv として既知値（現反復の場から計算）で右辺へ載せる。
 //      拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
 //      LS 勾配は源項の |∇ν̂|² と再構成の両方で使う。step 後に clip_min(0)（D4）。
+//      クリップ発動数は step 末にブール加算で計測するだけ（解への影響なし・D4 は 1 形のみ）。
 //      境界面は patch 名 → TurbBcSet::find() → face_value() を step 入口で 1 回解決し、
 //      面ループ内には find()・文字列比較・分岐を置かない。未登録 patch は preserve。
 //    - residual_l2: workspace.cpp:137-156 と同じ体積重みのスカラー版。補正込み残差を読む。
@@ -73,15 +74,22 @@ struct ScalarTransportSpec {
 
 class ScalarTransport {
  public:
-  // 既定の再構成部品は 1 次上流（既存挙動を不変に保つ）。2 次系は呼び出し側が
-  // MusclScalarReconstructor を明示注入する（Task 5 で既定切替を検討）。
+  // 既定の再構成部品は κ=0 の MUSCL + Venkatakrishnan(k=1)（2 次系・5 章）。
+  // 1 次系が必要な場合は呼び出し側が FirstOrderScalarReconstructor を明示注入する。
   explicit ScalarTransport(
       const Mesh& mesh, const IdealGas& gas, const WallDistanceField& dist,
       std::unique_ptr<ScalarReconstructor> recon =
-          std::make_unique<FirstOrderScalarReconstructor>());
+          std::make_unique<MusclScalarReconstructor>(
+              std::make_unique<ScalarVenkatakrishnanLimiter>()));
 
   void set_source(const TransportSource* src) { src_ = src; }
   void set_bc(const TurbBcSet* bc) { bc_ = bc; }
+
+  // 診断専用: 直近 step / 全 step 累計で ν̂ が 0 へクリップされたセル数と、
+  // クリップが 1 回でも発動した step 数。収束判定や系数値は読まない。
+  std::size_t clip_cells_last_step() const { return clip_cells_last_step_; }
+  std::size_t clip_cells_total() const { return clip_cells_total_; }
+  std::size_t clip_steps() const { return clip_steps_; }
 
   void step(TurbField& field, std::span<const Primitive> prim,
             std::span<const double> mu_mol, const ScalarTransportSpec& spec);
@@ -173,6 +181,10 @@ class ScalarTransport {
   mutable std::vector<double> phi_R_;
   // 線形系右辺への ΔF セル集計（陰行列は不変、既知値として明示的に加える）。
   mutable std::vector<double> deferred_rhs_;
+  // クリップ発動数の診断カウンタ（step 末尾で更新するだけ）。
+  std::size_t clip_cells_last_step_ = 0;
+  std::size_t clip_cells_total_ = 0;
+  std::size_t clip_steps_ = 0;
 };
 
 }  // namespace rans

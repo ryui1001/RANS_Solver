@@ -7,7 +7,8 @@
 //      LaminarModel / SaModel, InviscidTerm, ViscousTerm, BoundarySet,
 //      SteadyLocalTimeTerm, LusgsIntegrator, Solver を部品として組み立てて実行
 //    - --turb sa: WallDistanceField → TurbField（ν̂ 初期 3ν∞）→ SaModel →
-//      ScalarTransport → CoupledSolver。壁距離は dump_field と共有する
+//      ScalarTransport → CoupledSolver。壁距離は dump_field と共有する。
+//      SA の標準出力には ν̂ クリップ発動数と μ_t 範囲を診断として添える（5 章）。
 //    - --field-out 指定時は通常終了・異常終了の解場を write_field_dump で保存
 //      （層流・SA とも同じ書式。ν̂ 列は追加しない）
 // ③ 対応する設計書セクション (Design Reference):
@@ -236,13 +237,28 @@ int main(int argc, char** argv) {
     const double final_transport =
         creport.transport_l2.empty() ? std::numeric_limits<double>::quiet_NaN()
                                      : creport.transport_l2.back();
+    // 5 章のスモーク実測用診断。ν̂ のクリップ発動数は ScalarTransport が
+    // 非分岐で数えたものをそのまま読む（解・収束判定には使わない）。
+    const ViscousTerm* viscous = sa_solver.equation().viscous();
+    double mu_t_min = std::numeric_limits<double>::quiet_NaN();
+    double mu_t_max = std::numeric_limits<double>::quiet_NaN();
+    if (viscous && !viscous->mu_t().empty()) {
+      const auto mu_bounds =
+          std::minmax_element(viscous->mu_t().begin(), viscous->mu_t().end());
+      mu_t_min = *mu_bounds.first;
+      mu_t_max = *mu_bounds.second;
+    }
     std::cout << std::setprecision(8)
               << "flat_plate_main: nx=" << nx << " ny=" << ny
               << " turb=sa outer_iterations=" << creport.outer_iterations
               << " transport_l2=" << final_transport
               << " converged=" << (creport.converged ? "true" : "false")
               << " mean_steps=" << creport.mean_flow.steps
-              << " mean_final_res=" << creport.mean_flow.final_residual_l2 << "\n";
+              << " mean_final_res=" << creport.mean_flow.final_residual_l2
+              << " clip_last=" << transport.clip_cells_last_step()
+              << " clip_total=" << transport.clip_cells_total()
+              << " clip_steps=" << transport.clip_steps()
+              << " mu_t_min=" << mu_t_min << " mu_t_max=" << mu_t_max << "\n";
 
     if (!out_path.empty()) {
       std::ofstream os(out_path);
