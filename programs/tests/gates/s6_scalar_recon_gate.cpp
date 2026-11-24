@@ -34,6 +34,7 @@
 #include "rans/turb/scalar_reconstructor.hpp"
 #include "rans/turb/scalar_slope_limiter.hpp"
 #include "rans/turb/scalar_transport.hpp"
+#include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
 
 namespace {
@@ -114,6 +115,18 @@ std::unique_ptr<rans::ScalarReconstructor> make_muscl_recon() {
   return std::make_unique<rans::MusclScalarReconstructor>(
       std::make_unique<GateNoLimiter>(), 0.0);
 }
+
+// 既知の線形場 ν̂ = c0 + cx·x + cy·y に対する Dirichlet 外部値部品。
+// face_value は owner セル中心値＋patch ごとの一定シフトを返す。直交一様格子では
+// セル中心→面の距離が一定なので、シフト 1 個で面上値を厳密に再現できる。
+class LinearDirichletBc final : public rans::TurbBc {
+ public:
+  explicit LinearDirichletBc(double shift) : shift_(shift) {}
+  double face_value(double interior, double) const override { return interior + shift_; }
+
+ private:
+  double shift_;
+};
 
 // 一定の明示源 s と陰係数 Λ を返すテスト部品。
 class ConstSource final : public rans::TransportSource {
@@ -877,6 +890,104 @@ int main(int argc, char** argv) {
       GATE_CHECK(min_resid_diff > 0.5 * dx * dx);
       GATE_CHECK(max_step_diff < 0.0);
       report("deferred_correction_sign_detected_on_quadratic_field");
+    }
+
+    // 17. 境界面の拡散係数を面上値で評価することの直接検査（線形場・純拡散）。
+    //     ν̂ = c0 + cx·x + cy·y を全 patch Dirichlet で囲み、速度は零にする。
+    //     直交一様格子では (φ_c − φ_f)/d_owner が線形場で厳密なので、
+    //     ν̂_f の評価点だけが拡散流束の誤差源になる。ν̂_f を 0.5(φ_c+φ_f)
+    //     （面から h/4 内側）でevalすると O(h) の差が残り、φ_f（面上）で
+    //     evalすると機械精度で解析値へ一致する。
+    //     同時に内面の 2 点面差分が不変であることを内部セルの残差で確認する。
+    {
+      constexpr int nx = 9, ny = 7;
+      constexpr double lx = 0.9, ly = 0.7;
+      const Mesh mesh = BoxMeshGenerator({.nx = nx, .ny = ny, .nz = 1,
+                                          .lx = lx, .ly = ly, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      constexpr double nu = 0.05;
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 0.0, 0.0);  // u = v = 0（純拡散）
+      const std::vector<double> mu_mol(nc, nu);                     // rho = 1
+
+      constexpr double c0 = 0.3, cx = 0.8, cy = -0.5;
+      const double hx = lx / static_cast<double>(nx);
+      const double hy = ly / static_cast<double>(ny);
+      auto phi_exact = [&](double x, double y) { return c0 + cx * x + cy * y; };
+
+      TurbField field;
+      field.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        field.scalar(0)[c] =
+            phi_exact(mesh.cell_centroid[3 * c], mesh.cell_centroid[3 * c + 1]);
+      }
+
+      TurbBcSet bcs;
+      bcs.add("xmin", std::make_unique<LinearDirichletBc>(-cx * hx / 2.0));
+      bcs.add("xmax", std::make_unique<LinearDirichletBc>(cx * hx / 2.0));
+      bcs.add("ymin", std::make_unique<LinearDirichletBc>(-cy * hy / 2.0));
+      bcs.add("ymax", std::make_unique<LinearDirichletBc>(cy * hy / 2.0));
+      bcs.add("zmin", std::make_unique<LinearDirichletBc>(0.0));
+      bcs.add("zmax", std::make_unique<LinearDirichletBc>(0.0));
+
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bcs);
+
+      // 境界面の合計流束（残差の owner 側と同じ符号）を解析値と比べる。
+      const double flux_num = transport.net_boundary_flux_sum(field, prim, mu_mol);
+      double flux_exact = 0.0;
+      std::vector<unsigned char> touches_bnd(nc, 0);
+      for (long long fi = mesh.n_interior_faces;
+           fi < static_cast<long long>(mesh.faces.size()); ++fi) {
+        const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+        const std::size_t o = static_cast<std::size_t>(f.owner);
+        // nz=1 では全セルが zmin/zmax に接する。z 法線面は φ が z に依存しないので
+        // 流束が零で残差へ寄与せず、内面検査の「境界隣接」には数えない。
+        if (f.area_vec[2] == 0.0) touches_bnd[o] = 1;
+        const double phi_f = phi_exact(f.centroid[0], f.centroid[1]);
+        const double phi_c =
+            phi_exact(mesh.cell_centroid[3 * o], mesh.cell_centroid[3 * o + 1]);
+        const double coef = (nu + phi_f) / SaModel::kSigma * f.area / f.d_owner;
+        flux_exact += coef * (phi_c - phi_f);
+      }
+
+      // 内面: 境界に接しないセルの残差が 2 点面差分の解析値と機械精度で一致する。
+      // ここは修正前後で不変であることの証拠として、先に印刷しておく。
+      const std::vector<double> residual = transport.residual_cells(field, prim, mu_mol);
+      double err_int = 0.0;
+      std::size_t n_int_checked = 0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        if (touches_bnd[c]) continue;
+        double r_exact = 0.0;
+        for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+          const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+          const std::size_t o = static_cast<std::size_t>(f.owner);
+          const std::size_t nb = static_cast<std::size_t>(f.neighbour);
+          if (o != c && nb != c) continue;
+          const double phi_f = phi_exact(f.centroid[0], f.centroid[1]);
+          const double delta = f.d_owner + f.d_neighbour;
+          const double coef = (nu + phi_f) / SaModel::kSigma * f.area / delta;
+          const double phi_c =
+              phi_exact(mesh.cell_centroid[3 * c], mesh.cell_centroid[3 * c + 1]);
+          const std::size_t other = (o == c) ? nb : o;
+          const double phi_other = phi_exact(mesh.cell_centroid[3 * other],
+                                             mesh.cell_centroid[3 * other + 1]);
+          r_exact += coef * (phi_c - phi_other);
+        }
+        err_int = std::max(err_int, std::abs(residual[c] - r_exact));
+        ++n_int_checked;
+      }
+      const double err_bnd = std::abs(flux_num - flux_exact);
+      std::cout << std::setprecision(17)
+                << "  interior diffusion residual max |err| (cells=" << n_int_checked
+                << "): " << err_int << '\n'
+                << "  boundary diffusion flux: numeric=" << flux_num
+                << " exact=" << flux_exact << " |err|=" << err_bnd << '\n';
+      GATE_CHECK(n_int_checked > 0);
+      GATE_CHECK(err_bnd < 1.0e-12);
+      GATE_CHECK(err_int < 1.0e-12);
+      report("boundary_diffusion_coefficient_second_order");
     }
 
     if (!json_path.empty()) write_json(json_path);

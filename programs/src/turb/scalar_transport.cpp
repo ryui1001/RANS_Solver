@@ -9,7 +9,9 @@
 //      ΔF = F2_conv − F1_conv を面ごとに求めて右辺と残差へ載せる（陰行列は不変）。
 //      境界面の外部 ν̂ は patch 名 → find() → face_value() をこの入口でだけ解決し、
 //      面ループ内には find()・文字列比較・if 分岐を置かない。拡散は外部値を使った
-//      2 点面差分（LU-SGS 線形化と同一作用素）。LS 勾配は源項の c_b2/σ·|∇ν̂|² のみ。
+//      2 点面差分（LU-SGS 線形化と同一作用素）で、係数の ν̂_f は内面が両セル中心の
+//      算術平均、境界面が face_value() の面上値とし、双方とも 2 次精度で評価する。
+//      LS 勾配は源項の c_b2/σ·|∇ν̂|² のみ。
 //    - validate_inputs(): 場サイズに加えて全セル ρ>0 を検査（ν=μ_mol/ρ の inf 化と
 //      入口 BC の TurbInletRatioBc 汚染を防ぐ）。ループ外の step 入口検証のみ。
 //    - step(): (V/dt + A + VΛ)ν̂_new = V/dt·ν̂_old + V·s + 境界既知流束、A のオフ行列を
@@ -280,9 +282,15 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
 
     const double a = f.active;
     const double h = face_bc_[fi];
+    // 対流の相手側値は従前どおり（内面 = φ_nb、境界面 = 外部値）。
     const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
     const double nu_f = 0.5 * (nu_[o] + nu_[n]);
-    const double nu_hat_f = 0.5 * (phi[o] + other_phi);
+    // 拡散係数は「面での ν̂」で評価する。内面は両セル中心の算術平均が面中心値
+    // （直交格子で 2 次精度）。境界面の face_ext_ は BC の face_value() が返す
+    // 面上の Dirichlet 値なので、これをそのまま ν̂_f に使う。0.5(φ_o+φ_ext) と
+    // 平均すると評価点が面から h/4 内側へずれ、境界流束に O(h) 誤差が出る。
+    // 内面・境界面を a の重みだけで切り替え、ループ内に分岐を置かない。
+    const double nu_hat_f = a * 0.5 * (phi[o] + phi[n]) + (1.0 - a) * face_ext_[fi];
     const double delta = f.d_owner + f.d_neighbour;
     const double coef = (nu_f + nu_hat_f) / kSigma * f.area / delta;
     face_coef_[fi] = coef;

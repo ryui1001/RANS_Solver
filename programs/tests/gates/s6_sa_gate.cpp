@@ -554,7 +554,9 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, nu);
       const auto res = transport.residual_l2(field, prim, mu_mol);
 
-      const double coef = (nu + 0.5 * (nu_hat + 0.0)) / SaModel::kSigma / 0.5;
+      // 境界面の ν̂_f は BC の面上値（壁なら 0）で評価する。2 次化前は
+      // 0.5·(ν̂_o+ν̂_ext) としていたが、評価点が面から h/4 内側へずれるため。
+      const double coef = (nu + 0.0) / SaModel::kSigma / 0.5;
       const double signed_flux = (0.0 + coef) * nu_hat + (0.0 - coef) * 0.0;
       std::cout << std::setprecision(17)
                 << "  wall zero face signed flux=" << signed_flux
@@ -567,10 +569,11 @@ int main(int argc, char** argv) {
     // 9. SA 値での入口 BC 配線: ν = 1.5 に対して ν̂_ext = ratio·ν = 3·1.5 = 4.5。
     //    1×1×1 セル・u=1 → xmin 面は流入 mdot = −1、xmax 面は流出 mdot = +1（未登録 preserve）。
     //    φ_o = 1 とし、xmin の ext = 4.5 を使って面流束を手計算し残差と突き合わせる。
-    //      coef_in = (ν + (φ_o+ext)/2)/σ · A/d_o = (1.5+2.75)/(2/3)·1/0.5 = 12.75
-    //      F_xmin = (0+12.75)·1 + (−1−12.75)·4.5 = −49.125
+    //      ν̂_f は面上値 ext=4.5 なので coef_in = (ν+ext)/σ · A/d_o = (1.5+4.5)/(2/3)·1/0.5 = 18
+    //      F_xmin = (0+18)·1 + (−1−18)·4.5 = −67.5
     //      F_xmax = mdot·φ_o = +1（preserve は ext=owner で拡散寄与が相殺）
-    //      ⇒ residual[0] = −49.125 + 1 = −48.125、residual_l2 = 48.125
+    //      ⇒ residual[0] = −67.5 + 1 = −66.5、residual_l2 = 66.5
+    //      （2 次化前は coef_in=12.75, F_xmin=−49.125, residual_l2=48.125）
     {
       const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
                                            .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
@@ -592,7 +595,7 @@ int main(int argc, char** argv) {
       const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
       const std::vector<double> mu_mol(nc, 1.5);
       const auto res = transport.residual_l2(field, prim, mu_mol);
-      const double expected = 48.125;
+      const double expected = 66.5;  // 導出はケース 9 のコメントを参照
       std::cout << std::setprecision(17)
                 << "  inlet ratio 3 residual L2=" << res[0]
                 << " expected=" << expected << '\n';
@@ -604,9 +607,9 @@ int main(int argc, char** argv) {
     //     TurbPreserveBc::face_value(interior, ν) は interior をそのまま返す。
     //     収差の入った double でもビット一致することを確認する。
     //     残差経由でも確認: x 流入は inlet(ext=4.5)、x 流出は preserve(ext=φ_o=1)。
-    //       F_xmin = 12.75·1 + (−1−12.75)·4.5 = −49.125（ケース 9 と同じ）
-    //       F_xmax = (1+7.5)·1 + (0−7.5)·1 = +1 = mdot·φ_o
-    //       ⇒ residual_l2 = 48.125。ext が 1 でなければこの値にならない。
+    //       F_xmin = 18·1 + (−1−18)·4.5 = −67.5（ケース 9 と同じ）
+    //       F_xmax = (1+coef)·1 + (0−coef)·1 = +1 = mdot·φ_o（preserve は ext=owner）
+    //       ⇒ residual_l2 = 66.5。ext が 1 でなければこの値にならない。
     {
       TurbPreserveBc preserve;
       const double odd = 0.1 + 0.2;  // 2 進で丸められた値（ビット一致の検証用）
@@ -640,7 +643,7 @@ int main(int argc, char** argv) {
       std::cout << std::setprecision(17)
                 << "  farfield preserve residual L2=" << res_registered[0]
                 << " unregistered=" << res_unregistered[0] << '\n';
-      GATE_CHECK(std::abs(res_registered[0] - 48.125) < 1.0e-12);
+      GATE_CHECK(std::abs(res_registered[0] - 66.5) < 1.0e-12);
       GATE_CHECK(res_registered[0] == res_unregistered[0]);  // ビット一致
       report("sa_bc_farfield_preserve");
     }

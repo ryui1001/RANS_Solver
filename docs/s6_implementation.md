@@ -1152,3 +1152,142 @@ criteria・収束判定・外側反復制御・クリップ形（D4 の 1 種類
   （既存 `state.hpp` の warning のみ）
 - 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更 6 ファイル>`: 指摘 0 件
 - `git status`: `datasets/`・`results/`・`.superpowers/` は登録していない（`git add -f` 不使用）
+
+## 2026-11-24: 5 章 Task 6c — 境界拡散係数の 2 次化と MMS 再測
+
+### 5.11.1 選んだ方針とその理由
+
+Task 6 のレビューで、`prepare()` の面ループ（旧 `:283-287`）が境界面でも
+`ν̂_f = 0.5(φ_o + other_phi)` としていることを 1 次誤差の所在と特定した。
+内面は `a=1` で `other_phi = φ_nb`（両者セル中心）だから算術平均は面中心値となり
+2 次精度だが、境界面は `a=0` で `other_phi = face_ext_` が**面上の Dirichlet 値**なので、
+平均の評価点は面から `h/4` 内側へずれる。
+
+| 候補 | 評価 | 採用 |
+|---|---|---|
+| 1. 境界面の `ν̂_f` に `face_ext_`（面上値）をそのまま使う | `TurbBc::face_value(interior, nu)` の契約は「境界面の外部値」で、`TurbWallZeroBc`（0）・`TurbInletRatioBc`（ratio·ν）・`ShiftDirichletBc`（面上値）はいずれも面上の値を返す。`TurbPreserveBc` は owner 値だが preserve 面は `diff_coef=0` で無影響。`a` の重み 1 行で分岐なく書ける | **採用** |
+| 2. 2 次片側外挿で面値を作る | 追加のステンシルと勾配が必要で、面ループ外の準備も増える。`face_ext_` が既に正確な面上値を保持している本設計では冗長 | 不採用 |
+
+採用した形は次一行のみである（ループ内分岐なし、`std::min` / `std::max` も増やしていない）:
+
+```
+const double nu_hat_f = a * 0.5 * (phi[o] + phi[n]) + (1.0 - a) * face_ext_[fi];
+```
+
+境界面の拡散距離は `f.d_neighbour = 0` なので `delta = d_owner`（直交格子で `h/2`）。
+線形場なら `(φ_c − φ_f)/(h/2)` が厳密であることを下記 Gate で実証した。
+`other_phi` は対流の deferred correction（`:345`）と流束評価（`:450`）で従前どおり使い、
+owner `+ΔF` / neighbour `−a·ΔF` の符号・1 次上流との整合は変更していない。
+内面の 2 点面差分、平均流 5×5 離散、`ViscousTerm`、`EquationSystem`、`ResidualWorkspace`、
+クリップ形（D4 の 1 種類のみ）も不変である。
+
+### 5.11.2 TDD 証拠（RED → GREEN）
+
+新 Gate ケース `boundary_diffusion_coefficient_second_order` を先に追加した。
+9×7 直交格子に線形場 `ν̂ = 0.3 + 0.8x − 0.5y` を全 patch Dirichlet で囲み、
+`u = v = 0`（純拡散・`mdot = 0`）で、境界面の合計流束を解析値と比べる。
+同時に境界に接しない 35 セルの残差を 2 点面差分の解析値と比べ、内面が不変である証拠とする。
+
+RED（製品コード修正前・`./build/s6_scalar_recon_gate`）:
+```
+  interior diffusion residual max |err| (cells=35): 2.0816681711721685e-16
+  boundary diffusion flux: numeric=-0.79057500000000192 exact=-0.84105000000000196 |err|=0.050475000000000048
+FAIL at .../s6_scalar_recon_gate.cpp:988: err_bnd < 1.0e-12
+```
+
+GREEN（修正後）:
+```
+  interior diffusion residual max |err| (cells=35): 2.0816681711721685e-16
+  boundary diffusion flux: numeric=-0.84105000000000207 exact=-0.84105000000000196 |err|=1.1102230246251565e-16
+  boundary_diffusion_coefficient_second_order: PASS
+s6_scalar_recon_gate: ALL PASS   (18/18)
+```
+
+境界流束の差は O(h) の `0.050475` から機械精度の `1.11e-16` へ、
+内面残差は RED・GREEN ともに `2.08e-16`（ビット一致）で、内面を壊していない。
+
+### 5.11.3 MMS 3 格子再測
+
+`./build/sa_mms_verification --out results/S6/mms_sa.json`（Git 登録外）。
+製造解・速度場・壁距離・Dirichlet・Newton–GMRES は Task 6 のハーネスをそのまま使った。
+
+| N | セル数 | Newton 反復 | 残差低下桁数 | E_L2 | E_L∞ | E_L2（内部） | clip_cells_total | clip_steps | 製品 step の clip |
+|---|---|---|---|---|---|---|---|---|---|
+| 32 | 1024 | 12 | 10.13 | 8.362852e-05 | 1.8562188e-04 | 8.1064346e-05 | 0 | 0 | 0 / 0 / 0 |
+| 64 | 4096 | 37 | 10.22 | 4.5201278e-05 | 1.0107653e-04 | 4.4524365e-05 | 0 | 0 | 0 / 0 / 0 |
+| 128 | 16384 | 94 | 10.00 | 2.4026055e-05 | 5.39222e-05 | 2.3848728e-05 | 0 | 0 | 0 / 0 / 0 |
+
+初期残差 L2 は 0.06124 / 0.06118 / 0.06115、最終残差 L2 は
+4.56e-12 / 3.70e-12 / 6.05e-12（全格子で 10 桁以上低下、Ruling 7 のクリップ 0 も維持）。
+
+| 量 | Task 6 実測 | 今回（Task 6c） |
+|---|---|---|
+| p_obs（L2） | 0.9067 | **0.8997**（0.8996976217057157） |
+| p_obs（L∞） | 0.8979 | **0.8917**（0.8917077583652745） |
+| 連続ペア L2 | 0.8919 / 0.9215 | 0.8876 / 0.9118 |
+| 連続ペア L∞ | 0.8801 / 0.9157 | 0.8769 / 0.9065 |
+| E_L2（32 / 64 / 128） | 1.1657e-4 / 6.2820e-5 / 3.3167e-5 | 8.3629e-5 / 4.5201e-5 / 2.4026e-5 |
+
+**誤差の絶対値は全格子で約 28 % 低減したが、空間次数は 2 に届かなかった。**
+数値・criteria・収束判定はいじっていない。JSON の `criteria.verdict` は `skip` のまま、
+`mms.tol_p` は空欄のまま（人間の承認対象）。
+
+### 5.11.4 残る 1 次要因の切り分け（数値は変更せず）
+
+次数が回復しない原因を、製品コードを触らず検証ハーネスの一時コピー
+（`results/S6/task6c_mms_probe.cpp`、`results/S6/task6c_mms_diagnosis.log`。いずれも Git 登録外）
+で切り分けた。16 / 32 の 2 格子の E_L2 から求めた p を併記する。
+
+| 設定 | E_L2(16) | E_L2(32) | p | 解釈 |
+|---|---|---|---|---|
+| A: 線形 ν̂（γ=0）＋無制限 MUSCL | 1.62e-13 | 1.76e-13 | — | 離散そのものは線形場を機械精度で再現。境界処理・対流・拡散の定数勾配部分に誤差は無い |
+| B: 二次 ν̂・既定（VK＋既存 BC シフト） | 1.606e-4 | 8.363e-5 | 0.94 | 現状と同じ |
+| C: 二次・無制限 MUSCL | 1.611e-4 | 8.376e-5 | 0.94 | **VK リミッタは主因でない**。η²=(Kh)³/Δ_f² は h に依らず O(1) で φ≈0.99955 も h に依らないが、その O(h) 寄与は 1−φ≈4.5e-4 倍で数量的に小さい |
+| D: 二次・BC シフトへセル平均補正 +γh²/4 | 4.934e-5 | 2.081e-5 | 1.24 | `ShiftDirichletBc` のシフトが「セル中心の点値 → 面上値」で設計されており、FV の未知量がセル平均であることと O(h²) だけ食い違う。補正で誤差は 4 分の 1 に減るが次数は回復しない |
+| E: 二次・対流ゼロ・BC 補正あり | 6.938e-6 | 1.744e-6 | **1.99** | 拡散・SA 源経路は 2 次。**残る O(h) は対流経由で入る** |
+| F: 二次・一様速度（S=0）・BC 補正あり | 2.770e-5 | 1.064e-5 | 1.38 | 速度剪切は副次的。対流自体の境界閉包が残る |
+
+補足の実測: 厳密場を入れたときのセル残差の最大値は N=16 → 32 で
+9.26e-6 → 2.12e-6（p≈2.1）と既に 2 次であり、離散の整合性自体は保たれている。
+しかしその残差は境界セルに集中し（`res_exact` の L2 は h^0.5 で減る）、
+対流を含む楕円型の連成を通じて解誤差として O(h) が領域全体へ伝わる。
+すなわち今回直した「係数の評価点」は 1 次要因のひとつを確かに除いたが
+（Gate で実証）、支配的な残因は**二次製造解に対する境界での対流流束の離散化**で、
+これは本タスクの変更範囲（境界面の拡散係数 1 行）外にある。
+次数 2 の主張は、この残因を別ラウンドで対処し MMS で裏取れるまで行わない。
+
+### 5.11.5 既存 Gate リテラルのトリアージ
+
+「数値を書き換えて合格させた」のではない。境界面の係数定義が
+`(ν + 0.5(ν̂_o+ν̂_ext))/σ` から `(ν + ν̂_ext)/σ` へ変わったことに伴い、
+テスト側の**解析期待値の導出式**を実測と突き合わせて更新した。
+すべての新値は数字の上書きではなく、新しい導出式から計算した値と一致する。
+
+| Gate / ケース | 項目 | 旧値 | 新値 | 根拠（実測と導出） |
+|---|---|---|---|---|
+| `s6_turb_transport_gate` / `bc_wall_zero` | 壁面 coef | 3.6 | 2.1 | `(0.7+ν̂_ext=0)/(2/3)/0.5`。実測残差 L2 = 2.1000000000000001 |
+| `s6_turb_transport_gate` / `bc_preserve` | 壁側残差 | 3.6 + 1 = 4.6 | 2.1 + 1 = 3.1 | 同上＋preserve の対流 `mdot·ν̂_o = 1`。実測 3.1000000000000001 |
+| `s6_turb_transport_gate` / `bc_inlet_upwind` | 流入 coef / 残差 | 5.25 / 13.125 | 8.4 / 19.74 | `ν̂_f = ext = 2.1` より `(0.7+2.1)/(2/3)/0.5 = 8.4`、`(-1-8.4)·2.1 = -19.74`。実測 19.739999999999998 |
+| 同 / 流出側残差 | 11.025 | 17.64 | `-8.4·2.1`。実測で確認 |
+| `s6_sa_gate` / `sa_bc_wall_zero_face` | signed flux | 50.625 | 20.25 | 旧 coef 11.25 → 新 coef `(1.5+0)/(2/3)/0.5 = 4.5`、`4.5·ν̂=4.5` で 20.25。実測 20.25 |
+| `s6_sa_gate` / `sa_bc_inlet_ratio_3` | 残差 L2 | 48.125 | 66.5 | `coef_in=(1.5+4.5)/(2/3)/0.5=18`、`F_xmin=-67.5`、`+F_xmax=1`。実測 66.5 |
+| `s6_sa_gate` / `sa_bc_farfield_preserve` | 残差 L2 | 48.125 | 66.5 | 同上。未登録 preserve とのビット一致も継続 |
+| `s6_scalar_recon_gate` 既存 17 ケース | — | — | — | **変更なし**。BC 未設定（preserve）のため `ν̂_f = φ_o` で修正前後とも同一 |
+
+合否を決める許容値・判定条件（`1.0e-12` 等）は一切変更していない。
+
+### 5.11.6 検査結果（最終）
+
+- `bash programs/tools/scripts/build.sh`: 成功
+- `./build/s6_scalar_recon_gate`: **18/18 ALL PASS**（新ケース 1 本を含む）
+- `./build/s6_turb_transport_gate`: **22/22 ALL PASS**
+- `./build/s6_sa_gate`: **16/16 ALL PASS**
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **15/15 PASS**
+- `bash programs/tools/scripts/test_python.sh -q`: **130 passed / 3 failed**
+  （既知の `programs/tools/test_checksums_format.py` 3 件のみ）
+- 変更した 4 つの `.cpp` の `uvx clang-tidy -p build`: exit 0、
+  変更ファイルからの新規指摘 0 件（既存 `farfield_bc.hpp` / `state.hpp` の warning のみ）
+- 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更 5 ファイル>`: 指摘 0 件
+- 層流既定出力 `./build/flat_plate_main --nx 48 --ny 24 --steps 100` は
+  `diff /tmp/opencode/s6acq/fp_laminar_before_ch5.txt <new>` が終了コード 0・差分 0 行でビット一致
+- `git status`: `datasets/`・`results/`・`.superpowers/` は登録していない（`git add -f` 不使用）

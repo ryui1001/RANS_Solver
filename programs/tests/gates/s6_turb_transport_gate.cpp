@@ -520,8 +520,9 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, 0.7);  // ν = 0.7
       const auto res = transport.residual_l2(field, prim, mu_mol);
       // xmin 面のみ BC が効く。mdot=0 なので残差 = coef·ν̂_o、
-      // coef = (ν + 0.5·(ν̂_o+ν̂_ext))/σ · A/d_o = (0.7+0.5)/σ·1/0.5 = 3.6。
-      const double coef = (0.7 + 0.5) / (2.0 / 3.0) / 0.5;
+      // coef = (ν + ν̂_f)/σ · A/d_o。境界面の ν̂_f は BC の面上値 ν̂_ext なので、
+      // coef = (0.7+0)/σ·1/0.5 = 2.1（2 次化前は 0.5·(ν̂_o+ν̂_ext) で 3.6）。
+      const double coef = (0.7 + 0.0) / (2.0 / 3.0) / 0.5;
       std::cout << std::setprecision(17)
                 << "  wall zero residual L2: " << res[0] << " expected=" << coef << '\n';
       GATE_CHECK(std::abs(res[0] - coef) < 1.0e-12);
@@ -560,9 +561,9 @@ int main(int argc, char** argv) {
       const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);  // u>0
       const std::vector<double> mu_mol(nc, 0.7);
       const auto res = transport.residual_l2(field, prim, mu_mol);
-      // xmin（壁 BC）: mdot=-1, ext=0 → 拡散のみ 3.6。
+      // xmin（壁 BC）: mdot=-1, ext=0 → 拡散のみ (ν+ν̂_ext)/σ·A/d_o = 2.1。
       // xmax（未登録 preserve）: mdot=+1 → 残差 = mdot·ν̂_o = 1.0（拡散寄与なし）。
-      const double wall_part = (0.7 + 0.5) / (2.0 / 3.0) / 0.5;
+      const double wall_part = (0.7 + 0.0) / (2.0 / 3.0) / 0.5;
       std::cout << std::setprecision(17)
                 << "  preserve residual L2: " << res[0]
                 << " expected=" << (wall_part + 1.0) << '\n';
@@ -605,21 +606,23 @@ int main(int argc, char** argv) {
       ScalarTransport transport(mesh, gas, dist);
       transport.set_bc(&set);
 
-      // u>0 → xmin 面の mdot = ρu·(−A) = −1（流入）。ext=2.1、coef=(0.7+1.05)/σ·A/d_o=5.25。
-      // R_0 = (wneg−coef)·ext = (−1−5.25)·2.1 = −13.125（他セルは 0）。
+      // u>0 → xmin 面の mdot = ρu·(−A) = −1（流入）。ext=2.1、
+      // 境界面の ν̂_f = ext なので coef=(0.7+2.1)/σ·A/d_o=8.4
+      // （2 次化前は (0.7+1.05)/σ=5.25）。
+      // R_0 = (wneg−coef)·ext = (−1−8.4)·2.1 = −19.74（他セルは 0）。
       const auto prim_in = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
       const auto res_in = transport.residual_l2(field, prim_in, mu_mol);
-      const double expected_in = -(1.0 + 5.25) * 2.1;
+      const double expected_in = -(1.0 + 8.4) * 2.1;
       std::cout << std::setprecision(17)
                 << "  inlet upwind residual L2: " << res_in[0]
                 << " expected=" << expected_in << '\n';
       GATE_CHECK(std::abs(res_in[0] - std::abs(expected_in)) < 1.0e-12);
 
       // u<0 → xmin 面は流出（mdot=+1）。対流の BC 寄与 wneg·ext が消え、
-      // 残差は拡散のみ (−5.25·2.1 = −11.025) になる。
+      // 残差は拡散のみ (−8.4·2.1 = −17.64) になる。
       const auto prim_out = uniform_prim(mesh.n_cells, 1.0, -1.0, 0.0);
       const auto res_out = transport.residual_l2(field, prim_out, mu_mol);
-      const double expected_out = -5.25 * 2.1;
+      const double expected_out = -8.4 * 2.1;
       GATE_CHECK(std::abs(res_out[0] - std::abs(expected_out)) < 1.0e-12);
       GATE_CHECK(res_in[0] > res_out[0]);  // 流入側ほど BC 値が強く効く
 
