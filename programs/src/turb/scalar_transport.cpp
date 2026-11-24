@@ -5,6 +5,8 @@
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - prepare(): ∇ν̂, Ω=|∂v/∂x−∂u/∂y|, ν=μ_mol/ρ、面 mdot と拡散係数、
 //      dt_c と陰化係数を step 入口で 1 回だけ計算（sweep 中は凍結）。
+//      面係数確定後に ScalarReconstructor::reconstruct を 1 回呼び、
+//      ΔF = F2_conv − F1_conv を面ごとに求めて右辺と残差へ載せる（陰行列は不変）。
 //      境界面の外部 ν̂ は patch 名 → find() → face_value() をこの入口でだけ解決し、
 //      面ループ内には find()・文字列比較・if 分岐を置かない。拡散は外部値を使った
 //      2 点面差分（LU-SGS 線形化と同一作用素）。LS 勾配は源項の c_b2/σ·|∇ν̂|² のみ。
@@ -28,6 +30,7 @@
 #include <cstddef>
 #include <limits>
 #include <string>
+#include <utility>
 
 #include "rans/core/state.hpp"
 #include "rans/turb/turb_bc.hpp"
@@ -41,8 +44,18 @@ constexpr double kSigma = 2.0 / 3.0;
 }  // namespace
 
 ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
-                                 const WallDistanceField& dist)
-    : mesh_(mesh), gas_(gas), dist_(dist), grad_(mesh), sgs_(mesh) {
+                                 const WallDistanceField& dist,
+                                 std::unique_ptr<ScalarReconstructor> recon)
+    : mesh_(mesh),
+      gas_(gas),
+      dist_(dist),
+      grad_(mesh),
+      sgs_(mesh),
+      recon_(std::move(recon)) {
+  if (!recon_) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "ScalarTransport: 再構成部品が null");
+  }
   mesh.validate();
   if (dist.n_cells != mesh.n_cells) {
     throw SolverError(ErrCode::CountMismatch,
@@ -64,6 +77,7 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   }
 
   faces_.reserve(static_cast<std::size_t>(mesh.faces.size()) + mesh.periodic_pairs.size());
+  face_geom_.reserve(faces_.capacity());
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
     FaceConn c;
@@ -77,6 +91,13 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
     c.d_neighbour = f.d_neighbour;
     c.active = 1.0;
     faces_.push_back(c);
+    ScalarFaceGeom g;
+    g.owner = c.owner;
+    g.neighbour = c.neighbour;
+    std::copy_n(f.centroid, 3, g.centroid);
+    std::copy_n(f.centroid, 3, g.centroid_nb);  // 内面は両中心が同一
+    g.active = c.active;
+    face_geom_.push_back(g);
   }
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     if (pp.cell_a == pp.cell_b) continue;  // 自己隣接は正味流束が 0
@@ -93,6 +114,15 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
     c.d_neighbour = fb.d_owner;
     c.active = 1.0;
     faces_.push_back(c);
+    ScalarFaceGeom g;
+    g.owner = c.owner;
+    g.neighbour = c.neighbour;
+    // 周期面は owner 側が face_a・neighbour 側が face_b の面中心を見る
+    // （既存 MusclReconstructor::compute_faces の周期ペア処理と同じ対応）。
+    std::copy_n(fa.centroid, 3, g.centroid);
+    std::copy_n(fb.centroid, 3, g.centroid_nb);
+    g.active = c.active;
+    face_geom_.push_back(g);
   }
   for (long long fi = mesh.n_interior_faces;
        fi < static_cast<long long>(mesh.faces.size()); ++fi) {
@@ -110,6 +140,13 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
     c.active = 0.0;
     bnd_face_conn_[static_cast<std::size_t>(fi)] = faces_.size();
     faces_.push_back(c);
+    ScalarFaceGeom g;
+    g.owner = c.owner;
+    g.neighbour = c.neighbour;
+    std::copy_n(f.centroid, 3, g.centroid);
+    std::copy_n(f.centroid, 3, g.centroid_nb);  // 境界面は両中心が同一
+    g.active = c.active;
+    face_geom_.push_back(g);
   }
 
   diag_spatial_.assign(nc, 0.0);
@@ -136,6 +173,10 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   grad_v_.assign(3 * nc, 0.0);
   s_src_.assign(nc, 0.0);
   lam_src_.assign(nc, 0.0);
+  face_conv_corr_.assign(faces_.size(), 0.0);
+  phi_L_.assign(faces_.size(), 0.0);
+  phi_R_.assign(faces_.size(), 0.0);
+  deferred_rhs_.assign(nc, 0.0);
 }
 
 std::size_t ScalarTransport::stencil_index(long long cell, long long other) const {
@@ -280,14 +321,53 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
                std::max(dt_denom[c], std::numeric_limits<double>::min());
   }
 
+  // 対流の 2 次化: 面値再構成は全面 1 括り・仮想呼び出し 1 回（面ループ外）。
+  // grad_nu_ は先頭で計算済みの LS 勾配（grad3[3c+k] layout）をそのまま渡す。
+  recon_->reconstruct(mesh_, face_geom_, phi, grad_nu_, face_ext_, face_bc_, phi_L_, phi_R_);
+
+  // ΔF = F2_conv − F1_conv（拡散項は 1 次のまま変更しない）。
+  //   F1_conv = conv_o·φ_o + conv_e·other
+  //   F2_conv = wpos·phi_L + wneg·phi_R
+  std::fill(deferred_rhs_.begin(), deferred_rhs_.end(), 0.0);
+  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+    const FaceConn& f = faces_[fi];
+    const std::size_t o = static_cast<std::size_t>(f.owner);
+    const std::size_t n = static_cast<std::size_t>(f.neighbour);
+    const double mdot = face_mdot_[fi];
+    const double wpos = std::max(mdot, 0.0);
+    const double wneg = std::min(mdot, 0.0);
+    const double a = f.active;
+    const double h = face_bc_[fi];
+    const double conv_o = wpos + (1.0 - a) * (1.0 - h) * wneg;
+    const double conv_e = (a + (1.0 - a) * h) * wneg;
+    const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
+    const double f1_conv = conv_o * phi[o] + conv_e * other_phi;
+    const double f2_conv = wpos * phi_L_[fi] + wneg * phi_R_[fi];
+    const double df = f2_conv - f1_conv;
+    face_conv_corr_[fi] = df;
+
+    // 符号導出（陰行列は 1 次作用素 A1 のまま、ΔF は既知値として右辺へ）:
+    // 空間残差 R_c = Σ_f σ_{c,f} F_f + V_c(Λ_c φ_c − s_c),
+    //   σ_{c,f} = +1 (owner) / −a (neighbour)。
+    // 陰 Euler の 1 次系は A1_lin(φ) − bc_rhs + VΛφ − V s = 0（固定点）を解く。
+    // 右辺へ corr を加えると固定点は A1(φ) + VΛφ − V s = corr を満たす
+    // （A1 = A1_lin − bc_rhs は 1 次流束の完全な線形作用素）。
+    // 2 次離散の解 A2(φ) + VΛφ − V s = 0 は A2 = A1 + Σ_f σ_f ΔF なので、
+    //   corr = −Σ_f σ_{c,f} ΔF_f を選べばよい。すなわち
+    //   owner: −ΔF、neighbour: +a·ΔF（bc_rhs と同じセル集計経路で右辺へ加える）。
+    deferred_rhs_[o] += -df;
+    deferred_rhs_[n] += a * df;
+  }
+
   // 源項のモデル選択はループ外で 1 回だけ解決する（ループ内は evaluate のみ）。
   if (src_ != nullptr) {
     for (std::size_t c = 0; c < nc; ++c) {
-      const TransportCellContext ctx{phi[c], dist_.at(static_cast<long long>(c)), nu_[c],
-                                     prim[c].rho, omega_[c],
-                                     grad_nu_[3 * c] * grad_nu_[3 * c] +
-                                         grad_nu_[3 * c + 1] * grad_nu_[3 * c + 1] +
-                                         grad_nu_[3 * c + 2] * grad_nu_[3 * c + 2]};
+      TransportCellContext ctx{phi[c], dist_.at(static_cast<long long>(c)), nu_[c],
+                               prim[c].rho, omega_[c],
+                               grad_nu_[3 * c] * grad_nu_[3 * c] +
+                                   grad_nu_[3 * c + 1] * grad_nu_[3 * c + 1] +
+                                   grad_nu_[3 * c + 2] * grad_nu_[3 * c + 2]};
+      ctx.cell = static_cast<long long>(c);
       src_->evaluate(ctx, s_src_[c], lam_src_[c]);
     }
   } else {
@@ -306,7 +386,7 @@ void ScalarTransport::assemble_system(std::span<const double> phi,
   for (std::size_t c = 0; c < nc; ++c) {
     const double vol = mesh_.cell_volume[c];
     const double inv_dt = 1.0 / dt_c_[c];
-    rhs[c] = vol * inv_dt * phi[c] + vol * s_src_[c] + bc_rhs_[c];
+    rhs[c] = vol * inv_dt * phi[c] + vol * s_src_[c] + bc_rhs_[c] + deferred_rhs_[c];
     // 陰 Euler の時間項 V/dt を対角へ入れる（lusgs_integrator の cell_diag_add 相当）。
     diag[c] = vol * inv_dt + diag_spatial_[c] + vol * lam_src_[c] + 0.5 * lam_sum_[c];
     const std::size_t n = stencils_[c].neighbours.size();
@@ -350,7 +430,10 @@ double ScalarTransport::face_flux_at(std::size_t fi, std::span<const double> phi
   const double conv_e = active_bc * wneg;
   const double diff_coef = active_bc * face_coef_[fi];
   const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
-  return (conv_o + diff_coef) * phi[o] + (conv_e - diff_coef) * other_phi;
+  // 1 次流束 + 対流の 2 次補正。residual_cells / residual_l2 /
+  // net_boundary_flux_sum はすべてこの補正込み流束を読む。
+  return (conv_o + diff_coef) * phi[o] + (conv_e - diff_coef) * other_phi +
+         face_conv_corr_[fi];
 }
 
 std::vector<double> ScalarTransport::residual_cells(const TurbField& field,

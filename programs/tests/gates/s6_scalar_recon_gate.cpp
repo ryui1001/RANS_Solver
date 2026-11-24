@@ -19,16 +19,22 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/box_generator.hpp"
+#include "rans/mesh/wall_distance.hpp"
+#include "rans/turb/sa_model.hpp"
 #include "rans/turb/scalar_reconstructor.hpp"
 #include "rans/turb/scalar_slope_limiter.hpp"
+#include "rans/turb/scalar_transport.hpp"
+#include "rans/turb/turb_field.hpp"
 
 namespace {
 std::vector<std::string> g_cases;
@@ -74,6 +80,75 @@ class GateNoLimiter final : public rans::ScalarSlopeLimiter {
 // 従来の mesh.faces から Gate 用の ScalarFaceGeom を作るヘルパ。
 // 境界面の neighbour は owner と同値、active は内面のみ 1 とする
 // （ScalarTransport の FaceConn と同じ取り決め）。
+// 輸送系テスト用の定義済み壁距離場（実計算は不要、全セルに正の値を置く）。
+rans::WallDistanceField make_defined_dist(long long n_cells, double value = 0.01) {
+  rans::WallDistanceField field;
+  field.n_cells = n_cells;
+  field.distance.assign(static_cast<std::size_t>(n_cells), value);
+  field.defined.assign(static_cast<std::size_t>(n_cells), 1);
+  field.n_undefined = 0;
+  field.d_min = value;
+  field.d_max = value;
+  return field;
+}
+
+// 全セル一様な原始変数。
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): rho/u/v は役割が異なる。
+std::vector<rans::Primitive> uniform_prim(long long n_cells, double rho, double u, double v) {
+  std::vector<rans::Primitive> prim(static_cast<std::size_t>(n_cells));
+  for (auto& w : prim) {
+    w.rho = rho;
+    w.u = u;
+    w.v = v;
+    w.w = 0.0;
+    w.p = 1.0;
+    w.T = 1.0;
+    w.a = 1.0;
+  }
+  return prim;
+}
+
+// テスト用の 2 次再構成部品（無制限・κ=0）。製品コードに実行時切替を増やさないため
+// Gate 内に置く（設計書 6.2 と同じ方針）。
+std::unique_ptr<rans::ScalarReconstructor> make_muscl_recon() {
+  return std::make_unique<rans::MusclScalarReconstructor>(
+      std::make_unique<GateNoLimiter>(), 0.0);
+}
+
+// 一定の明示源 s と陰係数 Λ を返すテスト部品。
+class ConstSource final : public rans::TransportSource {
+ public:
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): s / lambda は役割が異なる
+  ConstSource(double s, double lambda) : s_(s), lambda_(lambda) {}
+  // 固定署名。s_out と d_implicit_out は役割が異なる。
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+  void evaluate(const rans::TransportCellContext&, double& s_out,
+                double& d_implicit_out) const override {
+    s_out = s_;
+    d_implicit_out = lambda_;
+  }
+
+ private:
+  double s_;
+  double lambda_;
+};
+
+// 明示源 s_c をセルごとに保持するテスト部品（陰係数 Λ = 0）。
+class VectorSource final : public rans::TransportSource {
+ public:
+  explicit VectorSource(std::vector<double> s) : s_(std::move(s)) {}
+  // 固定署名。s_out と d_implicit_out は役割が異なる。
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+  void evaluate(const rans::TransportCellContext& ctx, double& s_out,
+                double& d_implicit_out) const override {
+    s_out = s_[static_cast<std::size_t>(ctx.cell)];
+    d_implicit_out = 0.0;
+  }
+
+ private:
+  std::vector<double> s_;
+};
+
 std::vector<rans::ScalarFaceGeom> make_scalar_faces(const rans::Mesh& mesh) {
   const auto nf = mesh.faces.size();
   const auto n_int = static_cast<std::size_t>(mesh.n_interior_faces);
@@ -83,6 +158,7 @@ std::vector<rans::ScalarFaceGeom> make_scalar_faces(const rans::Mesh& mesh) {
     faces[fi].owner = f.owner;
     faces[fi].neighbour = (fi < n_int) ? f.neighbour : f.owner;
     std::copy_n(f.centroid, 3, faces[fi].centroid);
+    std::copy_n(f.centroid, 3, faces[fi].centroid_nb);  // 内面・境界面は両中心が同一
     faces[fi].active = (fi < n_int) ? 1.0 : 0.0;
   }
   return faces;
@@ -445,6 +521,7 @@ int main(int argc, char** argv) {
       periodic.neighbour = static_cast<long long>(nc) - 1;
       periodic.active = 1.0;
       std::copy_n(mesh.faces[0].centroid, 3, periodic.centroid);
+      std::copy_n(mesh.faces[0].centroid, 3, periodic.centroid_nb);
       faces.push_back(periodic);
       const std::size_t pfi = nf;
       external.push_back(789.0);
@@ -459,6 +536,229 @@ int main(int argc, char** argv) {
       GATE_CHECK(phi_L[pfi] != external[pfi]);
       GATE_CHECK(phi_R[pfi] != external[pfi]);
       report("scalar_recon_periodic_face_uses_opposing_cell");
+    }
+
+    // ---- Task 3: ScalarTransport への注入と deferred correction ----
+
+    // 12. FirstOrderScalarReconstructor を明示注入しても既定（1 次）と機械精度で一致する。
+    //     1 次部品では ΔF = 0 なので補正が乗らず、注入前の挙動が不変であることを見る。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 3, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.2);
+      const std::vector<double> mu_mol(nc, 0.5);
+      const ConstSource source(0.3, 0.7);
+      const ScalarTransportSpec spec;
+
+      TurbField field_default;
+      field_default.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        field_default.scalar(0)[c] = 1.0 + 0.5 * static_cast<double>(c);
+      }
+      ScalarTransport transport_default(mesh, gas, dist);
+      transport_default.set_source(&source);
+      transport_default.step(field_default, prim, mu_mol, spec);
+
+      TurbField field_explicit;
+      field_explicit.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        field_explicit.scalar(0)[c] = 1.0 + 0.5 * static_cast<double>(c);
+      }
+      ScalarTransport transport_explicit(
+          mesh, gas, dist, std::make_unique<FirstOrderScalarReconstructor>());
+      transport_explicit.set_source(&source);
+      transport_explicit.step(field_explicit, prim, mu_mol, spec);
+
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(field_default.scalar(0)[c] == field_explicit.scalar(0)[c]);
+      }
+      std::cout << std::setprecision(17)
+                << "  first-order injection cell0: " << field_explicit.scalar(0)[0] << '\n';
+      report("deferred_correction_zero_for_first_order_part");
+    }
+
+    // 13. 固定点ケース: 一様速度で線形場を流す。2 次系では線形場が 1 ステップ後も
+    //     保たれ、1 次系は境界由来の離散誤差で減衰する（両者の差 >= 1e-6）。
+    //     入力場を固定すれば step は源項に対してアフィンなので、
+    //     「2 次系の step が初始場を動かさない」源項を Richardson 反復で求め、
+    //     同じ源項を 1 次系へ入れて差を見る。ΔF の符号が誤っていると
+    //     2 次系は 1 次系と同じ固定点へ寄るため、この差が消える。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 21, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const std::vector<double> mu_mol(nc, 0.0);  // ν=0、拡散は ν̂/σ のみ
+      ScalarTransportSpec spec;
+      spec.cfl = 5.0;  // 既定値。十分大きな時間刻みで 1 次系との差を
+                       // 1e-6 以上にする（再構成補正の効果を検出する感度）。
+
+      TurbField initial;
+      initial.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        initial.scalar(0)[c] = 1.0 + 0.1 * mesh.cell_centroid[3 * c];
+      }
+
+      ScalarTransport transport2(mesh, gas, dist, make_muscl_recon());
+      ScalarTransport transport1(mesh, gas, dist,
+                                  std::make_unique<FirstOrderScalarReconstructor>());
+
+      // 入力 initial を固定した step 写像（源項 s → 更新後場）。
+      auto run_with_source = [&](ScalarTransport& transport,
+                                 const std::vector<double>& s) {
+        TurbField out = initial;
+        VectorSource src(s);
+        transport.set_source(&src);
+        transport.step(out, prim, mu_mol, spec);
+        std::vector<double> result(nc);
+        for (std::size_t c = 0; c < nc; ++c) result[c] = out.scalar(0)[c];
+        return result;
+      };
+
+      const std::vector<double> s_zero(nc, 0.0);
+      const std::vector<double> f0 = run_with_source(transport2, s_zero);
+      std::vector<double> target(nc);  // d = φ_initial − f0
+      for (std::size_t c = 0; c < nc; ++c) target[c] = initial.scalar(0)[c] - f0[c];
+
+      // step 写像は入力場を固定すれば源項に対してアフィン。M[:,j] = ∂f[c]/∂s[j] を
+      // 単位基底 probes で求め、M·s_fix = target をガウス消去で解く（反復不要・厳密）。
+      std::vector<std::vector<double>> mat(nc, std::vector<double>(nc));
+      for (std::size_t j = 0; j < nc; ++j) {
+        std::vector<double> ej(nc, 0.0);
+        ej[j] = 1.0;
+        const std::vector<double> fj = run_with_source(transport2, ej);
+        for (std::size_t c = 0; c < nc; ++c) mat[c][j] = fj[c] - f0[c];
+      }
+      std::vector<double> s_fix = target;
+      for (std::size_t k = 0; k < nc; ++k) {
+        std::size_t pivot = k;
+        for (std::size_t i = k + 1; i < nc; ++i) {
+          if (std::abs(mat[i][k]) > std::abs(mat[pivot][k])) pivot = i;
+        }
+        std::swap(mat[k], mat[pivot]);
+        std::swap(s_fix[k], s_fix[pivot]);
+        const double diag = mat[k][k];
+        GATE_CHECK(std::abs(diag) > 1.0e-30);
+        for (std::size_t i = k + 1; i < nc; ++i) {
+          const double factor = mat[i][k] / diag;
+          for (std::size_t j = k; j < nc; ++j) mat[i][j] -= factor * mat[k][j];
+          s_fix[i] -= factor * s_fix[k];
+        }
+      }
+      for (std::size_t kk = nc; kk-- > 0;) {
+        for (std::size_t j = kk + 1; j < nc; ++j) s_fix[kk] -= mat[kk][j] * s_fix[j];
+        s_fix[kk] /= mat[kk][kk];
+      }
+
+      const std::vector<double> f2 = run_with_source(transport2, s_fix);
+      const std::vector<double> f1 = run_with_source(transport1, s_fix);
+
+      // 2 次系は全セルで線形場を保つ。厳密線形場では内部面の ΔF が発散で
+      // 打消し合うため、1 次系との差は境界隣接セルに集中する（そこを検査）。
+      double max_err2 = 0.0, max_err1_bnd = 0.0, min_gap_bnd = std::numeric_limits<double>::max();
+      for (std::size_t c = 0; c < nc; ++c) {
+        max_err2 = std::max(max_err2, std::abs(f2[c] - initial.scalar(0)[c]));
+        if (c < 3 || c + 3 >= nc) {
+          const double exact = initial.scalar(0)[c];
+          max_err1_bnd = std::max(max_err1_bnd, std::abs(f1[c] - exact));
+          min_gap_bnd = std::min(min_gap_bnd, std::abs(f2[c] - f1[c]));
+        }
+      }
+      std::cout << std::setprecision(17)
+                << "  fixed point: max_err2=" << max_err2 << " max_err1_bnd=" << max_err1_bnd
+                << " min_gap_bnd=" << min_gap_bnd << '\n';
+      GATE_CHECK(max_err2 < 1.0e-10);
+      GATE_CHECK(max_err1_bnd > 1.0e-6);
+      GATE_CHECK(min_gap_bnd > 1.0e-6);
+      report("deferred_correction_fixed_point_is_second_order");
+    }
+
+    // 14. 補正込みの残差で保存則恒等式が機械精度で成り立つ（源項なし・ConstSource あり）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 5, .ny = 4, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 0.8, -0.3);
+      const std::vector<double> mu_mol(nc, 0.4);
+      TurbField field;
+      field.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        field.scalar(0)[c] = 1.0 + 0.2 * static_cast<double>(c);
+      }
+
+      ScalarTransport transport(mesh, gas, dist, make_muscl_recon());
+      const ConstSource source(1.5, 0.7);
+      for (int variant = 0; variant < 2; ++variant) {
+        if (variant == 0) transport.set_source(nullptr);
+        else transport.set_source(&source);
+
+        const std::vector<double> residual = transport.residual_cells(field, prim, mu_mol);
+        const double boundary = transport.net_boundary_flux_sum(field, prim, mu_mol);
+        double sum_r = 0.0, sum_src = 0.0;
+        for (std::size_t c = 0; c < nc; ++c) {
+          sum_r += residual[c];
+          sum_src += mesh.cell_volume[c] * (variant == 0 ? 0.0 : 0.7 * field.scalar(0)[c] - 1.5);
+        }
+        const double err = std::abs(sum_r - (boundary + sum_src));
+        std::cout << std::setprecision(17)
+                  << "  conservation identity (variant=" << variant << "): err=" << err << '\n';
+        GATE_CHECK(err < 1.0e-12);
+      }
+      report("deferred_correction_conservation_identity");
+    }
+
+    // 15. 陰行列が再構成部品に依存しないことを間接検査する。
+    //     R1 − R2 = −ΣσΔF を 1 次系の明示源として与えれば、2 次系の右辺と
+    //     完全に一致する。したがって両者の step 結果は機械精度で一致する。
+    //     （陰係数が 2 次側で変わっていればこの一致は壊れる。）
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 6, .ny = 4, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.2, 0.4);
+      const std::vector<double> mu_mol(nc, 0.3);
+      const ScalarTransportSpec spec;
+      TurbField field;
+      field.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        field.scalar(0)[c] = 2.0 + 0.15 * static_cast<double>(c);
+      }
+
+      ScalarTransport transport1(mesh, gas, dist,
+                                  std::make_unique<FirstOrderScalarReconstructor>());
+      ScalarTransport transport2(mesh, gas, dist, make_muscl_recon());
+      const std::vector<double> r1 = transport1.residual_cells(field, prim, mu_mol);
+      const std::vector<double> r2 = transport2.residual_cells(field, prim, mu_mol);
+      std::vector<double> corr(nc);
+      for (std::size_t c = 0; c < nc; ++c) corr[c] = r1[c] - r2[c];  // = −ΣσΔF
+      std::vector<double> s_corr(nc);
+      for (std::size_t c = 0; c < nc; ++c) s_corr[c] = corr[c] / mesh.cell_volume[c];
+      const VectorSource corr_source(s_corr);
+
+      TurbField field1 = field;
+      transport1.set_source(&corr_source);
+      transport1.step(field1, prim, mu_mol, spec);
+
+      TurbField field2 = field;
+      transport2.set_source(nullptr);
+      transport2.step(field2, prim, mu_mol, spec);
+
+      double worst = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        worst = std::max(worst, std::abs(field1.scalar(0)[c] - field2.scalar(0)[c]));
+      }
+      std::cout << std::setprecision(17) << "  implicit matrix unchanged: worst=" << worst << '\n';
+      GATE_CHECK(worst < 1.0e-12);
+      report("deferred_correction_implicit_matrix_unchanged");
     }
 
     if (!json_path.empty()) write_json(json_path);

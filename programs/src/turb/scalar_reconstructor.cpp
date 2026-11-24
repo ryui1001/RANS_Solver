@@ -9,7 +9,7 @@
 //    - MusclScalarReconstructor::reconstruct():
 //      q_{f,L} = q_L + φ_L[(1−κ)(∇q)_L·r_L + (κ/2)(q_R − q_L)]
 //      q_{f,R} = q_R + φ_R[(1−κ)(∇q)_R·r_R + (κ/2)(q_L − q_R)]
-//      r_L = x_f − x_L、r_R = x_f − x_R（mesh.cell_centroid から計算）。
+//      r_L = centroid − x_L、r_R = centroid_nb − x_R（周期面では両面中心が異なる）。
 //      面の active 重みで内面・周期面 (a=1) と境界面 (a=0) を分岐なしに切り替える。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch5-second-order-mms.md Task 2
@@ -110,11 +110,13 @@ void MusclScalarReconstructor::reconstruct(
     const std::size_t in = static_cast<std::size_t>(f.neighbour);
     const double* xo = &mesh.cell_centroid[3 * io];
     const double* xn = &mesh.cell_centroid[3 * in];
-    // r_L / r_R は面中心から各セル中心へのベクトル（符号は既存 MusclReconstructor と同じ）。
+    // r_L は owner 側の面中心から、r_R は neighbour 側の面中心から各セル中心への
+    // ベクトル（符号は既存 MusclReconstructor::compute_faces の周期ペア処理と同じ）。
+    // 周期面では face_a / face_b の面中心が異なるため centroid_nb を使う。
     const double rL[3] = {f.centroid[0] - xo[0], f.centroid[1] - xo[1],
                           f.centroid[2] - xo[2]};
-    const double rR[3] = {f.centroid[0] - xn[0], f.centroid[1] - xn[1],
-                          f.centroid[2] - xn[2]};
+    const double rR[3] = {f.centroid_nb[0] - xn[0], f.centroid_nb[1] - xn[1],
+                          f.centroid_nb[2] - xn[2]};
 
     const double qo = q[io];
     const double qn = q[in];

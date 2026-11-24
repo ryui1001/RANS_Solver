@@ -5,7 +5,7 @@
 //    抽象 API と部品群。面ごとの両側値 phi_L / phi_R をまとめて埋める。
 //    面接続は呼び出し側が渡し、mesh は cell_centroid の取得にだけ使う。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - struct rans::ScalarFaceGeom: 面接続（owner / neighbour / centroid / active）
+//    - struct rans::ScalarFaceGeom: 面接続（owner / neighbour / centroid / centroid_nb / active）
 //    - class rans::ScalarReconstructor: reconstruct()（全 face 一括）
 //    - class rans::FirstOrderScalarReconstructor: 既存 1 次上流流束と厳密等価。
 //      内部面 phi_L = q[owner], phi_R = q[neighbour]、
@@ -38,7 +38,11 @@ namespace rans {
 struct ScalarFaceGeom {
   long long owner = -1;
   long long neighbour = -1;  // 境界面は owner と同値（寄与は active = 0 で消す）
-  double centroid[3]{};      // 面中心
+  double centroid[3]{};      // owner 側が見る面中心（r_L = centroid − x_owner）
+  // 周期面では face_a / face_b の面中心が異なる。neighbour 側が見る面中心を
+  // 別スロットで渡し、r_R = centroid_nb − x_neighbour とする（分岐を面ループへ入れない）。
+  // 内面・境界面は centroid と同一値を入れる（呼び出し側の責務）。
+  double centroid_nb[3]{};
   double active = 0.0;       // 内面・周期面 = 1、境界面 = 0
 };
 
