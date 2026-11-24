@@ -249,6 +249,30 @@ Task 6 の MMS が `p_obs` L2 0.9067 / L∞ 0.8979（クリップカウンタは
 - [ ] **Step 4**: 既存 Gate と `ctest` を全緑にする。拡散依存のリテラルが変わる場合は Task 4 と同じトリアージで根拠を表に書く
 - [ ] **Step 5**: コミット: `fix(s6): SA 輸送の境界拡散係数評価を 2 次化し MMS を再測`
 
+### Task 6d: 境界対流の閉包を分離し、支配要因を直して MMS を再測する
+
+Task 6c のレビューが分離実験（A〜F）を再実行し、対流をゼロにすると p=1.9917 へ回復する一方、既定では p≈0.90 に留まることを再現した。VK リミッタは主因でない（φ=1 固定で p=0.9433、既定との差 0.3% 以下）ことも実測済み。残る 1 次誤差は対流経由だが、境界対流のどの部品が支配的かは未分離のため、まず分離してから直す（2026-11-24 追加）。
+
+**Files:**
+- Modify: `programs/tests/verification/sa_mms_verification.cpp`（分離実験を再現可能にする。`--variant <name>` 等の追加）
+- Modify: `programs/src/turb/scalar_transport.cpp`（支配要因の修正。内面 2 点差分と平均流離散は不変）
+- Modify: `programs/tests/gates/s6_scalar_recon_gate.cpp`（修正部品の検査）
+- Modify: `docs/s6_implementation.md`（分離表と MMS 再測表）
+
+**Interfaces:**
+- Consumes: Task 6/6c の MMS ハーネスと `residual_cells()`、`MusclScalarReconstructor`
+- Produces: 再現可能な分離実験（リポジトリから実行できる形）と `p_obs` 再測値
+
+- [ ] **Step 1**: 分離実験を**リポジトリから再現できる形**で実装する（`sa_mms_verification.cpp` に `--variant` を足すか、`programs/tools/` にプローブを置く。`/tmp` の一時ファイルだけで終わらせない）。最低限、次を 2 格子以上で測る:
+  - 境界面の対流面値を解析値に差し替えた系（境界閉包が主因かの確定）
+  - 境界セルの LS 勾配を解析勾配に差し替えた系（片側ステンシルの寄与）
+  - 流入境界の `ext` を面上値のまま使う系／セル平均へ統一した系（BC シフト不整合の寄与）
+  - 対流ゼロ（Task 6c で p=1.9917 と確認済みの基準）
+- [ ] **Step 2**: 支配要因を製品コードで直す。**内面の 2 点面差分・平均流 5×5 離散・`ViscousTerm`・`EquationSystem` は変更しない**。クリップは増やさない。deferred correction の符号整合（owner `+ΔF` / neighbour `−a·ΔF`）と保存則を壊さない
+- [ ] **Step 3**: 修正部品について、既知場での境界対流面値または流束が機械精度であることを見る Gate ケースを追加する（RED→GREEN の両実測）
+- [ ] **Step 4**: MMS を 3 格子で再測し `p_obs`（L2 / L∞）とクリップカウンタを報告する。**2 に届かなければ数値をいじらず**、残る要因の切り分けと、これ以上の改善に必要な作業の見積もりを書く（コントローラーが人間へ基準変更を相談する判断材料にする）
+- [ ] **Step 5**: 既存 Gate と `ctest` を全緑（リテラルが変わる場合は Task 4 と同じトリアージで根拠を表に書く）。コミット: `fix(s6): SA 輸送の境界対流閉包を分離し空間次数を再測`
+
 ### Task 7: Couette / Poiseuille の層流極限
 
 **Files:**
