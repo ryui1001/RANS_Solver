@@ -160,6 +160,12 @@ class ScalarTransport {
   // faces_ と 1 対 1。周期面は owner 側・neighbour 側で面中心が異なるため
   // ScalarFaceGeom の centroid / centroid_nb へ夫々を入れる。
   std::vector<ScalarFaceGeom> face_geom_;
+  // 登録済み Dirichlet 境界面の対流面値を 3 点二次補外で作るための内側 2 セル。
+  // 構築時にメッセージ接続から 1 回だけ探索し、面ループ内では添字を読むだけ。
+  // 見つからない面（z 方向に厚み 1 等）は重み 0 で補外を無効化する。
+  std::vector<long long> bnd_inward_1_;
+  std::vector<long long> bnd_inward_2_;
+  std::vector<double> bnd_quad_w_;
 
   // 1 ステップ中は freeze する作業領域（residual_l2 からも参照するため mutable）。
   mutable std::vector<double> diag_spatial_;

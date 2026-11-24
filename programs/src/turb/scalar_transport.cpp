@@ -157,6 +157,53 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
     face_geom_.push_back(g);
   }
 
+  // 登録済み Dirichlet 境界面について、境界セルから内側へ 2 セル離れた添字を
+  // 構築時に 1 回だけ探索する（面ループ内に探索・分岐を置かないため）。
+  // 面中心 − セル中心 の逆向きが「内側」で、その方向の内面が最も近い内側隣接を与える。
+  bnd_inward_1_.assign(faces_.size(), 0);
+  bnd_inward_2_.assign(faces_.size(), 0);
+  bnd_quad_w_.assign(faces_.size(), 0.0);
+  auto find_inward = [&](long long cell, const double inward[3], long long exclude) {
+    long long best = -1;
+    double best_dot = 0.5;  // 内側成分が 0.5 未満なら採用しない（厚み 1 の z 面等）
+    const double cx = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 0];
+    const double cy = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 1];
+    const double cz = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 2];
+    for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+      const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+      if (f.owner != cell && f.neighbour != cell) continue;
+      const long long other = (f.owner == cell) ? f.neighbour : f.owner;
+      if (other == exclude) continue;
+      const double fx = f.centroid[0] - cx, fy = f.centroid[1] - cy, fz = f.centroid[2] - cz;
+      const double inv_len = 1.0 / std::max(std::sqrt(inward[0] * inward[0] +
+                                                      inward[1] * inward[1] +
+                                                      inward[2] * inward[2]),
+                                            std::numeric_limits<double>::min());
+      const double dot = (fx * inward[0] + fy * inward[1] + fz * inward[2]) * inv_len /
+                         std::max(f.d_owner, std::numeric_limits<double>::min());
+      if (dot > best_dot) { best_dot = dot; best = other; }
+    }
+    return best;
+  };
+  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+    if (faces_[fi].active != 0.0) continue;
+    const long long o = faces_[fi].owner;
+    const double inward[3] = {-(face_geom_[fi].centroid[0] -
+                                mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 0]),
+                              -(face_geom_[fi].centroid[1] -
+                                mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 1]),
+                              -(face_geom_[fi].centroid[2] -
+                                mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 2])};
+    const long long n1 = find_inward(o, inward, o);
+    if (n1 < 0) continue;
+    // n1 からさらに内側へ進む方向は o のときと同じ（境界から領域内部へ向かう向き）。
+    const long long n2 = find_inward(n1, inward, o);
+    if (n2 < 0) continue;
+    bnd_inward_1_[fi] = n1;
+    bnd_inward_2_[fi] = n2;
+    bnd_quad_w_[fi] = 1.0;
+  }
+
   diag_spatial_.assign(nc, 0.0);
   lam_sum_.assign(nc, 0.0);
   dt_c_.assign(nc, 0.0);
@@ -335,6 +382,25 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   // 対流の 2 次化: 面値再構成は全面 1 括り・仮想呼び出し 1 回（面ループ外）。
   // grad_nu_ は先頭で計算済みの LS 勾配（grad3[3c+k] layout）をそのまま渡す。
   recon_->reconstruct(mesh_, face_geom_, phi, grad_nu_, face_ext_, face_bc_, phi_L_, phi_R_);
+
+  // 登録済み Dirichlet 境界面の対流面値を 3 点二次補外へ置き換える。
+  // 有限体未知量はセル平均で、境界セルの LS 勾配は片側ステンシルなので、
+  // 線形 MUSCL の面上値は二次場で O(h²) の誤差を持つ。内側 3 セルの平均値から
+  // 二次多項式を当てはめ、セル平均と点値の γh²/6 差を引くことで面上値を構成する。
+  // 内面・preserve 面は重み 0 で不変（面ループ内に分岐を置かない）。
+  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+    const double w = face_bc_[fi] * bnd_quad_w_[fi];
+    const std::size_t o = static_cast<std::size_t>(faces_[fi].owner);
+    const std::size_t i1 = static_cast<std::size_t>(bnd_inward_1_[fi]);
+    const std::size_t i2 = static_cast<std::size_t>(bnd_inward_2_[fi]);
+    const double q0 = phi[o], q1 = phi[i1], q2 = phi[i2];
+    const double d2 = q2 - 2.0 * q1 + q0;
+    // t = −0.5（面は内側ステンシルの反対側）。p(−0.5) − d2/12 が面上点値。
+    const double quad = q0 - 0.5 * (q1 - q0) + 0.375 * d2 - d2 / 12.0;
+    // 流入側の phi_R は BC が規定する外部値を保持する（上半分の Gate 契約どおり）。
+    // 二次補外は流出側（phi_L）にだけ効かせる。
+    phi_L_[fi] = w * quad + (1.0 - w) * phi_L_[fi];
+  }
 
   // ΔF = F2_conv − F1_conv（拡散項は 1 次のまま変更しない）。
   //   F1_conv = conv_o·φ_o + conv_e·other

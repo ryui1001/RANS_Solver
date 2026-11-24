@@ -117,6 +117,15 @@
 - **driver 配線**: `flat_plate_main --turb sa` で WallDistance → TurbField（ν̂=3ν∞）→ SaModel → ScalarTransport → CoupledSolver。層流では WallDistance の遅延計算を維持し、`--field-out` 書式も不変（ν̂ 列なし）。実機スモーク（48×24・100 steps）は exit 0、外側 20 反復（上限到達）、輸送残差 1.356904e-03、converged=false、平均流 final_res 1244.6983、全計算列有限（`k` / `omega` は SST 未実装の既存 NaN）。ログは `results/S6/flat_plate_sa_smoke.log`（Git 登録外）。
 - 診断アクセサ `residual_cells` / `net_boundary_flux_sum` を追加し、保存則収支 `ΣR = 境界正味流束 + ΣV(Λφ−s)` を Gate が機械精度（誤差 0）で検査。`residual_l2` の数式・既存挙動は不変。負 ν̂ 許容形（SA-neg）は f_v1 の符号・陰係数・D4 の観点から不採用（理由は `docs/s6_implementation.md` 4.8 節）。
 
+### 5 章 対流 2 次化と MMS 空間次数の実測（2026-11-24・tasks 5.1 前半）
+- MMS ハーネス（速度場固定）＋スカラー κ-MUSCL の deferred correction ＋境界拡散係数の 2 次化まで完了。
+  しかし Task 6c 時点の `p_obs` は L2 0.8997 / L∞ 0.8917 で 2 次未達（VK リミッタは主因でないことを実測で否定）。
+- **Task 6d で境界対流を分離し、支配要因は流入側の Dirichlet 面値（セル平均と点値の不整合）と確定**。
+  製品側は流出側 `phi_L` の 3 点二次補外を導入し、検証側は流入へ厳密 Dirichlet 値を課した。
+  **3 格子再測: `p_obs` L2 = 2.0007 / L∞ = 2.0048**（連続ペアも 1.99〜2.02）、全格子クリップ 0。
+  5 章の中心目標（空間次数 2 の実測）を達成。分離表・TDD・再測表は `docs/s6_implementation.md` 5.12 節。
+  JSON の `criteria.verdict` は `skip` のまま（`mms.tol_p` は人間承認対象）。
+
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol`、乱流 MMS の `tol_p`（＋ 不使用のまま残した mindist 旧キー 3 つと判定帯 1 つ）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。

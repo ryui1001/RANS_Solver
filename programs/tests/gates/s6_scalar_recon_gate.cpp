@@ -990,6 +990,58 @@ int main(int argc, char** argv) {
       report("boundary_diffusion_coefficient_second_order");
     }
 
+    // 18. 流出境界面の対流面値が二次場で厳密であること（Task 6d）。
+    //     ν̂ = c0 + cx·x + q2·x² の「セル平均」を入れ、一様 u>0 を流す。
+    //     全 patch の BC を ext = interior（shift 0）にすると境界面の拡散流束は零で、
+    //     net_boundary_flux_sum は xmin の −mdot·φ_o と xmax の +mdot·φ_f だけになる。
+    //     流入側は BC 値 φ_o、流出側の φ_f は内側 3 セルの二次補外で厳密 q(lx) になる。
+    //     線形 MUSCL（片側勾配）では O(h²) の差が残り、この検査で検出できる。
+    {
+      constexpr int nx = 9, ny = 9;
+      constexpr double lx = 1.0, c0 = 0.5, cx = 0.3, cy = 0.2, q2 = 0.1;
+      const Mesh mesh = BoxMeshGenerator({.nx = nx, .ny = ny, .nz = 1,
+                                          .lx = lx, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const double h = lx / static_cast<double>(nx);  // hx = hy
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const std::vector<double> mu_mol(nc, 0.0);  // ν = 0（ν̂ 由来の拡散のみ、BC で打消す）
+
+      // x, y とも同じ二次係数（等方）: セル平均との差 = q2·(hx²+hy²)/12 = q2·h²/6。
+      auto q = [&](double x, double y) {
+        return c0 + cx * x + cy * y + q2 * (x * x + y * y);
+      };
+      TurbField field;
+      field.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double x = mesh.cell_centroid[3 * c];
+        const double y = mesh.cell_centroid[3 * c + 1];
+        field.scalar(0)[c] = q(x, y) + q2 * h * h / 6.0;
+      }
+
+      TurbBcSet bcs;
+      for (const char* name : {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}) {
+        bcs.add(name, std::make_unique<LinearDirichletBc>(0.0));
+      }
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bcs);
+
+      const double flux_num = transport.net_boundary_flux_sum(field, prim, mu_mol);
+      double flux_exact = 0.0;
+      for (int j = 0; j < ny; ++j) {
+        const double y = (static_cast<double>(j) + 0.5) * h;
+        const double qbar_0 = q(0.5 * h, y) + q2 * h * h / 6.0;
+        flux_exact += h * (q(lx, y) - qbar_0);  // 面Area = dy·dz = h
+      }
+      std::cout << std::setprecision(17)
+                << "  outflow boundary convection flux: numeric=" << flux_num
+                << " exact=" << flux_exact << " |err|=" << std::abs(flux_num - flux_exact)
+                << '\n';
+      GATE_CHECK(std::abs(flux_num - flux_exact) < 1.0e-12);
+      report("outflow_boundary_convection_second_order");
+    }
+
     if (!json_path.empty()) write_json(json_path);
   } catch (const SolverError& error) {
     std::cerr << "FAIL: SolverError code=" << static_cast<int>(error.code)

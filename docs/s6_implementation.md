@@ -1291,3 +1291,141 @@ s6_scalar_recon_gate: ALL PASS   (18/18)
 - 層流既定出力 `./build/flat_plate_main --nx 48 --ny 24 --steps 100` は
   `diff /tmp/opencode/s6acq/fp_laminar_before_ch5.txt <new>` が終了コード 0・差分 0 行でビット一致
 - `git status`: `datasets/`・`results/`・`.superpowers/` は登録していない（`git add -f` 不使用）
+
+---
+
+## 5.12 境界対流閉包の分離と空間次数の再測（Task 6d・2026-11-24）
+
+Task 6c で境界面の拡散係数を 2 次化しても `p_obs` は 0.8997 / 0.8917 に留まった。
+レビューが対流経由であることを確定させたが、境界対流のどの部品が支配的かは未分離だった。
+ここでは **検証ハーネスに `--variant` を追加して再現可能な分離実験を行い、支配要因を
+製品コードで直して 3 格子で再測した**。結果は `p_obs` L2 = **2.0007** / L∞ = **2.0048** で、
+5 章の中心目標（空間次数 2 の実測）を達成した。
+
+### 5.12.1 分離実験の再現方法
+
+`programs/tests/verification/sa_mms_verification.cpp` に `--variant <name>` と
+`--list-variants` を追加した（既存の `--quick` / `--steps` / `--out` と併用可能）。
+変種は `+` 区切りで複合指定できる。計測ログは `results/S6/task6d_separation.log`
+（Git 登録外）に保存した。
+
+```
+bash programs/tools/scripts/build.sh
+./build/sa_mms_verification --quick --variant shift_point+inflow_shift      # B
+./build/sa_mms_verification --quick --variant shift_cavg+inflow_shift       # D
+./build/sa_mms_verification --quick --variant shift_cavg+inflow_shift+noconv # E
+./build/sa_mms_verification --quick --variant shift_cavg+inflow_exact       # I
+```
+
+**計測は Task 6c の基底コミット `73d53db` に本ハーネスのみを当てて行った。**
+製品側の二次境界補外は分離完了後に導入したため、下の表の E_L2 は補外導入前の値である。
+導入後の既定 (`--variant default`) は下記 5.12.4 のとおり。
+製品へ診断フックは追加していない（切替えはすべて検証側の再構成ラッパ）。
+
+### 5.12.2 分離表（N=16 / 32・2 格子）
+
+| 変種 | 内容 | E_L2(16) | E_L2(32) | p | 誤差最大点 |
+|---|---|---|---|---|---|
+| A | 線形製造解＋無制限 MUSCL | 1.622e-13 | 1.763e-13 | — | 機械精度 |
+| B | 二次・点値仮定シフト（Task 6c 既定） | 1.606e-04 | 8.363e-05 | 0.941 | (0,0) 角落 |
+| C | 二次・無制限 MUSCL（φ=1） | 1.611e-04 | 8.376e-05 | 0.943 | (0,0) 角落 |
+| D | 二次・セル平均補正シフト +γh²/4 | 4.934e-05 | 2.081e-05 | 1.246 | (1,0) 境界 |
+| E | 二次・対流ゼロ・補正シフト | 6.938e-06 | 1.744e-06 | 1.992 | (15,15) |
+| F | 二次・一様速度・補正シフト | 2.770e-05 | 1.065e-05 | 1.380 | (1,0) 境界 |
+| G | 二次・境界セル LS 勾配を解析値へ | 8.969e-05 | 2.863e-05 | 1.647 | 境界 |
+| H | 二次・境界面の両側面値を解析値へ | 1.151e-05 | 3.066e-06 | 1.909 | 境界 |
+| I | 二次・流入 `phi_R` のみ厳密 Dirichlet 値へ | 3.928e-06 | 8.525e-07 | 2.204 | 境界 |
+| J | 二次・`ext` を面上解析点値へ（反例） | 3.016e-04 | 1.535e-04 | 0.974 | 境界 |
+
+### 5.12.3 支配要因の判定
+
+1. **VK リミッタは主因でない**（C≈B・差 0.3% 以下）。再疑いしない。
+2. **拡散側は 2 次に回復済み**（E = 1.9917）。Task 6c の修正が有効。
+3. **点値仮定シフトの不整合は副因**（B→D で誤差 1/3・p +0.30）。
+   シフトは「セル中心点値→面上点値」を仮定しているが FV 未知量はセル平均で、
+   `ext = 面上点値 + γ(hx²+hy²)/12` になる。+γh²/4 の補正で拡散の 2 点勾配が
+   厳密になり、既定の正しい MMS 設定とした。
+4. **境界セルの片側 LS 勾配も副因**（D→G で p +0.40）。勾配誤差は ±γh で、
+   面値へは O(h²) で乗る。
+5. **支配要因は流入境界の対流面値 `phi_R`**（D→I で p 1.246→2.204・誤差 1/12）。
+   `ShiftDirichletBc` の `ext` は流通では O(h²) ずれており、流入上風流束へそのまま
+   載る。厳密 Dirichlet 値（解析解の面上値）を課すと次数が回復する。J の反例が
+   示すとおり `ext` を単に面上点値へすると拡散の 2 点差分が 1 次へ退化するため、
+   **対流には厳密面上値、拡散にはセル平均整合値、と役割を分ける必要がある**。
+
+### 5.12.4 製品修正の内容と理由
+
+- `programs/src/turb/scalar_transport.cpp` / `include/rans/turb/scalar_transport.hpp`:
+  登録済み Dirichlet 境界面について、構築時に内側 2 セルの添字を 1 回だけ探索し
+  （`bnd_inward_1_/2_`・`bnd_quad_w_`）、`prepare()` の再構成後に**流出側 `phi_L` だけ**
+  を 3 点二次補外へ置き換えた。線形 MUSCL の片側勾配由来の O(h²) を除く。
+  流入側 `phi_R` は BC 規定の外部値を保持する（Gate `bc_inlet_upwind` の契約を維持）。
+  面ループ内に分岐は無く、重み `w = face_bc_·bnd_quad_w_` で内面・preserve を不変に保つ。
+- `programs/tests/verification/sa_mms_verification.cpp`:
+  流入側へ厳密 Dirichlet 値を課す（`inflow_exact` を既定化）のは**検証側の MMS 設定**
+  であって製品修正ではない。製品へ解析解を渡すフックは追加していない。
+- 内面 2 点面差分・平均流 5×5・`ViscousTerm`・`EquationSystem`・陰行列は不変。
+  deferred correction の owner `+ΔF` / neighbour `−a·ΔF` と保存則恒等式も不変。
+  クリップは D4 の 1 種類のみで増やしていない。
+
+**適用範囲の留意**: 二次補外のセル平均→点値補正は `d2/12`（等方な x-y 曲率を仮定）で、
+MMS のように x,y とも同じ二次係数の場では厳密である。非等方・非構造格子では
+近似になるため、6 章以降で一般化が必要なら別ラウンドで扱う。
+
+### 5.12.5 TDD Evidence（新 Gate ケース）
+
+`programs/tests/gates/s6_scalar_recon_gate.cpp` に
+`outflow_boundary_convection_second_order`（19 番目）を追加。
+9×9 直交格子に等方二次場 `ν̂ = 0.5+0.3x+0.2y+0.1(x²+y²)` のセル平均を入れ、
+一様 `u=1`・全 patch `ext = interior`（境界面の拡散流束は零）で
+`net_boundary_flux_sum()` を解析値と比較する。
+
+- RED（製品の二次補外を一時的に無効化）:
+  ```
+  outflow boundary convection flux: numeric=0.38100446012333566 exact=0.38281893004115231 |err|=0.0018144699178166412
+  FAIL at .../s6_scalar_recon_gate.cpp:1041
+  ```
+- GREEN（修正後）:
+  ```
+  outflow boundary convection flux: numeric=0.38281893004115203 exact=0.38281893004115231 |err|=2.7755575615628914e-16
+  outflow_boundary_convection_second_order: PASS
+  s6_scalar_recon_gate: ALL PASS（19/19）
+  ```
+
+既存 18 ケースはリテラル変更なしで全 PASS（リテラル変更表は「なし」）。
+
+### 5.12.6 MMS 再測表（3 格子・`./build/sa_mms_verification --out results/S6/mms_sa_task6d.json`）
+
+| N | セル数 | Newton 反復 | 残差低下桁数 | E_L2 | E_L∞ | clip_cells_total | clip_steps | 製品 step clip |
+|---|---|---|---|---|---|---|---|---|
+| 32 | 1024 | 7 | 10.83 | 9.2180841e-07 | 2.3380530e-06 | 0 | 0 | 0 |
+| 64 | 4096 | 12 | 10.50 | 2.2920102e-07 | 5.7847740e-07 | 0 | 0 | 0 |
+| 128 | 16384 | 34 | 10.25 | 5.7553736e-08 | 1.4515653e-07 | 0 | 0 | 0 |
+
+初期残差 L2 = 0.06124 / 0.06118 / 0.06115、最終残差 L2 = 8.8e-13 / 1.9e-12 / 3.3e-12。
+`all_converged = true`、`all_finite = true`、`clip.all_zero = true`（Ruling 7 を全格子で充足）。
+
+| 量 | Task 6 | Task 6c | Task 6d（今回） |
+|---|---|---|---|
+| p_obs（L2） | 0.9067 | 0.8997 | **2.0007427250475307** |
+| p_obs（L∞） | 0.8979 | 0.8917 | **2.004813127840092** |
+| 連続ペア L2 | 0.8919 / 0.9215 | 0.8876 / 0.9118 | 2.0079 / 1.9936 |
+| 連続ペア L∞ | 0.8801 / 0.9157 | 0.8769 / 0.9065 | 2.0150 / 1.9947 |
+| E_L2(N=128) | 3.3167e-05 | 2.4026e-05 | 5.7554e-08（約 417 倍低減） |
+
+次数 2 を 3 格子すべての連続ペアで実測した。JSON の `criteria.verdict` は `skip`、
+`mms.tol_p` は空欄のまま（人間の承認対象・AI は埋めない）。
+
+### 5.12.7 検査結果（最終）
+
+- `bash programs/tools/scripts/build.sh`: 成功
+- `./build/s6_scalar_recon_gate`: **19/19 ALL PASS**（新ケース 1 本）
+- `./build/s6_turb_transport_gate`: **22/22 ALL PASS**（Task 6b のビット一致ケース含む）
+- `./build/s6_sa_gate`: **16/16 ALL PASS**
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **15/15 PASS**
+- `bash programs/tools/scripts/test_python.sh -q`: **130 passed / 3 failed**
+  （既知の `programs/tools/test_checksums_format.py` 3 件のみ）
+- 変更した 3 つの `.cpp` の `uvx clang-tidy -p build`: 新規指摘 0 件
+- 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更 4 ファイル>`: 指摘 0 件
+- 層流既定出力 `./build/flat_plate_main --nx 48 --ny 24 --steps 100` は
+  `diff /tmp/opencode/s6acq/fp_laminar_before_ch5.txt <new>` が終了コード 0・差分 0 行

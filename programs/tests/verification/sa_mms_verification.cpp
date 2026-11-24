@@ -43,6 +43,8 @@
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/wall_distance.hpp"
 #include "rans/turb/sa_model.hpp"
+#include "rans/turb/scalar_reconstructor.hpp"
+#include "rans/turb/scalar_slope_limiter.hpp"
 #include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
@@ -55,10 +57,30 @@ using namespace rans;
 // 勾配は (0.03+0.02x, 0.02+0.02y) で臨界点を持たない（Ruling 7・設計書 6.2）。
 // ν̂/ν ≒ 25 として r を 10 のクリップへ乗せない範囲に保ち、SA 源の剛性を抑える。
 constexpr double kL = 1.0;
-constexpr double kNu0 = 0.10, kAlpha = 0.03, kBeta = 0.02, kGamma = 0.01;
-constexpr double kU0 = 2.0, kV0 = 0.5, kShear = 1.0;
+constexpr double kNu0 = 0.10, kAlpha = 0.03, kBeta = 0.02;
+// 分離実験（--variant）で速度和・剪切・二次項を切替えるため検証側でのみ可変にする。
+double kGamma = 0.01;
+double kU0 = 2.0, kV0 = 0.5, kShear = 1.0;
 constexpr double kRho = 1.0, kNu = 0.004;
 constexpr double kSigma = SaModel::kSigma;
+
+// 分離実験の設定（Task 6d）。製品コードへ診断フックを増やさず、すべて検証側で切替える。
+// 各フラグは独立に効き、支配要因の切り分けのため 2 格子以上で測る。
+struct VariantConfig {
+  std::string name = "default";
+  bool no_conv = false;       // 対流ゼロ（基準線・Task 6c の E）
+  bool uniform = false;       // 一様速度（剪切なし・Task 6c の F）
+  bool no_limiter = false;    // φ=1 無制限（Task 6c の C）
+  bool shift_cavg = true;     // BC シフトへ +γh²/4（セル平均整合・既定の正しい MMS 設定）
+  bool shift_point = false;   // 旧来の点値仮定シフト（Task 6c の B・再現用）
+  bool ext_exact = false;     // 外部値が面上の解析点値になるようシフトを補正
+  bool bgrad_exact = false;   // 境界セルの LS 勾配を解析勾配へ差替え
+  bool bface_exact = false;   // 境界面の対流面値を解析点値へ差替え
+  bool ext_face = false;      // 境界面の対流面値を BC の外部値 ext へ差替え
+  bool bface_quad = false;    // 構造格子の 3 点二次当てはめで境界面上値を構成
+  bool inflow_exact = true;   // 流入側 phi_R へ厳密 Dirichlet 値を課す（正しい MMS 設定）
+  bool inflow_shift = false;  // 旧来の shift 近似を流入へ使う（再現用）
+};
 
 double nu_exact(double x, double y) {
   return kNu0 + kAlpha * x + kBeta * y + kGamma * (x * x + y * y);
@@ -128,6 +150,111 @@ class ShiftDirichletBc final : public TurbBc {
 
  private:
   double shift_;
+};
+
+// 無制限リミッタ（φ=1）。Task 6c の C 変種を再現するための検証専用部品。
+class ProbeNoLimiter final : public ScalarSlopeLimiter {
+ public:
+  void compute_limiters(const Mesh&, std::span<const double>, std::span<const double>,
+                        std::span<double> out) const override {
+    std::fill(out.begin(), out.end(), 1.0);
+  }
+};
+
+// 境界対流の閉包を分離するための検証専用ラッパ。製品部品を包み、
+// (1) 境界セルの勾配を解析勾配へ差替える (2) 境界面の両側値を解析点値へ差替える。
+// どちらも内面・内部セルには一切触れず、フラグを外せば製品部品とビット一致する。
+class SeparationReconstructor final : public ScalarReconstructor {
+ public:
+  SeparationReconstructor(std::unique_ptr<ScalarReconstructor> inner, int n,
+                          bool bgrad_exact, bool bface_exact, bool ext_face,
+                          bool bface_quad, bool inflow_exact, bool inflow_shift)
+      : inner_(std::move(inner)), n_(n), bgrad_exact_(bgrad_exact),
+        bface_exact_(bface_exact), ext_face_(ext_face), bface_quad_(bface_quad),
+        inflow_exact_(inflow_exact), inflow_shift_(inflow_shift) {}
+
+  void reconstruct(const Mesh& mesh, std::span<const ScalarFaceGeom> faces,
+                   std::span<const double> q, std::span<const double> grad3,
+                   std::span<const double> external, std::span<const double> bc_flag,
+                   std::span<double> phi_L, std::span<double> phi_R) const override {
+    if (bgrad_exact_) {
+      grad_copy_.assign(grad3.begin(), grad3.end());
+      const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const int i = static_cast<int>(c % static_cast<std::size_t>(n_));
+        const int j = static_cast<int>(c / static_cast<std::size_t>(n_));
+        if (i > 0 && i + 1 < n_ && j > 0 && j + 1 < n_) continue;
+        const double x = mesh.cell_centroid[3 * c + 0];
+        const double y = mesh.cell_centroid[3 * c + 1];
+        grad_copy_[3 * c + 0] = kAlpha + 2.0 * kGamma * x;
+        grad_copy_[3 * c + 1] = kBeta + 2.0 * kGamma * y;
+        grad_copy_[3 * c + 2] = 0.0;
+      }
+    }
+    inner_->reconstruct(mesh, faces, q, bgrad_exact_ ? grad_copy_ : grad3,
+                        external, bc_flag, phi_L, phi_R);
+    if (inflow_exact_ && !inflow_shift_) {
+      for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+        if (faces[fi].active != 0.0 || bc_flag[fi] == 0.0) continue;
+        phi_R[fi] = nu_exact(faces[fi].centroid[0], faces[fi].centroid[1]);
+      }
+    }
+    if (bface_exact_ || ext_face_ || bface_quad_) {
+      for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+        if (faces[fi].active != 0.0 || bc_flag[fi] == 0.0) continue;
+        double value = 0.0;
+        if (bface_exact_) {
+          value = nu_exact(faces[fi].centroid[0], faces[fi].centroid[1]);
+        } else if (ext_face_) {
+          value = external[fi];
+        } else {
+          // 3 点二次当てはめ（構造格子のみ）: q̄ から面上点値を構成する。
+          const std::size_t o = static_cast<std::size_t>(faces[fi].owner);
+          const double xf = faces[fi].centroid[0], yf = faces[fi].centroid[1];
+          int stride = 1;          // 内側方向のセル添字増分
+          int axis = 0;            // 0 = x, 1 = y
+          // 面は内側ステンシル（o, o+stride, o+2stride）の反対側にあるので
+          // 補外パラメータは常に −0.5（ステンシル座標で測る）。
+          double t = 0.0;
+          if (xf == 0.0) { stride = 1; axis = 0; t = -0.5; }
+          else if (xf == 1.0) { stride = -1; axis = 0; t = -0.5; }
+          else if (yf == 0.0) { stride = n_; axis = 1; t = -0.5; }
+          else if (yf == 1.0) { stride = -n_; axis = 1; t = -0.5; }
+          else { axis = 2; t = 0.0; }
+          if (axis < 2) {
+            const long long i0 = static_cast<long long>(o);
+            const long long i1 = i0 + stride;
+            const long long i2 = i0 + 2LL * stride;
+            const double q0 = q[static_cast<std::size_t>(i0)];
+            const double q1 = q[static_cast<std::size_t>(i1)];
+            const double q2 = q[static_cast<std::size_t>(i2)];
+            const double d2 = q2 - 2.0 * q1 + q0;
+            value = q0 + t * (q1 - q0) + 0.5 * t * (t - 1.0) * d2 - d2 / 12.0;
+          } else {
+            value = external[fi];
+          }
+        }
+        phi_L[fi] = value;
+        if (bface_quad_) {
+          // 流入では BC が規定する ext を保つ（phi_R は内側から外挿しない）。
+          if (std::getenv("SA_MMS_QUAD_BOTH") != nullptr) phi_R[fi] = value;
+        } else {
+          phi_R[fi] = value;
+        }
+      }
+    }
+  }
+
+ private:
+  std::unique_ptr<ScalarReconstructor> inner_;
+  int n_;
+  bool bgrad_exact_;
+  bool bface_exact_;
+  bool ext_face_;
+  bool bface_quad_;
+  bool inflow_exact_;
+  bool inflow_shift_;
+  mutable std::vector<double> grad_copy_;
 };
 
 // SaModel（本番品）＋格子ごとに事前計算した製造源。陰係数 Λ は SaModel の値を保つ。
@@ -280,7 +407,7 @@ std::vector<double> gmres_solve(
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): 反復上限と収束目標は別の役割。
-LevelResult run_level(int n, int max_steps, double target_ratio) {
+LevelResult run_level(int n, int max_steps, double target_ratio, const VariantConfig& cfg) {
   // NOLINTEND(bugprone-easily-swappable-parameters)
   LevelResult out;
   out.n = n;
@@ -364,19 +491,48 @@ LevelResult run_level(int n, int max_steps, double target_ratio) {
   }
   std::vector<double> mu_mol(nc, kRho * kNu);
 
+  // Task 6d の分離実験: BC シフトの切替えは検証側のシフト量だけで行う（製品 BC 不変）。
+  // shift_cavg は Task 6c の D 変種（+γh²/4）。既定シフトは「中心点値→面上点値」を
+  // 仮定するため FV 未知量がセル平均だと ext = 面上点値 + γ(hx²+hy²)/12 になる。
+  // ext_exact はこの差分を引き、外部値を面上の解析点値へ一致させる。
+  const bool cavg_on = cfg.shift_cavg && !cfg.shift_point;
+  const double cavg_x = cavg_on ? kGamma * hx * hx / 4.0 : 0.0;
+  const double cavg_y = cavg_on ? kGamma * hy * hy / 4.0 : 0.0;
+  const double ext_corr = cfg.ext_exact ? kGamma * (hx * hx + hy * hy) / 12.0 : 0.0;
   TurbBcSet bcs;
   bcs.add("xmin", std::make_unique<ShiftDirichletBc>(
-                      -(kAlpha * hx / 2.0 + kGamma * hx * hx / 4.0)));
+                      -(kAlpha * hx / 2.0 + kGamma * hx * hx / 4.0) + cavg_x - ext_corr));
   bcs.add("xmax", std::make_unique<ShiftDirichletBc>(
-                      kAlpha * hx / 2.0 + kGamma * (kL * hx - hx * hx / 4.0)));
+                      kAlpha * hx / 2.0 + kGamma * (kL * hx - hx * hx / 4.0) + cavg_x - ext_corr));
   bcs.add("ymin", std::make_unique<ShiftDirichletBc>(
-                      -(kBeta * hy / 2.0 + kGamma * hy * hy / 4.0)));
+                      -(kBeta * hy / 2.0 + kGamma * hy * hy / 4.0) + cavg_y - ext_corr));
   bcs.add("ymax", std::make_unique<ShiftDirichletBc>(
-                      kBeta * hy / 2.0 + kGamma * (kL * hy - hy * hy / 4.0)));
+                      kBeta * hy / 2.0 + kGamma * (kL * hy - hy * hy / 4.0) + cavg_y - ext_corr));
   bcs.add("zmin", std::make_unique<ShiftDirichletBc>(0.0));
   bcs.add("zmax", std::make_unique<ShiftDirichletBc>(0.0));
 
-  ScalarTransport transport(mesh, gas, dist);
+  // 分離変種では再構成部品を検証側で包む（製品コードへ診断フックを増やさない）。
+  // 既定・対流ゼロ・シフト変更は製品既定の再構成部品をそのまま使う。
+  std::unique_ptr<ScalarTransport> transport_ptr;
+  if (cfg.no_limiter || cfg.bgrad_exact || cfg.bface_exact || cfg.ext_face ||
+      cfg.bface_quad || cfg.inflow_exact) {
+    std::unique_ptr<ScalarReconstructor> inner;
+    if (cfg.no_limiter) {
+      inner = std::make_unique<MusclScalarReconstructor>(
+          std::make_unique<ProbeNoLimiter>(), 0.0);
+    } else {
+      inner = std::make_unique<MusclScalarReconstructor>(
+          std::make_unique<ScalarVenkatakrishnanLimiter>(1.0), 0.0);
+    }
+    transport_ptr = std::make_unique<ScalarTransport>(
+        mesh, gas, dist,
+        std::make_unique<SeparationReconstructor>(
+            std::move(inner), n, cfg.bgrad_exact, cfg.bface_exact, cfg.ext_face,
+            cfg.bface_quad, cfg.inflow_exact, cfg.inflow_shift));
+  } else {
+    transport_ptr = std::make_unique<ScalarTransport>(mesh, gas, dist);
+  }
+  ScalarTransport& transport = *transport_ptr;
   transport.set_source(&mms_src);
   transport.set_bc(&bcs);
   out.res_exact = transport.residual_l2(field, prim, mu_mol)[0];
@@ -522,6 +678,7 @@ int main(int argc, char** argv) {
   bool quick = false;
   int max_steps = 2000;
   std::string out_path;
+  VariantConfig cfg;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--quick") quick = true;
@@ -535,6 +692,12 @@ int main(int argc, char** argv) {
       max_steps = static_cast<int>(parsed);
     }
     else if (arg == "--out" && i + 1 < argc) out_path = argv[++i];
+    else if (arg == "--variant" && i + 1 < argc) cfg.name = argv[++i];
+    else if (arg == "--list-variants") {
+      std::cout << "default noconv uniform nolim shift_cavg shift_point ext_exact bgrad_exact "
+                   "bface_exact ext_face bface_quad inflow_exact（'+' 区切りで複合指定可）\n";
+      return 0;
+    }
     else {
       std::cerr << "unknown/incomplete option: " << arg << "\n";
       return 2;
@@ -545,11 +708,42 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  // '+' 区切りの複合変種を解釈する（フラグの重複は可）。
+  bool variant_ok = true;
+  std::size_t pos = 0;
+  while (pos <= cfg.name.size()) {
+    const std::size_t end = cfg.name.find('+', pos);
+    const std::string flag = cfg.name.substr(pos, end - pos);
+    if (!flag.empty()) {
+      if (flag == "noconv") cfg.no_conv = true;
+      else if (flag == "uniform") cfg.uniform = true;
+      else if (flag == "nolim") cfg.no_limiter = true;
+      else if (flag == "shift_cavg") cfg.shift_cavg = true;
+      else if (flag == "shift_point") cfg.shift_point = true;
+      else if (flag == "ext_exact") cfg.ext_exact = true;
+      else if (flag == "bgrad_exact") cfg.bgrad_exact = true;
+      else if (flag == "bface_exact") cfg.bface_exact = true;
+      else if (flag == "ext_face") cfg.ext_face = true;
+      else if (flag == "bface_quad") cfg.bface_quad = true;
+      else if (flag == "inflow_exact") cfg.inflow_exact = true;
+      else if (flag == "inflow_shift") cfg.inflow_shift = true;
+      else if (flag != "default") {
+        std::cerr << "unknown variant: " << flag << "\n";
+        variant_ok = false;
+      }
+    }
+    if (end == std::string::npos) break;
+    pos = end + 1;
+  }
+  if (!variant_ok) return 2;
+  if (cfg.no_conv) { kU0 = 0.0; kV0 = 0.0; kShear = 0.0; }
+  else if (cfg.uniform) { kShear = 0.0; }
+
   const std::vector<int> grids = quick ? std::vector<int>{16, 32}
                                        : std::vector<int>{32, 64, 128};
   std::vector<LevelResult> levels;
   levels.reserve(grids.size());
-  for (int n : grids) levels.push_back(run_level(n, max_steps, 1.0e-10));
+  for (int n : grids) levels.push_back(run_level(n, max_steps, 1.0e-10, cfg));
 
   std::vector<int> ns;
   std::vector<double> e_l2, e_linf, e_l2_int, e_linf_int;
@@ -581,7 +775,7 @@ int main(int argc, char** argv) {
 
   std::ostringstream js;
   js << std::setprecision(17);
-  js << "{\"stage\":\"S6-SA-MMS\",\"fixed_mean_flow\":true,"
+  js << "{\"stage\":\"S6-SA-MMS\",\"fixed_mean_flow\":true,\"variant\":\"" << cfg.name << "\","
      << "\"manufactored_solution\":\"nu_hat = nu0 + alpha*x + beta*y + gamma*(x^2+y^2)\","
      << "\"solver_note\":\"検証専用 Newton-GMRES で residual_cells を零にする。製品 step() の LU-SGS 分割誤差でその不動点は残差零と一致しないため\","
      << "\"grids\":";
