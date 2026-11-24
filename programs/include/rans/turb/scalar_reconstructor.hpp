@@ -3,7 +3,8 @@
 // ① 役割 (Role):
 //    スカラー 1 成分の面値再構成（1 次風上と一般化 κ-MUSCL + 勾配制限関数）の
 //    抽象 API と部品群。面ごとの両側値 phi_L / phi_R をまとめて埋める。
-//    面接続は呼び出し側が渡し、mesh は cell_centroid の取得にだけ使う。
+//    面接続は呼び出し側が渡し、mesh は cell_centroid と境界の内側ステンシル探索に使う。
+//    二次部品は Dirichlet 登録面の流出側に 3 点二次補外を適用する（1 次部品は適用しない）。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - struct rans::ScalarFaceGeom: 面接続（owner / neighbour / centroid / centroid_nb / active）
 //    - class rans::ScalarReconstructor: reconstruct()（全 face 一括）
@@ -15,6 +16,7 @@
 //      q_{f,R} = q_R + φ_R[(1−κ)(∇q)_R·r_R + (κ/2)(q_L − q_R)]
 //      r_L = x_f − x_L、r_R = x_f − x_R、既定 κ = 0（MUSCL2 線形外挿）。
 //      BC 境界面は phi_R = external[fi]、preserve 境界面は両側 q[owner]。
+//      BC 登録面の phi_L は内側 3 セルの二次補外（セル平均→面上点値）で上書きする。
 //      （van Leer / Blazek 一般化 κ-スキーム、立石敦 (2015) §4.1.2）
 //    - 配列はすべて faces.size() 長。external / bc_flag は境界面のみ意味を持ち、
 //      bc_flag[fi] は BC 登録 = 1 / preserve = 0。内部面・周期面は active で判別する。
@@ -90,10 +92,19 @@ class MusclScalarReconstructor final : public ScalarReconstructor {
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
  private:
+  // Dirichlet 面の二次補外に使う内側 2 セルの添字をメッシュ 1 つにつき 1 回だけ探索する。
+  // セットアップ時の選択であり、面ループ内には分岐を置かない。
+  void ensure_boundary_cache(const Mesh& mesh, std::span<const ScalarFaceGeom> faces) const;
+
   std::unique_ptr<ScalarSlopeLimiter> limiter_;
   double kappa_;
   // 制限関数は reconstruct() 冒頭で 1 回だけ呼ぶ（面ループ内では読むだけ）。
   mutable std::vector<double> phi_;
+  mutable const Mesh* bnd_mesh_ = nullptr;
+  mutable std::size_t bnd_nfaces_ = 0;
+  mutable std::vector<long long> bnd_nb1_;
+  mutable std::vector<long long> bnd_nb2_;
+  mutable std::vector<double> bnd_w_;
 };
 
 }  // namespace rans

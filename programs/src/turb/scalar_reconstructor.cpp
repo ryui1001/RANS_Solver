@@ -18,8 +18,10 @@
 // ============================================================================
 #include "rans/turb/scalar_reconstructor.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <utility>
 
 #include "rans/core/state.hpp"
@@ -82,6 +84,57 @@ MusclScalarReconstructor::MusclScalarReconstructor(
   }
 }
 
+// Dirichlet 登録面について、境界セルから領域内部へ 2 セル離れた添字を 1 回だけ探索する。
+// 面中心 − セル中心 の逆向きが内側で、その方向の内面が最も近い内側隣接を与える。
+// 厚み 1 の z 面のように内側 2 セルが無い面は重み 0 で補外を無効化する。
+void MusclScalarReconstructor::ensure_boundary_cache(
+    const Mesh& mesh, std::span<const ScalarFaceGeom> faces) const {
+  if (bnd_mesh_ == &mesh && bnd_nfaces_ == faces.size()) return;
+  bnd_mesh_ = &mesh;
+  bnd_nfaces_ = faces.size();
+  bnd_nb1_.assign(faces.size(), 0);
+  bnd_nb2_.assign(faces.size(), 0);
+  bnd_w_.assign(faces.size(), 0.0);
+  auto find_inward = [&](long long cell, const double inward[3], long long exclude) {
+    long long best = -1;
+    double best_dot = 0.5;  // 内側成分が 0.5 未満なら採用しない
+    const double cx = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 0];
+    const double cy = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 1];
+    const double cz = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 2];
+    const double len = std::sqrt(inward[0] * inward[0] + inward[1] * inward[1] +
+                                 inward[2] * inward[2]);
+    const double inv_len = 1.0 / std::max(len, std::numeric_limits<double>::min());
+    for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+      const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+      if (f.owner != cell && f.neighbour != cell) continue;
+      const long long other = (f.owner == cell) ? f.neighbour : f.owner;
+      if (other == exclude) continue;
+      const double fx = f.centroid[0] - cx, fy = f.centroid[1] - cy, fz = f.centroid[2] - cz;
+      const double dot = (fx * inward[0] + fy * inward[1] + fz * inward[2]) * inv_len /
+                         std::max(f.d_owner, std::numeric_limits<double>::min());
+      if (dot > best_dot) { best_dot = dot; best = other; }
+    }
+    return best;
+  };
+  for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+    if (faces[fi].active != 0.0) continue;
+    const long long o = faces[fi].owner;
+    const double inward[3] = {-(faces[fi].centroid[0] -
+                                mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 0]),
+                              -(faces[fi].centroid[1] -
+                                mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 1]),
+                              -(faces[fi].centroid[2] -
+                                mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 2])};
+    const long long n1 = find_inward(o, inward, o);
+    if (n1 < 0) continue;
+    const long long n2 = find_inward(n1, inward, o);
+    if (n2 < 0) continue;
+    bnd_nb1_[fi] = n1;
+    bnd_nb2_[fi] = n2;
+    bnd_w_[fi] = 1.0;
+  }
+}
+
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): 基底クラスと同じ統一 API。
 void MusclScalarReconstructor::reconstruct(
     const Mesh& mesh, std::span<const ScalarFaceGeom> faces, std::span<const double> q,
@@ -91,6 +144,7 @@ void MusclScalarReconstructor::reconstruct(
   validate_spans(mesh, faces, q, grad3, external, bc_flag, phi_L, phi_R);
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   const std::size_t nf = faces.size();
+  ensure_boundary_cache(mesh, faces);
 
   // 制限関数は全セル一括でループ外 1 回だけ呼ぶ（面ループ内では φ を読むだけ）。
   phi_.assign(nc, 0.0);
@@ -141,6 +195,17 @@ void MusclScalarReconstructor::reconstruct(
     phi_L[fi] = recon_o;
     // 内面・周期面は鏡像、BC 登録は外部値、preserve は owner 値（分岐なしの重みで選択）。
     phi_R[fi] = a * recon_n + (1.0 - a) * (h * ext + (1.0 - h) * qo);
+
+    // Dirichlet 登録面の流出側 phi_L を内側 3 セルの二次補外へ置き換える。
+    // 片側 LS 勾配由来の O(h²) を除く。流入側 phi_R は BC 規定の外部値を保持する。
+    // 内面・preserve 面は重み 0 で不変（面ループ内に分岐を置かない）。
+    const double w = h * bnd_w_[fi];
+    const std::size_t i1 = static_cast<std::size_t>(bnd_nb1_[fi]);
+    const std::size_t i2 = static_cast<std::size_t>(bnd_nb2_[fi]);
+    const double d2 = q[i2] - 2.0 * q[i1] + q[io];
+    // t = −0.5（面は内側ステンシルの反対側）。p(−0.5) − d2/12 が面上点値。
+    const double quad = q[io] - 0.5 * (q[i1] - q[io]) + 0.375 * d2 - d2 / 12.0;
+    phi_L[fi] = w * quad + (1.0 - w) * phi_L[fi];
   }
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)

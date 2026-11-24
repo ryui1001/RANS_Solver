@@ -695,7 +695,8 @@ int main(int argc, char** argv) {
     else if (arg == "--variant" && i + 1 < argc) cfg.name = argv[++i];
     else if (arg == "--list-variants") {
       std::cout << "default noconv uniform nolim shift_cavg shift_point ext_exact bgrad_exact "
-                   "bface_exact ext_face bface_quad inflow_exact（'+' 区切りで複合指定可）\n";
+                   "bface_exact ext_face bface_quad inflow_exact inflow_shift"
+                   "（'+' 区切りで複合指定可）\n";
       return 0;
     }
     else {

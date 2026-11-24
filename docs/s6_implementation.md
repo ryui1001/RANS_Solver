@@ -1299,8 +1299,16 @@ s6_scalar_recon_gate: ALL PASS   (18/18)
 Task 6c で境界面の拡散係数を 2 次化しても `p_obs` は 0.8997 / 0.8917 に留まった。
 レビューが対流経由であることを確定させたが、境界対流のどの部品が支配的かは未分離だった。
 ここでは **検証ハーネスに `--variant` を追加して再現可能な分離実験を行い、支配要因を
-製品コードで直して 3 格子で再測した**。結果は `p_obs` L2 = **2.0007** / L∞ = **2.0048** で、
+特定して 3 格子で再測した**。結果は `p_obs` L2 = **2.0007** / L∞ = **2.0048** で、
 5 章の中心目標（空間次数 2 の実測）を達成した。
+
+**寄与の内訳（訂正・レビュー指摘対応）**: 次数 2 の主因は**検証ハーネスの流入 Dirichlet
+データを解析面上値へ正したこと**であり、製品側の流出二次補外ではない。
+16/32 格子でハーネス是正のみ p=2.204、現 HEAD（是正＋補外）p=2.138、
+是正を戻した現 HEAD（補外のみ）p=1.229（実測値は 5.12.4 の表）。
+製品補外はこの格子対では p を約 0.066 下げており、「製品修正で次数 2 を達成」という
+記述は誤りである。製品補外は 2 次部品（`MusclScalarReconstructor`）の境界閉包として
+着脱可能に保持し、寄与は限定的であることを明示する。
 
 ### 5.12.1 分離実験の再現方法
 
@@ -1317,9 +1325,12 @@ bash programs/tools/scripts/build.sh
 ./build/sa_mms_verification --quick --variant shift_cavg+inflow_exact       # I
 ```
 
-**計測は Task 6c の基底コミット `73d53db` に本ハーネスのみを当てて行った。**
+**分離表 A〜J は Task 6c の基底コミット `73d53db` に本ハーネスのみを当てて計測した。**
 製品側の二次境界補外は分離完了後に導入したため、下の表の E_L2 は補外導入前の値である。
-導入後の既定 (`--variant default`) は下記 5.12.4 のとおり。
+現 HEAD で再現できるのは K 行相当の既定 (`--variant default`) と
+旧流入 BC (`--variant inflow_shift`) で、共に `--list-variants` に列挙している。
+A〜J の数値を再現するには `73d53db` へ本ハーネスのみを当ててビルドする
+（この構成には製品の二次補外が入らないため、表の数値と一致する）。
 製品へ診断フックは追加していない（切替えはすべて検証側の再構成ラッパ）。
 
 ### 5.12.2 分離表（N=16 / 32・2 格子）
@@ -1347,24 +1358,40 @@ bash programs/tools/scripts/build.sh
    厳密になり、既定の正しい MMS 設定とした。
 4. **境界セルの片側 LS 勾配も副因**（D→G で p +0.40）。勾配誤差は ±γh で、
    面値へは O(h²) で乗る。
-5. **支配要因は流入境界の対流面値 `phi_R`**（D→I で p 1.246→2.204・誤差 1/12）。
-   `ShiftDirichletBc` の `ext` は流通では O(h²) ずれており、流入上風流束へそのまま
-   載る。厳密 Dirichlet 値（解析解の面上値）を課すと次数が回復する。J の反例が
-   示すとおり `ext` を単に面上点値へすると拡散の 2 点差分が 1 次へ退化するため、
-   **対流には厳密面上値、拡散にはセル平均整合値、と役割を分ける必要がある**。
+5. **支配要因は流入境界の対流面値 `phi_R` で、その是正先は検証ハーネス側**
+   （D→I で p 1.246→2.204・誤差 1/12）。`ShiftDirichletBc` の `ext` は流通では
+   O(h²) ずれており、流入上風流束へそのまま載る。厳密 Dirichlet 値（解析解の面上値）
+   を課すと次数が回復する。J の反例が示すとおり `ext` を単に面上点値へすると拡散の
+   2 点差分が 1 次へ退化するため、**対流には厳密面上値、拡散にはセル平均整合値、
+   と役割を分ける必要がある**。この是正は製品コードではなく検証側の MMS 入力データである
+   （Ruling 8 で承認）。
 
-### 5.12.4 製品修正の内容と理由
+### 5.12.4 寄与の内訳と製品側の変更（訂正）
 
-- `programs/src/turb/scalar_transport.cpp` / `include/rans/turb/scalar_transport.hpp`:
-  登録済み Dirichlet 境界面について、構築時に内側 2 セルの添字を 1 回だけ探索し
-  （`bnd_inward_1_/2_`・`bnd_quad_w_`）、`prepare()` の再構成後に**流出側 `phi_L` だけ**
-  を 3 点二次補外へ置き換えた。線形 MUSCL の片側勾配由来の O(h²) を除く。
+次数 2 の主因を正しく記録するため、同じ 16/32 格子で寄与を分離した実測を添える。
+
+| 構成 | 流入 BC データ | 製品の流出補外 | E_L2(16) | E_L2(32) | p |
+|---|---|---|---|---|---|
+| 基底 `73d53db` 相当（D） | 点値仮定シフト | なし | 4.934e-05 | 2.081e-05 | 1.2456 |
+| 基底＋ハーネス是正（I） | 解析面上値 | なし | 3.928e-06 | 8.525e-07 | **2.2039** |
+| 現 HEAD `--variant inflow_shift` | 点値仮定シフト | あり | 4.798e-05 | 2.047e-05 | 1.2288 |
+| 現 HEAD 既定 | 解析面上値 | あり | 4.058e-06 | 9.218e-07 | 2.1381 |
+
+→ **ハーネス是正で +0.96（主因）、製品補外は −0.066（16/32 ではわずかに低下）**。
+3 格子既定では補外込みで p_L2=2.0007 / L∞=2.0048 であり、次数 2 の結論は変わらない。
+
+- `programs/include/rans/turb/scalar_reconstructor.hpp` / `src/turb/scalar_reconstructor.cpp`:
+  流出側の 3 点二次補外を **`MusclScalarReconstructor` の責務へ移した**（レビュー Ruling 9）。
+  内側 2 セルの添字は `ensure_boundary_cache()` でメッシュ 1 つにつき 1 回だけ探索し
+  （セットアップ時）、面ループ内では重み `w = bc_flag·bnd_w_` で補外を選ぶだけ（分岐なし）。
   流入側 `phi_R` は BC 規定の外部値を保持する（Gate `bc_inlet_upwind` の契約を維持）。
-  面ループ内に分岐は無く、重み `w = face_bc_·bnd_quad_w_` で内面・preserve を不変に保つ。
+  1 次部品（`FirstOrderScalarReconstructor`）を注入すると補外は効かず純 1 次になる
+  （着脱可能性を回復。新 Gate 20 番で検査）。
 - `programs/tests/verification/sa_mms_verification.cpp`:
   流入側へ厳密 Dirichlet 値を課す（`inflow_exact` を既定化）のは**検証側の MMS 設定**
   であって製品修正ではない。製品へ解析解を渡すフックは追加していない。
-- 内面 2 点面差分・平均流 5×5・`ViscousTerm`・`EquationSystem`・陰行列は不変。
+- `programs/src/turb/scalar_transport.cpp` からは補外コードを撤回（525 行に戻る）。
+  内面 2 点面差分・平均流 5×5・`ViscousTerm`・`EquationSystem`・陰行列は不変。
   deferred correction の owner `+ΔF` / neighbour `−a·ΔF` と保存則恒等式も不変。
   クリップは D4 の 1 種類のみで増やしていない。
 
@@ -1374,11 +1401,11 @@ MMS のように x,y とも同じ二次係数の場では厳密である。非�
 
 ### 5.12.5 TDD Evidence（新 Gate ケース）
 
-`programs/tests/gates/s6_scalar_recon_gate.cpp` に
-`outflow_boundary_convection_second_order`（19 番目）を追加。
-9×9 直交格子に等方二次場 `ν̂ = 0.5+0.3x+0.2y+0.1(x²+y²)` のセル平均を入れ、
-一様 `u=1`・全 patch `ext = interior`（境界面の拡散流束は零）で
-`net_boundary_flux_sum()` を解析値と比較する。
+`programs/tests/gates/s6_scalar_recon_gate.cpp` に 2 ケース追加（18→20 件目）。
+
+**(a) `outflow_boundary_convection_second_order`**: 9×9 直交格子に等方二次場
+`ν̂ = 0.5+0.3x+0.2y+0.1(x²+y²)` のセル平均を入れ、一様 `u=1`・全 patch
+`ext = interior`（境界面の拡散流束は零）で `net_boundary_flux_sum()` を解析値と比較する。
 
 - RED（製品の二次補外を一時的に無効化）:
   ```
@@ -1389,12 +1416,28 @@ MMS のように x,y とも同じ二次係数の場では厳密である。非�
   ```
   outflow boundary convection flux: numeric=0.38281893004115203 exact=0.38281893004115231 |err|=2.7755575615628914e-16
   outflow_boundary_convection_second_order: PASS
-  s6_scalar_recon_gate: ALL PASS（19/19）
+  ```
+
+**(b) `first_order_injection_stays_first_order_at_bc`（着脱可能性・Ruling 9）**:
+同じ二次場・BC に `FirstOrderScalarReconstructor` を注入し、正味流束が
+純 1 次値 `Σh(q(1−h/2,y)−q(h/2,y))` へ一致することを見る。
+
+- RED（旧製品側補外を一時復元し、注入部品に関わらず補外が効く構成）:
+  ```
+  first-order injection at BC: numeric=0.38281893004115203 exact_1st=0.3555555555555554 exact_2nd=0.38281893004115231 |err_1st|=0.027263374485596625
+  FAIL at .../s6_scalar_recon_gate.cpp:1092
+  ```
+- GREEN（補外を二次部品へ移した現構成）:
+  ```
+  first-order injection at BC: numeric=0.3555555555555554 exact_1st=0.3555555555555554 exact_2nd=0.38281893004115231 |err_1st|=0
+  first_order_injection_stays_first_order_at_bc: PASS
+  s6_scalar_recon_gate: ALL PASS（20/20）
   ```
 
 既存 18 ケースはリテラル変更なしで全 PASS（リテラル変更表は「なし」）。
 
-### 5.12.6 MMS 再測表（3 格子・`./build/sa_mms_verification --out results/S6/mms_sa_task6d.json`）
+### 5.12.6 MMS 再測表（3 格子・修正ラウンド 1 の出力先は
+`/tmp/opencode/s6acq/task6d_round1_mms.json`・`results/` は上書きしない）
 
 | N | セル数 | Newton 反復 | 残差低下桁数 | E_L2 | E_L∞ | clip_cells_total | clip_steps | 製品 step clip |
 |---|---|---|---|---|---|---|---|---|
@@ -1413,13 +1456,16 @@ MMS のように x,y とも同じ二次係数の場では厳密である。非�
 | 連続ペア L∞ | 0.8801 / 0.9157 | 0.8769 / 0.9065 | 2.0150 / 1.9947 |
 | E_L2(N=128) | 3.3167e-05 | 2.4026e-05 | 5.7554e-08（約 417 倍低減） |
 
-次数 2 を 3 格子すべての連続ペアで実測した。JSON の `criteria.verdict` は `skip`、
-`mms.tol_p` は空欄のまま（人間の承認対象・AI は埋めない）。
+次数 2 を 3 格子すべての連続ペアで実測した。修正ラウンド 1（補外の部品化）後も
+p_L2 / p_Linf はビット単位で不変（2.0007427250475307 / 2.004813127840092）。
+次数 2 の主因は 5.12.4 のとおりハーネス側の流入 BC 是正である点を強調する。
+JSON の `criteria.verdict` は `skip`、`mms.tol_p` は空欄のまま
+（人間の承認対象・AI は埋めない）。
 
 ### 5.12.7 検査結果（最終）
 
 - `bash programs/tools/scripts/build.sh`: 成功
-- `./build/s6_scalar_recon_gate`: **19/19 ALL PASS**（新ケース 1 本）
+- `./build/s6_scalar_recon_gate`: **20/20 ALL PASS**（新ケース 2 本）
 - `./build/s6_turb_transport_gate`: **22/22 ALL PASS**（Task 6b のビット一致ケース含む）
 - `./build/s6_sa_gate`: **16/16 ALL PASS**
 - `uvx --from cmake ctest --test-dir build --output-on-failure`: **15/15 PASS**

@@ -1042,6 +1042,58 @@ int main(int argc, char** argv) {
       report("outflow_boundary_convection_second_order");
     }
 
+    // 19. 着脱可能性: 1 次部品を注入すると Dirichlet 登録面でも二次補外が効かず純 1 次になる。
+    //     setup と同じ二次場・BC で FirstOrderScalarReconstructor を注入する。
+    //     1 次の流出面値は q̄_last（セル平均）なので、正味流束は
+    //     Σ_j h·[q(1−h/2,y) − q(h/2,y)] = Σ_j h·(cx+q2)(1−h) になる。
+    //     補外が部品選択と無関係に製品側で効くなら前ケースの二次値へ一致し、ここで検出できる。
+    {
+      constexpr int nx = 9, ny = 9;
+      constexpr double lx = 1.0, c0 = 0.5, cx = 0.3, cy = 0.2, q2 = 0.1;
+      const Mesh mesh = BoxMeshGenerator({.nx = nx, .ny = ny, .nz = 1,
+                                          .lx = lx, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const double h = lx / static_cast<double>(nx);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
+      const std::vector<double> mu_mol(nc, 0.0);
+
+      auto q = [&](double x, double y) {
+        return c0 + cx * x + cy * y + q2 * (x * x + y * y);
+      };
+      TurbField field;
+      field.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double x = mesh.cell_centroid[3 * c];
+        const double y = mesh.cell_centroid[3 * c + 1];
+        field.scalar(0)[c] = q(x, y) + q2 * h * h / 6.0;
+      }
+      TurbBcSet bcs;
+      for (const char* name : {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}) {
+        bcs.add(name, std::make_unique<LinearDirichletBc>(0.0));
+      }
+      ScalarTransport transport(mesh, gas, dist,
+                                std::make_unique<FirstOrderScalarReconstructor>());
+      transport.set_bc(&bcs);
+
+      const double flux_num = transport.net_boundary_flux_sum(field, prim, mu_mol);
+      double flux_1st = 0.0, flux_2nd = 0.0;
+      for (int j = 0; j < ny; ++j) {
+        const double y = (static_cast<double>(j) + 0.5) * h;
+        flux_1st += h * (q(lx - 0.5 * h, y) - q(0.5 * h, y));
+        const double qbar_0 = q(0.5 * h, y) + q2 * h * h / 6.0;
+        flux_2nd += h * (q(lx, y) - qbar_0);
+      }
+      std::cout << std::setprecision(17)
+                << "  first-order injection at BC: numeric=" << flux_num
+                << " exact_1st=" << flux_1st << " exact_2nd=" << flux_2nd
+                << " |err_1st|=" << std::abs(flux_num - flux_1st) << '\n';
+      GATE_CHECK(std::abs(flux_num - flux_1st) < 1.0e-12);
+      GATE_CHECK(std::abs(flux_num - flux_2nd) > 1.0e-3);
+      report("first_order_injection_stays_first_order_at_bc");
+    }
+
     if (!json_path.empty()) write_json(json_path);
   } catch (const SolverError& error) {
     std::cerr << "FAIL: SolverError code=" << static_cast<int>(error.code)
