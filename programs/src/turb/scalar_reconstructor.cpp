@@ -1,14 +1,16 @@
 // ============================================================================
 // ① 役割 (Role):
-//    スカラー 1 成分の面値再構成（1 次風上と一般化 κ-MUSCL）の実装。
+//    スカラー 1 成分の面値再構成（既存 1 次上流流束と等価な退化形と一般化
+//    κ-MUSCL）の実装。面接続は呼び出し側から受け取る。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - FirstOrderScalarReconstructor::reconstruct(): 全面 phi_L = phi_R = q[owner]
+//    - FirstOrderScalarReconstructor::reconstruct():
+//      phi_L = q[owner]、phi_R = a·q[neighbour] + (1−a)(h·external + (1−h)·q[owner])。
+//      これにより wpos·phi_L + wneg·phi_R = conv_o·φ_o + conv_e·other が機械精度で成立。
 //    - MusclScalarReconstructor::reconstruct():
 //      q_{f,L} = q_L + φ_L[(1−κ)(∇q)_L·r_L + (κ/2)(q_R − q_L)]
 //      q_{f,R} = q_R + φ_R[(1−κ)(∇q)_R·r_R + (κ/2)(q_L − q_R)]
-//      r_L = x_f − x_L、r_R = x_f − x_R（いずれも部品内でメッシュから計算）。
-//      内面重み a = (fi < n_interior_faces)、BC 重み h = bc_flag[fi] で
-//      内部 / BC 登録 / preserve を分岐なしに切り替える。
+//      r_L = x_f − x_L、r_R = x_f − x_R（mesh.cell_centroid から計算）。
+//      面の active 重みで内面・周期面 (a=1) と境界面 (a=0) を分岐なしに切り替える。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch5-second-order-mms.md Task 2
 //    - docs/superpowers/specs/2026-11-24-s6-ch5-mms-second-order-design.md 6.1
@@ -16,7 +18,6 @@
 // ============================================================================
 #include "rans/turb/scalar_reconstructor.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <utility>
@@ -26,14 +27,14 @@
 namespace rans {
 namespace {
 
-// ループ外で 1 回だけ呼ぶ入力検査。全配列は mesh.faces.size() 長（phi 含む）。
+// ループ外で 1 回だけ呼ぶ入力検査。全配列は faces.size() 長（phi 含む）。
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): 統一 API の固定署名。
-void validate_spans(const Mesh& mesh, std::span<const double> q,
-                    std::span<const double> grad3, std::span<const double> external,
-                    std::span<const double> bc_flag, std::span<double> phi_L,
-                    std::span<double> phi_R) {
+void validate_spans(const Mesh& mesh, std::span<const ScalarFaceGeom> faces,
+                    std::span<const double> q, std::span<const double> grad3,
+                    std::span<const double> external, std::span<const double> bc_flag,
+                    std::span<double> phi_L, std::span<double> phi_R) {
   const auto nc = static_cast<std::size_t>(mesh.n_cells);
-  const auto nf = mesh.faces.size();
+  const auto nf = faces.size();
   if (q.size() != nc || grad3.size() != 3 * nc || external.size() != nf ||
       bc_flag.size() != nf || phi_L.size() != nf || phi_R.size() != nf) {
     throw SolverError(ErrCode::CountMismatch,
@@ -46,17 +47,24 @@ void validate_spans(const Mesh& mesh, std::span<const double> q,
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): 基底クラスと同じ統一 API。
 void FirstOrderScalarReconstructor::reconstruct(
-    const Mesh& mesh, std::span<const double> q, std::span<const double> grad3,
-    std::span<const double> external, std::span<const double> bc_flag,
-    std::span<double> phi_L, std::span<double> phi_R) const {
-  validate_spans(mesh, q, grad3, external, bc_flag, phi_L, phi_R);
-  const std::size_t nf = mesh.faces.size();
-  // 内部面・BC 登録・preserve を問わず両側とも owner 値（補正ゼロ）。
-  // 面ごとの出力のみ書き込むため分岐も同期も不要。
+    const Mesh& mesh, std::span<const ScalarFaceGeom> faces, std::span<const double> q,
+    std::span<const double> grad3, std::span<const double> external,
+    std::span<const double> bc_flag, std::span<double> phi_L,
+    std::span<double> phi_R) const {
+  validate_spans(mesh, faces, q, grad3, external, bc_flag, phi_L, phi_R);
+  const std::size_t nf = faces.size();
+  // 既存 1 次流束の conv_o = wpos + (1−a)(1−h)wneg、conv_e = (a+(1−a)h)wneg に
+  // 対応する両側値。内面は neighbour、BC 登録は external、preserve は owner を読む。
+  // 面ループ内には分岐が無く、重み a / h だけで切り替える。
   for (std::size_t fi = 0; fi < nf; ++fi) {
-    const double qo = q[static_cast<std::size_t>(mesh.faces[fi].owner)];
+    const ScalarFaceGeom& f = faces[fi];
+    const double a = f.active;
+    const double h = bc_flag[fi];
+    const double qo = q[static_cast<std::size_t>(f.owner)];
+    const double qn = q[static_cast<std::size_t>(f.neighbour)];
+    const double ext = external[fi];
     phi_L[fi] = qo;
-    phi_R[fi] = qo;
+    phi_R[fi] = a * qn + (1.0 - a) * (h * ext + (1.0 - h) * qo);
   }
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
@@ -76,12 +84,13 @@ MusclScalarReconstructor::MusclScalarReconstructor(
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): 基底クラスと同じ統一 API。
 void MusclScalarReconstructor::reconstruct(
-    const Mesh& mesh, std::span<const double> q, std::span<const double> grad3,
-    std::span<const double> external, std::span<const double> bc_flag,
-    std::span<double> phi_L, std::span<double> phi_R) const {
-  validate_spans(mesh, q, grad3, external, bc_flag, phi_L, phi_R);
+    const Mesh& mesh, std::span<const ScalarFaceGeom> faces, std::span<const double> q,
+    std::span<const double> grad3, std::span<const double> external,
+    std::span<const double> bc_flag, std::span<double> phi_L,
+    std::span<double> phi_R) const {
+  validate_spans(mesh, faces, q, grad3, external, bc_flag, phi_L, phi_R);
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
-  const std::size_t nf = mesh.faces.size();
+  const std::size_t nf = faces.size();
 
   // 制限関数は全セル一括でループ外 1 回だけ呼ぶ（面ループ内では φ を読むだけ）。
   phi_.assign(nc, 0.0);
@@ -89,19 +98,16 @@ void MusclScalarReconstructor::reconstruct(
 
   const double one_minus_kappa = 1.0 - kappa_;
   const double half_kappa = 0.5 * kappa_;
-  const double n_int = static_cast<double>(mesh.n_interior_faces);
 
   for (std::size_t fi = 0; fi < nf; ++fi) {
-    const FaceGeom& f = mesh.faces[fi];
-    // a: 内部面 = 1、境界面 = 0。std::clamp のみで分岐を作らない。
-    const double a = 1.0 - std::clamp(static_cast<double>(fi) - n_int + 1.0, 0.0, 1.0);
-    // h: BC 登録面 = 1、preserve 面 = 0（内部面では未使用）。
+    const ScalarFaceGeom& f = faces[fi];
+    // a: 内面・周期面 = 1、境界面 = 0（呼び出し側の active をそのまま重みとして読む）。
+    const double a = f.active;
+    // h: BC 登録面 = 1、preserve 面 = 0（境界面以外は未使用）。
     const double h = bc_flag[fi];
 
     const std::size_t io = static_cast<std::size_t>(f.owner);
-    // 境界面の neighbour は -1 なので、重み 0 で owner へ倒して安全に添字する。
-    const std::size_t in = static_cast<std::size_t>(
-        a * static_cast<double>(f.neighbour) + (1.0 - a) * static_cast<double>(f.owner));
+    const std::size_t in = static_cast<std::size_t>(f.neighbour);
     const double* xo = &mesh.cell_centroid[3 * io];
     const double* xn = &mesh.cell_centroid[3 * in];
     // r_L / r_R は面中心から各セル中心へのベクトル（符号は既存 MusclReconstructor と同じ）。
@@ -113,7 +119,7 @@ void MusclScalarReconstructor::reconstruct(
     const double qo = q[io];
     const double qn = q[in];
     const double ext = external[fi];
-    // 相手側の値: 内面は隣接セル値、境界面は外部値（preserve では φ 側を 0 にする）。
+    // 相手側の値: 内面・周期面は隣接セル値、境界面は外部値（preserve では φ 側を 0 にする）。
     const double other_o = a * qn + (1.0 - a) * ext;
     const double other_n = a * qo + (1.0 - a) * ext;
 
@@ -131,7 +137,7 @@ void MusclScalarReconstructor::reconstruct(
         qn + phi_n_eff * (one_minus_kappa * gR + half_kappa * (other_n - qn));
 
     phi_L[fi] = recon_o;
-    // 内面は鏡像、BC 登録は外部値、preserve は owner 値（分岐なしの重みで選択）。
+    // 内面・周期面は鏡像、BC 登録は外部値、preserve は owner 値（分岐なしの重みで選択）。
     phi_R[fi] = a * recon_n + (1.0 - a) * (h * ext + (1.0 - h) * qo);
   }
 }
