@@ -1,7 +1,7 @@
 // ============================================================================
 // ① 役割 (Role):
 //    ScalarTransport の実装。ν̂_old から係数を 1 回だけ作り、対流・拡散・源項を
-//    各 1 本のループで組み立ててスカラー LU-SGS で陰 Euler を進める。
+//    各 1 本のループで組み立ててスカラー LU-SGS（増分量形）で陰 Euler を進める。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - prepare(): ∇ν̂, Ω=|∂v/∂x−∂u/∂y|, ν=μ_mol/ρ、面 mdot と拡散係数、
 //      dt_c と陰化係数を step 入口で 1 回だけ計算（sweep 中は凍結）。
@@ -13,13 +13,18 @@
 //    - validate_inputs(): 場サイズに加えて全セル ρ>0 を検査（ν=μ_mol/ρ の inf 化と
 //      入口 BC の TurbInletRatioBc 汚染を防ぐ）。ループ外の step 入口検証のみ。
 //    - step(): (V/dt + A + VΛ)ν̂_new = V/dt·ν̂_old + V·s + 境界既知流束、A のオフ行列を
-//      lower/upper へ分割して ScalarLineSgs::solve を呼び、最後に clip_min(0)。
-//      クリップ発動数は直前にブール加算で数えるだけで、解・係数・収束判定は不変。
+//      lower/upper へ分割し、accumulate_residual() が返す −R₂ を増分量 LU-SGS へ渡す。
+//      陰行列の対角安定化 ½Σλ は右辺のラグ項 ½Σλ(φ_o−φ_nb) で打ち消し、
+//      線形系残差 R = rhs − Aφ = −R₂ になる（R=0 ⇒ 増分 0 ⇒ 場は動かない）。
+//      最後に clip_min(0)。クリップ発動数は直前にブール加算で数えるだけで、
+//      解・係数・収束判定は不変。
 //    - residual_l2(): √(Σ_c V_c·(R_c/V_c)²)（workspace.cpp:137-156 と同じ重み）。
 //      residual_cells() を再利用するため L2 の数式・丸め順は不変。
 //    - residual_cells() / net_boundary_flux_sum(): 診断・検証専用のアクセサ。
 //      前者はセル別残差、後者は境界面流束の符号付き合計（内部面は寄与しない）。
 //      両者は face_flux_at()（prepare() 後の凍結係数から 1 面の流束を計算）を共有する。
+//      accumulate_residual() は step() と residual_cells() の共通経路で、
+//      LU-SGS が解く線形系残差はこの 2 次残差の符号反転とビット一致する。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2 / Task 3
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
@@ -157,7 +162,6 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   face_coef_.assign(faces_.size(), 0.0);
   face_ext_.assign(faces_.size(), 0.0);
   face_bc_.assign(faces_.size(), 0.0);
-  bc_rhs_.assign(nc, 0.0);
   off_coef_.resize(nc);
   lam_off_.resize(nc);
   for (std::size_t c = 0; c < nc; ++c) {
@@ -177,7 +181,6 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   face_conv_corr_.assign(faces_.size(), 0.0);
   phi_L_.assign(faces_.size(), 0.0);
   phi_R_.assign(faces_.size(), 0.0);
-  deferred_rhs_.assign(nc, 0.0);
 }
 
 std::size_t ScalarTransport::stencil_index(long long cell, long long other) const {
@@ -260,7 +263,6 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
       face_bc_[ci] = flag;
     }
   }
-  std::fill(bc_rhs_.begin(), bc_rhs_.end(), 0.0);
 
   // 面ループ 1 本: 対流・拡散係数、dt 分母、ヤコビアンのオフ要素を同時に溜める。
   // ループ内には find()・文字列比較・if 分岐が無い（BC は上流で解決済み）。
@@ -304,8 +306,8 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
 
     diag_spatial_[o] += conv_o + diff_coef;
     off_coef_[o][f.owner_k] += conv_e - diff_coef;
-    // 登録済み境界の ext 既知流束は RHS へ。内部・preserve は係数 0 で無影響。
-    bc_rhs_[o] += (diff_coef - conv_e) * (1.0 - a) * h * face_ext_[fi];
+    // 登録済み境界の ext 既知流束は face_ext_ に残し、face_flux_at() 経由で
+    // 2 次残差（＝増分量系の右辺）へ入る。内部・preserve は係数 0 で無影響。
 
     diag_spatial_[n] += a * (-conv_e + diff_coef);
     off_coef_[n][f.neighbour_k] += a * (-conv_o - diff_coef);
@@ -329,7 +331,6 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   // ΔF = F2_conv − F1_conv（拡散項は 1 次のまま変更しない）。
   //   F1_conv = conv_o·φ_o + conv_e·other
   //   F2_conv = wpos·phi_L + wneg·phi_R
-  std::fill(deferred_rhs_.begin(), deferred_rhs_.end(), 0.0);
   for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
     const FaceConn& f = faces_[fi];
     const std::size_t o = static_cast<std::size_t>(f.owner);
@@ -348,16 +349,17 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     face_conv_corr_[fi] = df;
 
     // 符号導出（陰行列は 1 次作用素 A1 のまま、ΔF は既知値として右辺へ）:
-    // 空間残差 R_c = Σ_f σ_{c,f} F_f + V_c(Λ_c φ_c − s_c),
-    //   σ_{c,f} = +1 (owner) / −a (neighbour)。
-    // 陰 Euler の 1 次系は A1_lin(φ) − bc_rhs + VΛφ − V s = 0（固定点）を解く。
-    // 右辺へ corr を加えると固定点は A1(φ) + VΛφ − V s = corr を満たす
-    // （A1 = A1_lin − bc_rhs は 1 次流束の完全な線形作用素）。
-    // 2 次離散の解 A2(φ) + VΛφ − V s = 0 は A2 = A1 + Σ_f σ_f ΔF なので、
-    //   corr = −Σ_f σ_{c,f} ΔF_f を選べばよい。すなわち
-    //   owner: −ΔF、neighbour: +a·ΔF（bc_rhs と同じセル集計経路で右辺へ加える）。
-    deferred_rhs_[o] += -df;
-    deferred_rhs_[n] += a * df;
+    // 補正込み 2 次残差 R₂,c = Σ_f σ_{c,f} F2_f + V_c(Λ_c φ_c − s_c),
+    //   σ_{c,f} = +1 (owner) / −a (neighbour)、F2 = F1 + ΔF。
+    // 陰 Euler の増分量形が解く線形系は A·Δφ = rhs − Aφ_old で、
+    //   A = V/dt + A1 + VΛ + Lλ、Lλφ = ½Σ_f λ_f(φ_o − φ_nb) は対角安定化。
+    //   旧絶対値形では Lλ と因子分解誤差 LD⁻¹U が固定点に残ったが、増分量形では
+    //   rhs = Aφ − R₂ として暗黙に定義され、R = rhs − Aφ = −R₂ になる
+    //   （R = 0 ⇒ Δφ = 0 ⇒ 場は動かない）。Lλ は右辺の Aφ 側に含まれるため
+    //   明示的なラグ配列は不要で、安定化だけを陰行列へ残せる。
+    // ΔF は face_conv_corr_ として face_flux_at() → accumulate_residual() → −R₂
+    // の 1 本の経路で右辺へ載る。owner +ΔF / neighbour −a·ΔF の符号は
+    // 残差の σ_{c,f} = +1 / −a と一致し、右辺と残差の両方に同じ補正が入る。
   }
 
   // 源項のモデル選択はループ外で 1 回だけ解決する（ループ内は evaluate のみ）。
@@ -377,17 +379,17 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   }
 }
 
-// diag と rhs は役割が異なり、計画書 Task 2 固定の並びを維持する。
+// 陰行列 A = D − lower − upper のみを組み立てる。右辺は残差アクセサから得るため、
+// ここでは phi も rhs も受け取らない（Task 6b で増分量形へ変更）。
+// lower / upper は前進・後退で役割が異なるが同一型なので誤 swap を明示的に抑制する。
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-void ScalarTransport::assemble_system(std::span<const double> phi,
-                                      std::vector<double>& diag, std::vector<double>& rhs,
+void ScalarTransport::assemble_system(std::vector<double>& diag,
                                       std::vector<std::vector<double>>& lower,
                                       std::vector<std::vector<double>>& upper) {
   const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
   for (std::size_t c = 0; c < nc; ++c) {
     const double vol = mesh_.cell_volume[c];
     const double inv_dt = 1.0 / dt_c_[c];
-    rhs[c] = vol * inv_dt * phi[c] + vol * s_src_[c] + bc_rhs_[c] + deferred_rhs_[c];
     // 陰 Euler の時間項 V/dt を対角へ入れる（lusgs_integrator の cell_diag_add 相当）。
     diag[c] = vol * inv_dt + diag_spatial_[c] + vol * lam_src_[c] + 0.5 * lam_sum_[c];
     const std::size_t n = stencils_[c].neighbours.size();
@@ -410,12 +412,16 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
   validate_inputs(field, prim, mu_mol);
   prepare(field, prim, mu_mol, spec);
   const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
-  std::vector<double> diag(nc), rhs(nc);
+  std::vector<double> diag(nc), residual(nc);
   std::vector<std::vector<double>> lower(nc), upper(nc);
-  assemble_system(field.scalar(0), diag, rhs, lower, upper);
+  assemble_system(diag, lower, upper);
+  // 線形系残差 R = rhs − Aφ は補正込み 2 次残差の符号反転（−R₂）。
+  // residual_cells() と同じ accumulate_residual() 経路なのでビット単位で一致する。
+  accumulate_residual(field.scalar(0), residual);
+  for (double& value : residual) value = -value;
   // 1 sweep 固定。旧 line_sweeps>=2 は前進・後退とも前 sweep の解を読まないため
   // 数学的に no-op（2 回目以降は 1 回目と同一）で、API から削除した（5 章 Step 6）。
-  sgs_.solve(diag, rhs, lower, upper, field.scalar(0), 1);
+  sgs_.solve(diag, residual, lower, upper, field.scalar(0), 1);
   // クリップ発動数を既存 clip_min に対して非分岐で計測する（D4: クリップ形は 1 種類のみ）。
   // ブール加算なのでセルループ内に if 分岐を置かない。値は書き換えず、解への影響はない。
   std::size_t clipped = 0;
@@ -448,14 +454,10 @@ double ScalarTransport::face_flux_at(std::size_t fi, std::span<const double> phi
          face_conv_corr_[fi];
 }
 
-std::vector<double> ScalarTransport::residual_cells(const TurbField& field,
-                                                 std::span<const Primitive> prim,
-                                                 std::span<const double> mu_mol) const {
-  const ScalarTransportSpec default_spec;
-  prepare(field, prim, mu_mol, default_spec);
+void ScalarTransport::accumulate_residual(std::span<const double> phi,
+                                          std::span<double> residual) const {
   const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
-  const std::span<const double> phi = field.scalar(0);
-  std::vector<double> residual(nc, 0.0);
+  std::fill(residual.begin(), residual.end(), 0.0);
 
   // 面ループ 1 本: 準備済みの凍結係数から空間残差を組み立てる。
   // prepare() と同じ分岐なしの係数で、内部・BC 境界・preserve を扱う。
@@ -469,6 +471,15 @@ std::vector<double> ScalarTransport::residual_cells(const TurbField& field,
     const double vol = mesh_.cell_volume[c];
     residual[c] += vol * (lam_src_[c] * phi[c] - s_src_[c]);
   }
+}
+
+std::vector<double> ScalarTransport::residual_cells(const TurbField& field,
+                                                 std::span<const Primitive> prim,
+                                                 std::span<const double> mu_mol) const {
+  const ScalarTransportSpec default_spec;
+  prepare(field, prim, mu_mol, default_spec);
+  std::vector<double> residual(static_cast<std::size_t>(mesh_.n_cells), 0.0);
+  accumulate_residual(field.scalar(0), residual);
   return residual;
 }
 

@@ -516,6 +516,9 @@ ls results/S6/diverge_check/fig/*.png | wc -l
   2. 前進スイープが上側隣接の現行値を読む真の Gauss-Seidel 形へ書き換えると、1 sweep 目の更新そのものが変わり、`s6_turb_transport_gate` / `s6_sa_gate` の対流依存リテラル（Task 4 が対象とする 36 ケース）を書き換える必要が生じる。次数測定の基準がまだ固まっていない段階で離散の挙動を変えるのは避ける。
 - 変更: `ScalarTransportSpec` から `line_sweeps` を削除し、`ScalarTransport::step` は `sgs_.solve(..., 1)` を固定で呼ぶ。`sweeps<1` の入口ガードは部品側 `ScalarLineSgs::solve` に残し、`s6_sa_gate` の入力ガードケースは同部品の直接呼び出しへ移行した（ケース数・合否は不変）。
 - 検証: `ctest` **14/14**、`s6_turb_transport_gate` **20/20**、`s6_sa_gate` **15/15**。`line_sgs_diag_dominant` の計数も不変。
+- **Task 6b での方針転回**: 上記は「1 sweep のまま離散を変えない」という当時の判断だったが、
+  MMS レビューで絶対値形の不動点が残差零と一致しない製品欠陥が確定したため、
+  **1 sweep 固定は維持したまま増分量形へ変更**した（5.10 節）。`sweeps>=2` を復活させてはいない。
 
 ### 回帰検査（Step 1・2）
 - `bash programs/tools/scripts/build.sh`: OK
@@ -926,6 +929,11 @@ R₂(φ) + ½ Σ_f λ_f (φ_o − φ_nb) = 0
 `residual_cells()` が厳密に 0 であるにもかかわらず、`step()` を 1 回適用すると
 φ が約 0.62 へ飛び残差 L2 が 383 まで上昇した（一時的なログ計測のみで製品コードは復元済み）。
 
+  **訂正（Task 6b・2026-11-24）**: 上の不動点条件はラグ項だけを挙げていたが、実際には
+  因子分解誤差 `L D⁻¹ U φ` も残る（正しくは `R₂ + ½Σλ_f(φ_o−φ_nb) + L D⁻¹ U φ = 0`）。
+  検証ファイル内 Newton–GMRES を選んだ直接の理由は「製品コードを触らなかったこと」だが、
+  製品 `step()` の欠陥の証拠としても扱う。製品側の修正と再実測は **5.10 節**。
+
 このため検証ファイル内に行列を明示しない Newton–GMRES（有限差分 Jv・
 Krylov 20・再起動 2 回）を置き、公開 API `residual_cells()` が返す 2 次空間残差そのものを零にした。
 平均流は解かず、`prim` は製造速度場のまま凍結する。
@@ -992,3 +1000,155 @@ Ruling 7 により、クリップカウンタは全格子で 0 である。
   `test_python.sh -q` は 130 passed / 3 failed（既知の `test_checksums_format.py` 3 件のみ）、
   新規 `.cpp` の clang-tidy 新規指摘 0 件、混入走査 0 件。
 - `git diff --stat` で `src/`, `include/`, `main/` が空であることを確認した。
+
+## 2026-11-24: 5 章 Task 6b — スカラー LU-SGS の不動点が残差零と一致するようにする
+
+### 5.10.1 確定した欠陥と選んだ修正方針
+
+`ScalarLineSgs::solve` が `x_star` を零初期化して絶対値 `(D−L)x*=rhs`・`(D−U)x=Dx*`
+を解いていたため、陰行列 `A = D − lower − upper` に対する反復演算子は
+`B = (D−U)⁻¹D(D−L)⁻¹` となり、不動点は
+
+```
+rhs − Aφ = L D⁻¹ U φ    ⇔    R₂ + ½Σλ_f(φ_o−φ_nb) + L D⁻¹ U φ = 0
+```
+
+を満たした。**ラグ項と因子分解誤差の両方**が残差零 `R₂ = 0` と一致しない。
+レビューのプローブでは一様 ν̂≡2・一様速度・源なし・全 patch Dirichlet 2 で
+`residual_l2 = 0` なのに 1 回の `step()` で φ が 0.627922〜1.762398 へ動き、
+1001 回後も残差 L2 = 3.73e2 の非一様な誤固定点へ収束していた。
+
+| 候補 | 評価 | 採用 |
+|---|---|---|
+| 1. 増分量 LU-SGS（`(D−L)Δ*=R`、`(D−U)Δ=DΔ*`、`x+=Δ`） | `R=0 ⇒ Δ*=Δ=0` が構造的に成り立つ。ステンシル・1 sweep 固定・係数配列はそのまま。`R` を `−R₂` にすればラグ項も消える | **採用** |
+| 2. 前進右辺へ `U φⁿ` を載せる絶対値形 | 因子分解誤差は軽減しても、陰行列に残した `½Σλ` のラグと `L D⁻¹ U` の両方が依然として固定点に残る。1 sweep では消せない | 不採用 |
+| 3. 対称 Gauss-Seidel（前進＋後退を 1 組） | 同じくラグの打消しが必要。さらに既存 `line_sgs_diag_dominant` は「片側（下三角のみ／上三角のみ）の 1 スイープで厳密解」を検査しており、SGS にすると下三角側の後退が解を壊す。期待値を根拠なく書き換えることになる | 不採用 |
+
+採用した形では、`step()` が `assemble_system()` から得る `diag` / `lower` / `upper` で
+`A = D − lower − upper` を定義し、`accumulate_residual()`（＝`residual_cells()` と同じ経路）
+が返す補正込み 2 次残差の符号反転 `R = −R₂` をそのままソルバへ渡す。
+`R = 0` なら前進・後退の増分は厳密に 0 で `x` は 1 ビットも動かない。逆に増分が 0 なら
+`(D−U)Δ = DΔ*` と `diag > 0` より `Δ* = 0`、したがって `R = (D−L)Δ* = 0` なので
+**不動点集合は `R = 0`、すなわち `R₂ = 0` と完全一致する**。
+
+**陰行列の定義は変更していない**。Task 3 の「陰行列は 1 次上流のまま（安定性の主張）」は
+維持し、`diag = V/dt + diag_spatial + VΛ + 0.5·lam_sum`、`lu = 0.5·lam_off − off_coef` は
+従前どおり。3 章で発散を抑えた `½Σλ` の対角安定化も陰行列へ残したままである。
+妥当性は「右辺側の `Aφ` に同じラグが含まれるため定常条件では打ち消し合う」ことによる。
+すなわち暗黙の右辺は `rhs = V/dt·φ + V·s + bc + deferred + ½Σλ(φ_o−φ_nb)` であり、
+`R = rhs − Aφ = −R₂` になる。陰行列から `½Σλ` を落とす案は 3 章の発散回帰
+（`convective_uniform_flow_bounded`）を再導入するため採らなかった。
+
+deferred correction の整合も保つ。`ΔF = F2_conv − F1_conv` は
+`face_conv_corr_ → face_flux_at() → accumulate_residual() → R₂ → −R₂` の 1 本の経路で
+右辺と残差の両方へ同じ符号で載る（owner `+ΔF` / neighbour `−a·ΔF`）。
+旧 `bc_rhs_` / `deferred_rhs_` は右辺配列を廃止したことで参照箇所が消えたため削除し、
+コメントを上記の経路に合わせて訂正した（Task 3 の「固定点で F2+拡散+源項=0」という
+主張は、増分量形になった今は実際に成立する）。
+
+### 5.10.2 TDD 証拠（RED → GREEN）
+
+新 Gate 2 本を先に追加し、製品コードを触る前に RED を保存した。
+
+RED（自己参照を避けた 2 ケース）:
+```
+$ bash programs/tools/scripts/build.sh
+$ ./build/s6_turb_transport_gate
+  uniform step: residual max=3.5527136788005009e-15 phi drift max=0.63696141258089245 min=1.3630385874191076 max=1.8492983399705096
+FAIL ...:879: drift < 1.0e-12
+  nonuniform steady residual max=0
+  nonuniform step: phi drift max=0.90095392947637176 min=1.3364726606958088 max=1.8645420516251292
+FAIL ...:940: drift < 1.0e-12
+```
+（非一様側の RED は一様側のチェックを一時的に無効にして取得し、その後ソースを復元した。）
+
+GREEN（最終実測）:
+```
+$ bash programs/tools/scripts/build.sh
+$ ./build/s6_turb_transport_gate
+  uniform step: residual max=3.5527136788005009e-15 phi drift max=0 min=2 max=2
+  step_uniform_zero_residual_no_drift: PASS
+  nonuniform steady residual max=0
+  nonuniform step: phi drift max=0 min=2.0550347222222221 max=2.3508680555555554
+  step_nonuniform_zero_residual_no_drift: PASS
+s6_turb_transport_gate: ALL PASS   (22/22)
+```
+
+| 新 Gate ケース | 離散残差（step 前） | `step()` 前後の場の最大変化 | 合否 |
+|---|---|---|---|
+| `step_uniform_zero_residual_no_drift` | 3.5527136788005009e-15 | **0（ビット一致）** | PASS |
+| `step_nonuniform_zero_residual_no_drift` | 0 | **0（ビット一致）** | PASS |
+
+非一様ケースは既知の二次場 `ν̂ = 2 + 0.25x + 0.15y + 0.1(x²−y²)` に対し、
+「源を置かない離散残差 `R_c/V_c` をそのまま明示源として保持する」離散製造源を使う。
+場 → 源 の一方向の構成であり、`transport` の写像から不動点を逆算する自己参照はない。
+一様ケースでは消えるラグ項と因子分解誤差を、このケースで同時に捕まえている。
+
+### 5.10.3 既存 Gate リテラル変更のトリアージ
+
+「数値をいじって既存 Gate を合わせる」ことはしていない。変更はすべて
+solver 意味変更に伴う**意図的な経路値の変化**として実測根拠を添える。
+
+| Gate / ケース | 項目 | 旧値 | 新値 | 根拠 |
+|---|---|---|---|---|
+| `s6_scalar_recon_gate` / `deferred_correction_zero_for_first_order_part` | 12 セル固定スナップショット（アサーション） | 下記表 | 下記表 | 1 次明示注入の 1 ステップ経路値。増分量形＋ラグ打消しにより経路が変わったため、実測値を新基準として固定。ΔF=0 という検証対象（1 次部品の注入）自体は不変 |
+| `s6_turb_transport_gate` / `coupled_test_model_converges` | 印刷値のみ（合否は残差単調減少・`converged`） | `4.4586007277009971e-10 8.9701392016320555e-22 1.804678129224695e-33` | `0.01110329806912403 5.2098832827261711e-07 2.4458560352269583e-11` | 同上の solver 変更。合否条件のリテラル（`transport_rel_tol=1e-3` 等）は未変更で、単調減少・収束は継続 |
+| `s6_turb_transport_gate` / `convective_uniform_flow_bounded` | 印刷値のみ（合否は `worst <= 0.045`） | `0.026642638183439156` | `0.030747737738250173` | 同上。上限 0.045 は変更せず、実測は内側 |
+| その他（`line_sgs_diag_dominant`、`s6_sa_gate` 全件、1 次減衰ケース等） | — | — | — | **変更なし**。対角優位ケースの残差は 0 のまま、16/16 PASS |
+
+`deferred_correction_zero_for_first_order_part` のスナップショット（セル 0〜11）:
+
+| セル | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| 旧 | 1.2748254995647954 | 1.0091581607178406 | 1.1667848813641484 | 1.3350019481711075 | 1.7879127247501034 | 1.4272581601290528 |
+| 新 | 1.8212766581824342 | 2.1035204491468682 | 2.5100825735958692 | 2.8761047780903732 | 3.3067108890694414 | 3.6831398228752739 |
+
+| セル | 6 | 7 | 8 | 9 | 10 | 11 |
+|---|---|---|---|---|---|---|
+| 旧 | 1.5748984730129205 | 1.8123878248407308 | 2.4577083841084160 | 2.1102935107980305 | 2.2698127048192362 | 2.5736549012262384 |
+| 新 | 4.1053363204086706 | 4.5003176665723315 | 4.8172300136824120 | 5.2308566372996781 | 5.6540908026367172 | 6.0552474994856977 |
+
+旧値は 5.4 節の Task 5 スナップショットと同一。経路値が変わっても
+`default_reconstruction_is_second_order_bitwise` の「既定と明示 2 次のビット一致」および
+「1 次明示との差」（実測 `default vs first-order max gap = 0.00040475308232035268`）は成立した。
+
+### 5.10.4 実機スモーク再測（改善しなかった事実を含む）
+
+コマンド: `./build/flat_plate_main --nx 48 --ny 24 --steps 100 --turb sa`
+
+| 項目 | Task 5 実測 | Task 6b 実測 | 判定 |
+|---|---|---|---|
+| 終了コード | 0 | 0 | 不変 |
+| 外側反復数 | 20 | 20 | 不変 |
+| 最終輸送残差 L2 | 1.4645138e-03 | **0.15626664** | **悪化（約 107 倍）。改善していない** |
+| converged | false | false | 不変（上限到達を pass にしていない） |
+| 平均流 steps / final_res | 100 / 1244.6983 | 100 / 4295.0483 | 変化（μ_t 分布の変化に伴う） |
+| クリップ（直近 / 累計 / 発動 step 数） | 244 / 91136 / 396 | **0 / 0 / 0** | 改善（桁落ち由来の微小負値が消えた） |
+| μ_t 範囲 | 0 〜 3.7845287e-06 | 1.1614306e-10 〜 0.00076557027 | 有限・非負を維持 |
+| 有限性 | 発散・NaN なし | 発散・NaN なし | 不変 |
+
+**解釈**: 不正な固定点へ収束して大量の微小負 ν̂ をクリップしていた状態は解消し、
+クリップ発動は 0 になった。しかし 400 transport step（20 outer × 20 step）時点の
+輸送残差は 1.46e-03 から 0.156 へ上昇し、**収束は改善しなかった**。
+旧残差は「誤った不動点への収束」だったため単純な良し悪しの比較はできないが、
+数値をいじって見かけを合わせてはいない。この事実と `converged=false` は
+Task 8（ZPG 平板・連成収束）に引き継ぐ未解決事項として記録する。
+criteria・収束判定・外側反復制御・クリップ形（D4 の 1 種類のみ）は一切変更していない。
+
+層流既定出力は `diff /tmp/opencode/s6acq/fp_laminar_before_ch5.txt <new>` が
+終了コード 0・差分 0 行でビット一致（平均流 5×5 離散・`ViscousTerm`・
+`EquationSystem`・`ResidualWorkspace` は無変更）。
+
+### 5.10.5 検査結果（最終）
+
+- `bash programs/tools/scripts/build.sh`: 成功
+- `./build/s6_scalar_recon_gate`: **17/17 ALL PASS**
+- `./build/s6_turb_transport_gate`: **22/22 ALL PASS**（新 2 本を含む）
+- `./build/s6_sa_gate`: **16/16 ALL PASS**
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **15/15 PASS**
+- `bash programs/tools/scripts/test_python.sh -q`: **130 passed / 3 failed**
+  （既知の `programs/tools/test_checksums_format.py` 3 件のみ。テストは書き換えていない）
+- 変更した 4 つの `.cpp` の clang-tidy: exit 0、新規指摘 0 件
+  （既存 `state.hpp` の warning のみ）
+- 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更 6 ファイル>`: 指摘 0 件
+- `git status`: `datasets/`・`results/`・`.superpowers/` は登録していない（`git add -f` 不使用）

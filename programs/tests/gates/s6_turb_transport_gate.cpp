@@ -20,6 +20,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rans/bc/boundary_condition.hpp"
@@ -147,6 +148,34 @@ double reference_dt_c(const rans::Mesh& mesh, const rans::Primitive& w, double n
   return cfl * mesh.cell_volume[0] / denom;
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
+
+// [Task 6b] 全 patch へ同じ外部値を与える Dirichlet BC。所与の値しかしないため、
+// 輸送の写像から場を逆算する自己参照が入らない。
+class ConstantDirichletBc final : public rans::TurbBc {
+ public:
+  explicit ConstantDirichletBc(double value) : value_(value) {}
+  double face_value(double, double) const override { return value_; }
+
+ private:
+  double value_;
+};
+
+// [Task 6b] セルごとに固定された明示源。残差プローブで得た離散残差を V_c で割った
+// 値（離散製造源）を保持するだけであり、LU-SGS の不動点は使わない。
+class PerCellSource final : public rans::TransportSource {
+ public:
+  explicit PerCellSource(std::vector<double> values) : values_(std::move(values)) {}
+  // s_out と d_implicit_out は役割が異なる（陰係数は 0 = 安定化のみを使う）。
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+  void evaluate(const rans::TransportCellContext& ctx, double& s_out,
+                double& d_implicit_out) const override {
+    s_out = values_[static_cast<std::size_t>(ctx.cell)];
+    d_implicit_out = 0.0;
+  }
+
+ private:
+  std::vector<double> values_;
+};
 
 // 減衰源項: s = 0、破壊項の陰係数だけを返すテスト用部品。
 class DecaySource final : public rans::TransportSource {
@@ -806,6 +835,110 @@ int main(int argc, char** argv) {
       GATE_CHECK(std::isfinite(worst));
       GATE_CHECK(worst <= 0.03 * 1.5);
       report("convective_uniform_flow_bounded");
+    }
+
+    // 20. [Task 6b] 一様 ν̂ ≡ 2・一様速度・源なし・全 patch Dirichlet 2 で
+    //     residual_cells() が零なら、step() は場を機械精度で動かしてはならない。
+    //     Task 6 レビューで実測した「残差零なのに 1 step で ν̂ が飛ぶ」欠陥の RED ケース。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      TurbBcSet bc;
+      for (const char* name : {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}) {
+        bc.add(name, std::make_unique<ConstantDirichletBc>(2.0));
+      }
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bc);
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 2.0);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.5);
+      const std::vector<double> mu_mol(nc, 0.7);
+
+      const auto res = transport.residual_cells(field, prim, mu_mol);
+      double res_max = 0.0;
+      for (double r : res) res_max = std::max(res_max, std::abs(r));
+      GATE_CHECK(res_max < 1.0e-12);  // まず離散残差が零であることを確認する
+
+      const std::vector<double> before(field.scalar(0).begin(), field.scalar(0).end());
+      const ScalarTransportSpec spec;
+      transport.step(field, prim, mu_mol, spec);
+      double drift = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        drift = std::max(drift, std::abs(field.scalar(0)[c] - before[c]));
+      }
+      std::cout << std::setprecision(17)
+                << "  uniform step: residual max=" << res_max
+                << " phi drift max=" << drift << " min="
+                << *std::min_element(field.scalar(0).begin(), field.scalar(0).end())
+                << " max="
+                << *std::max_element(field.scalar(0).begin(), field.scalar(0).end()) << '\n';
+      GATE_CHECK(drift < 1.0e-12);  // 残差自体が 3.6e-15 なので機械精度の不変を要求
+      report("step_uniform_zero_residual_no_drift");
+    }
+
+    // 21. [Task 6b] 非一様な既知解へ「その離散残差を打ち消す製造源」を足した
+    //     定常場でも step() が動かないこと。場は既知の二次関数で、源は離散残差
+    //     R_c/V_c をそのまま保持するだけ（輸送の写像から不動点を逆算しない）。
+    //     一様場では消える ½Σλ_f(φ_o−φ_nb) と LD⁻¹U φ を同時に捕まえるケース。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 3, .nz = 1,
+                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      TurbBcSet bc;
+      for (const char* name : {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}) {
+        bc.add(name, std::make_unique<ConstantDirichletBc>(2.0));
+      }
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bc);
+      TurbField field;
+      field.resize(nc, 1);
+      auto phi = field.scalar(0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double x = mesh.cell_centroid[3 * c];
+        const double y = mesh.cell_centroid[3 * c + 1];
+        phi[c] = 2.0 + 0.25 * x + 0.15 * y + 0.1 * (x * x - y * y);
+      }
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.3);
+      const std::vector<double> mu_mol(nc, 0.1);
+
+      const auto phi_min = *std::min_element(phi.begin(), phi.end());
+      const auto phi_max = *std::max_element(phi.begin(), phi.end());
+      GATE_CHECK(phi_max - phi_min > 0.1);  // 一様ケースと区別できる非一様性
+
+      // 源を置く前の離散残差から製造源を作る（既知場 → 源 の一方向のみ）。
+      const auto res0 = transport.residual_cells(field, prim, mu_mol);
+      std::vector<double> extra(nc, 0.0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        extra[c] = res0[c] / mesh.cell_volume[c];
+      }
+      PerCellSource source(extra);
+      transport.set_source(&source);
+      const auto res = transport.residual_cells(field, prim, mu_mol);
+      double res_max = 0.0;
+      for (double r : res) res_max = std::max(res_max, std::abs(r));
+      std::cout << std::setprecision(17)
+                << "  nonuniform steady residual max=" << res_max << '\n';
+      GATE_CHECK(res_max < 1.0e-12);
+
+      const std::vector<double> before(phi.begin(), phi.end());
+      const ScalarTransportSpec spec;
+      transport.step(field, prim, mu_mol, spec);
+      double drift = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        drift = std::max(drift, std::abs(phi[c] - before[c]));
+      }
+      std::cout << std::setprecision(17)
+                << "  nonuniform step: phi drift max=" << drift << " min="
+                << *std::min_element(phi.begin(), phi.end()) << " max="
+                << *std::max_element(phi.begin(), phi.end()) << '\n';
+      GATE_CHECK(drift < 1.0e-12);
+      report("step_nonuniform_zero_residual_no_drift");
     }
 
     if (!json_path.empty()) write_json(json_path, g_linear_gradient_worst);

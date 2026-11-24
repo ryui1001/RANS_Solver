@@ -14,6 +14,10 @@
 //      dt_c = cfl·V_c / (Σ_f |ū_f·ΔS_f| + Σ_f (ν_f+ν̂_f)/σ·A_f/(d_o+d_n))、
 //      陰行列は 1 次上流の線形化のまま、対流の 2 次差分は deferred correction
 //      ΔF = F2_conv − F1_conv として既知値（現反復の場から計算）で右辺へ載せる。
+//      step() は増分量 LU-SGS を使う。陰行列へ入れた対角安定化 ½Σλ は、
+//      右辺を rhs = Aφ − R₂ と暗黙に定義することで同じラグ項 ½Σλ(φ_o−φ_nb)
+//      が打ち消され、線形系残差 R = rhs−Aφ は補正込み 2 次残差の −R₂ になる。
+//      R=0 なら増分は厳密に零。
 //      拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
 //      LS 勾配は源項の |∇ν̂|² と再構成の両方で使う。step 後に clip_min(0)（D4）。
 //      クリップ発動数は step 末にブール加算で計測するだけ（解への影響なし・D4 は 1 形のみ）。
@@ -123,15 +127,19 @@ class ScalarTransport {
 
   // 診断アクセサと残差組み立てで共有する 1 面の流束（prepare() 後の凍結係数を読む）。
   double face_flux_at(std::size_t face_index, std::span<const double> phi) const;
+  // prepare() 済みの凍結係数から補正込み 2 次残差を cell 別に溜める。
+  // step() と residual_cells() が同じ経路を通るため、LU-SGS へ渡す残差は
+  // 診断アクセサの値とビット単位で一致する（prepare() の再呼び出しはしない）。
+  void accumulate_residual(std::span<const double> phi, std::span<double> residual) const;
 
   std::size_t stencil_index(long long cell, long long other) const;
   void validate_inputs(const TurbField& field, std::span<const Primitive> prim,
                        std::span<const double> mu_mol) const;
   void prepare(const TurbField& field, std::span<const Primitive> prim,
                std::span<const double> mu_mol, const ScalarTransportSpec& spec) const;
-  // NOLINTBEGIN(bugprone-easily-swappable-parameters): diag/rhs は役割が異なる
-  void assemble_system(std::span<const double> phi, std::vector<double>& diag,
-                       std::vector<double>& rhs, std::vector<std::vector<double>>& lower,
+  // 陰行列 A = D − lower − upper のみを組み立てる（右辺は残差アクセサから得る）。
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters): lower/upper は前進・後退で別役割
+  void assemble_system(std::vector<double>& diag, std::vector<std::vector<double>>& lower,
                        std::vector<std::vector<double>>& upper);
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
@@ -164,7 +172,6 @@ class ScalarTransport {
   // 境界面の BC 解決結果（prepare() で 1 回だけ更新、面ループ内では読むだけ）。
   mutable std::vector<double> face_ext_;      // 外部 ν̂。未登録 patch は owner 値。
   mutable std::vector<double> face_bc_;       // BC 登録面 = 1、内部・preserve = 0。
-  mutable std::vector<double> bc_rhs_;        // BC 由来の既知流束（セル主）。
   std::vector<std::size_t> bnd_face_conn_;    // mesh 面 ID → faces_ 添字（境界面のみ）。
   mutable std::vector<double> u_scalar_;
   mutable std::vector<double> v_scalar_;
@@ -179,8 +186,7 @@ class ScalarTransport {
   mutable std::vector<double> face_conv_corr_;
   mutable std::vector<double> phi_L_;
   mutable std::vector<double> phi_R_;
-  // 線形系右辺への ΔF セル集計（陰行列は不変、既知値として明示的に加える）。
-  mutable std::vector<double> deferred_rhs_;
+  // ΔF は face_conv_corr_ から残差経由で右辺へ載るため、独立した RHS 配列は持たない。
   // クリップ発動数の診断カウンタ（step 末尾で更新するだけ）。
   std::size_t clip_cells_last_step_ = 0;
   std::size_t clip_cells_total_ = 0;
