@@ -101,13 +101,61 @@ bool m5_solve(const M5& a_in, const double* b_in, double* x) {
 }
 
 bool m5_inverse(const M5& a, M5& inv) {
-  double col[5];
-  for (int k = 0; k < 5; ++k) {
-    double e[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
-    e[k] = 1.0;
-    if (!m5_solve(a, e, col)) return false;
+  // 単一のガウス消去パスで逆行列を生成する。m5_solve と同一の演算列
+  // （ピボット選択・行交換・前進消去・後退代入）を保ち、結果はビット一致である。
+  // 5 本の右辺ベクトル（単位ベクトル e_k）は消去フェーズ中に同時に伝播させる。
+  M5 elim = a;
+  double rhs[5][5]{};
+  for (int k = 0; k < 5; ++k) rhs[static_cast<std::size_t>(k)]
+                                   [static_cast<std::size_t>(k)] = 1.0;
+
+  for (int col = 0; col < 5; ++col) {
+    int piv = col;
+    double best = std::fabs(elim[static_cast<std::size_t>(col * 5 + col)]);
+    for (int r = col + 1; r < 5; ++r) {
+      const double v = std::fabs(elim[static_cast<std::size_t>(r * 5 + col)]);
+      if (v > best) {
+        best = v;
+        piv = r;
+      }
+    }
+    if (!(best > 0.0)) return false;
+    if (piv != col) {
+      for (int k = 0; k < 5; ++k) {
+        std::swap(elim[static_cast<std::size_t>(col * 5 + k)],
+                  elim[static_cast<std::size_t>(piv * 5 + k)]);
+      }
+      for (int j = 0; j < 5; ++j) {
+        std::swap(rhs[static_cast<std::size_t>(j)][static_cast<std::size_t>(col)],
+                  rhs[static_cast<std::size_t>(j)][static_cast<std::size_t>(piv)]);
+      }
+    }
+    const double d = elim[static_cast<std::size_t>(col * 5 + col)];
+    for (int r = col + 1; r < 5; ++r) {
+      const double f = elim[static_cast<std::size_t>(r * 5 + col)] / d;
+      if (f == 0.0) continue;
+      for (int k = col; k < 5; ++k) {
+        elim[static_cast<std::size_t>(r * 5 + k)] -=
+            f * elim[static_cast<std::size_t>(col * 5 + k)];
+      }
+      for (int j = 0; j < 5; ++j) {
+        rhs[static_cast<std::size_t>(j)][static_cast<std::size_t>(r)] -=
+            f * rhs[static_cast<std::size_t>(j)][static_cast<std::size_t>(col)];
+      }
+    }
+  }
+
+  for (int j = 0; j < 5; ++j) {
+    double x[5];
+    for (int i = 4; i >= 0; --i) {
+      double s = rhs[static_cast<std::size_t>(j)][static_cast<std::size_t>(i)];
+      for (int k = i + 1; k < 5; ++k) {
+        s -= elim[static_cast<std::size_t>(i * 5 + k)] * x[k];
+      }
+      x[i] = s / elim[static_cast<std::size_t>(i * 5 + i)];
+    }
     for (int r = 0; r < 5; ++r) {
-      inv[static_cast<std::size_t>(r * 5 + k)] = col[r];
+      inv[static_cast<std::size_t>(r * 5 + j)] = x[r];
     }
   }
   return true;
