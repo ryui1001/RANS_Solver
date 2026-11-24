@@ -127,8 +127,13 @@ class BlockJacobiPreconditioner : public ScalarJacobiPreconditioner {
   void apply_raw(std::span<const double> rhs, std::vector<double>& out) const override;
 
  protected:
+  // compute_inverse=false のときは bdiag_inv_ の逆行列計算を省略する。
+  // 逆行列が必要なのは (a) Line-SGS の構造格子で失敗列のフォールバック（bdiag_inv_ を
+  //   手動で計算する）、 (b) 非構造格子の BlockJacobi フォールバック（bdiag_inv_ 全列）
+  // のみ。成功列は line_Bp_inv_ を使うため逆行列は不要で、計算を省略できる。
   void build_block_diags(const Mesh& mesh, const IdealGas& gas,
-                         std::span<const Primitive> prim, double ptc_diag);
+                         std::span<const Primitive> prim, double ptc_diag,
+                         bool compute_inverse = true);
 
   std::vector<M5> bdiag_, bdiag_inv_;
 };

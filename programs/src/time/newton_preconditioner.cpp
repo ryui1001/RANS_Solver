@@ -158,7 +158,8 @@ void NoPreconditioner::apply_scaled(std::span<const double> rhs, std::span<const
 
 void BlockJacobiPreconditioner::build_block_diags(const Mesh& mesh, const IdealGas& gas,
                                                   std::span<const Primitive> prim,
-                                                  double ptc_diag) {
+                                                  double ptc_diag,
+                                                  bool compute_inverse) {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   bdiag_.resize(nc);
   bdiag_inv_.resize(nc);
@@ -200,10 +201,12 @@ void BlockJacobiPreconditioner::build_block_diags(const Mesh& mesh, const IdealG
       }
     }
     bdiag_[c] = dblk;
-    if (!m5_inverse(dblk, bdiag_inv_[c])) {
-      m5_zero(bdiag_inv_[c]);
-      for (int r = 0; r < 5; ++r) {
-        bdiag_inv_[c][static_cast<std::size_t>(r * 5 + r)] = diag_inv_[c];
+    if (compute_inverse) {
+      if (!m5_inverse(dblk, bdiag_inv_[c])) {
+        m5_zero(bdiag_inv_[c]);
+        for (int r = 0; r < 5; ++r) {
+          bdiag_inv_[c][static_cast<std::size_t>(r * 5 + r)] = diag_inv_[c];
+        }
       }
     }
   }

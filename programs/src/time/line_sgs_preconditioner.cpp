@@ -106,8 +106,10 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
                                   const std::vector<double>* kappa_eff,
                                   double ptc_diag) {
   build_scalar_diags(mesh, gas, prim, mu_eff, kappa_eff, ptc_diag);
-  build_block_diags(mesh, gas, prim, ptc_diag);
   ensure_line_cache(mesh);
+  // 構造格子で列分解に成功したセルは line_Bp_inv_ を使うため bdiag_inv_ の逆行列は
+  // 不要。blocks 組立と逆行列計算の分岐は列分解直後に line_ok_ で振り分ける。
+  build_block_diags(mesh, gas, prim, ptc_diag, !structured_ok_);
 
   if (!structured_ok_) {
     line_ok_.clear();
@@ -181,6 +183,21 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
                        [&](long long i) { build_col(static_cast<int>(i)); });
   } else {
     for (int i = 0; i < nx_; ++i) build_col(i);
+  }
+
+  // 列分解に失敗した列（line_ok_[i] == 0）のみ、フォールバック経路で使う bdiag_inv_ を
+  // 計算する（成功列は line_Bp_inv_ を使うため不要）。
+  for (int i = 0; i < nx_; ++i) {
+    if (line_ok_[static_cast<std::size_t>(i)]) continue;
+    for (int j = 0; j < ny_; ++j) {
+      const std::size_t c = static_cast<std::size_t>(i) + unx * static_cast<std::size_t>(j);
+      if (!m5_inverse(bdiag_[c], bdiag_inv_[c])) {
+        m5_zero(bdiag_inv_[c]);
+        for (int r = 0; r < 5; ++r) {
+          bdiag_inv_[c][static_cast<std::size_t>(r * 5 + r)] = diag_inv_[c];
+        }
+      }
+    }
   }
 }
 
