@@ -68,8 +68,17 @@ class NewtonKrylovIntegrator final : public TimeIntegrator {
 
   const NewtonKrylovConfig& config() const { return cfg_; }
   int last_gmres_matvecs() const { return last_gmres_matvecs_; }
+  // run 累計の GMRES matvec 数（restart スキャンなどの性能観測専用。数値経路不変）。
+  long long total_gmres_matvecs() const { return total_gmres_matvecs_; }
   double last_linear_residual() const { return last_lin_res_; }
   double last_cfl_used() const { return prev_cfl_; }
+  // S5.5 前処理スキャン観測（数値経路不変・begin_run でリセット）。
+  int matvecs_max_step() const { return matvecs_max_step_; }
+  double ew_eta_min() const { return ew_eta_min_; }
+  double ew_eta_max() const { return ew_eta_max_; }
+  double ew_eta_median() const;
+  double precond_apply_s() const { return precond_apply_s_; }
+  const NewtonPreconditioner* preconditioner() const { return precond_.get(); }
 
  private:
   NewtonKrylovConfig cfg_;
@@ -85,6 +94,13 @@ class NewtonKrylovIntegrator final : public TimeIntegrator {
   double prev_cfl_ = 0.0;
   double last_lin_res_ = 0.0;
   int last_gmres_matvecs_ = 0;
+  long long total_gmres_matvecs_ = 0;
+  // S5.5 観測: run 中最大 matvec/step・EW eta 分布・前処理 apply 累計時間。
+  int matvecs_max_step_ = 0;
+  std::vector<double> ew_etas_;
+  double ew_eta_min_ = 0.0;
+  double ew_eta_max_ = 0.0;
+  double precond_apply_s_ = 0.0;
 
   std::vector<Primitive> prim_;
   std::vector<double> row_w_, rbase_, b_, dx_, pv_, dxx_, jdx_, pre_scratch_, rp_, rm_;

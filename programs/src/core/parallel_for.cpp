@@ -6,7 +6,8 @@
 //    - parallel_for(begin, end, body): 添字 i ごとに独立データのみ触る前提。
 //      結果はスレッド数に依存しない（呼出順・chunk によらず各 i が 1 回ずつ実行される）。
 //    - max_threads()/set_thread_env(): 解像順 RANS_THREADS > OMP_NUM_THREADS >
-//      OpenMP 既定（アフィニティ考慮）。集約はスレッド数非依存・ビット一致。
+//      min(アフィニティ内物理コア数, kDefaultThreadCap=6) > OpenMP 既定。
+//      集約はスレッド数非依存・ビット一致。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/s5_perf_design.md §5 A5 / §6
 //    - docs/superpowers/plans/2026-11-19-s5-performance.md Task 6
@@ -66,15 +67,23 @@ int physical_cores_in_affinity() {
 
 }  // namespace
 
+// 既定スレッド数の上限（2026-11-20 指定）。本機 24 物理スレッド既定で
+// Blasius acceptance（Newton–KGMRES–LineSGS・128x64 相当）を走らせたところ
+// GMRES 停滞域で step あたり分オーダーへ膨張（基準は taskset で物理 6 コア固定の
+// ≈1 s/step）。中〜小規模問題の GMRES matvec / Line-SGS 列並列は同期オーバヘッドが
+// 優位になるため、明示指定がない既定は物理コア数でも 6 の小さい方に抑える。
+// 高スレッド実行は RANS_THREADS（または OMP_NUM_THREADS）で明示する。
+constexpr int kDefaultThreadCap = 6;
+
 int max_threads() {
-  // 解決順: RANS_THREADS → OMP_NUM_THREADS → アフィニティ内物理コア数 → OpenMP 既定。
-  // 集約規約によりスレッド数はどこでもビット一致なので、既定は並列既定を使う
+  // 解決順: RANS_THREADS → OMP_NUM_THREADS → min(アフィニティ内物理コア数, 6) → OpenMP 既定。
+  // 集約規約によりスレッド数はどこでもビット一致なので、既定変更は数値結果へ影響しない。
   // （明示的に 1 へ戻す場合は RANS_THREADS=1）。
   int n = read_positive_env("RANS_THREADS");
   if (n == 0) n = read_positive_env("OMP_NUM_THREADS");
   if (n == 0) {
     static const int physical = physical_cores_in_affinity();  // 起動時 1 回だけ走査
-    n = physical;
+    if (physical > 0) n = physical < kDefaultThreadCap ? physical : kDefaultThreadCap;
   }
   if (n == 0) {
 #ifdef RANS_HAVE_OPENMP

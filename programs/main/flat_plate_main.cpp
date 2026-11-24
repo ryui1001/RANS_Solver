@@ -37,8 +37,11 @@
 #include "rans/bc/wall_bc.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
+#include "rans/flux/shus_flux.hpp"
+#include "rans/flux/slau_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/io/field_dump.hpp"
 #include "rans/mesh/flat_plate_generator.hpp"
@@ -102,11 +105,11 @@ int main(int argc, char** argv) {
     else if (arg == "--turb") turb_mode = next("--turb");
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
-                   "[--flux roe|rusanov] [--recon upwind4|muscl2|first] "
-                   "[--turb laminar|sa] "
-                    "[--cfl 8.0] [--steps 200] [--outer-iters 20] "
-                    "[--transport-steps 20] [--nx 32] [--ny 24] [--out path] "
-                    "[--field-out stem] [--wall-law-out path]\n";
+                   "[--flux roe|rusanov|ausm|shus|slau] [--recon upwind4|muscl2|first] "
+                   "[--turb laminar|sa] [--cfl 8.0] [--steps 200] "
+                   "[--outer-iters 20] [--transport-steps 20] "
+                   "[--nx 32] [--ny 24] [--out path] [--field-out stem] "
+                   "[--wall-law-out path]\n";
       return 0;
     } else {
       std::cerr << "unknown option: " << arg << "\n";
@@ -156,6 +159,12 @@ int main(int argc, char** argv) {
     flux = std::make_unique<RoeFlux>();
   } else if (flux_mode == "rusanov") {
     flux = std::make_unique<RusanovFlux>();
+  } else if (flux_mode == "ausm") {
+    flux = std::make_unique<AusmFlux>();  // Liou 2006 AUSM+-up（既定係数 Kp=1/4, Ku=3/4, M_coaf=1e-2）
+  } else if (flux_mode == "shus") {
+    flux = std::make_unique<ShusFlux>();  // 嶋・城之内 SHUS（立石論文 Eq.4.12-4.19・パラメータなし）
+  } else if (flux_mode == "slau") {
+    flux = std::make_unique<SlauFlux>();  // Shima-Kitamura 2009 SLAU（SU2 準拠・パラメータなし）
   } else {
     std::cerr << "invalid --flux: " << flux_mode << "\n";
     return 2;

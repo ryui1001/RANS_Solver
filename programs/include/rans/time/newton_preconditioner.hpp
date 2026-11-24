@@ -21,11 +21,20 @@
 
 namespace rans {
 
+// 主流方向の逐次処理方式（S5.5 P3）。既定は現行の対称 Line-GS（ビット一致契約あり）。
+enum class StreamScheme : int { SymmetricLineGS = 0, RedBlackGS = 1 };
+
 struct PrecondOptions {
   double omega = 1.0;
   double diag_mult = 1.0;
   bool low_mach = true;
   double lm_mcut = 0.05;
+  // 主流 x 対称 Line-GS のスイープ数（既定 1＝従来動作・ビット一致）。
+  // >1 では残差評価 A·x（列 y 三重対角 apply + x 結合）を追加で使う SGS 反復になる。
+  int nsweeps = 1;
+  // 主流方式（既定 SymmetricLineGS）。RedBlackGS は x 列を 2 色塗り、同色を列並列で
+  // 求解する TCPGS 系（列内で y 方向は直接解・列間は隣接列の最新値で Gauss-Seidel）。
+  StreamScheme scheme = StreamScheme::SymmetricLineGS;
 };
 
 class NewtonPreconditioner {
@@ -47,6 +56,10 @@ class NewtonPreconditioner {
                             std::vector<double>& scratch) const;
 
   virtual const std::vector<double>& cell_diag() const = 0;
+
+  // 実効設定値の記録用アクセス（S5.5 前処理スキャンの JSON 記録専用。数値経路不変）。
+  virtual PrecondOptions options() const { return {}; }
+  virtual const char* scheme_name() const { return "none"; }
 };
 
 class ScalarJacobiPreconditioner : public NewtonPreconditioner {
@@ -62,6 +75,8 @@ class ScalarJacobiPreconditioner : public NewtonPreconditioner {
   void apply_raw(std::span<const double> rhs, std::vector<double>& out) const override;
 
   const std::vector<double>& cell_diag() const override { return diag_; }
+
+  PrecondOptions options() const override { return opt_; }
 
  protected:
   struct CellFace {

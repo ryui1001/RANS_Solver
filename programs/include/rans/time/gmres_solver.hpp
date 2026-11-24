@@ -16,8 +16,14 @@
 namespace rans {
 
 struct GmresConfig {
-  int restart = 360;
-  int max_iter = 360;
+  // restart/max_iter 既定 120（2026-11-21 restart スキャン採用・基準は事前宣言値のまま）:
+  // 本番 Blasius 受入モード（格子連続・tol 1e-8・polish 込み・6スレッド）で
+  // 360→120 は 3 格子合計収束 wall 2170→1134 s（-48%）、全格子 ratio<=1e-8 収束維持。
+  // 80 は coarse 格子で 300 steps 内収束失敗（ratio 1.8e-6）で不採用。メモリは
+  // GMRES 基底 =(m+1)×5cell×8B が支配的で 600 万 cells 換算 360:~118GB→120:~63GB。
+  // 実測表: docs/s5_implementation.md「restart スキャン」節 / results/S5/perf/restart_sweep/。
+  int restart = 120;
+  int max_iter = 120;
   double tol = 1e-3;
   int reorth_passes = 2;
   // Task 8 (opt-in): dot を固定順序ブロック部分和（4096 要素/ブロック、昇順合成）で

@@ -1,15 +1,15 @@
 #pragma once
 // ============================================================================
 // ① 役割 (Role):
-//    非粘性数値流束評価の抽象 API（面一括評価）および物理流束・将来スキーム宣言。
+//    非粘性数値流束評価の抽象 API（面一括評価）および物理流束・対流スペクトル半径宣言。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - class rans::InviscidFlux: compute_faces() (Batch-Loop), evaluate_single()
 //    - physical_inviscid_flux(): F(Q)·ΔS = (ρv_n, ρuv_n + pS_x, ..., (ρE+p)v_n)
 //    - face_convective_spec_rad(): λ_inv = max(|v_L·n|+a_L, |v_R·n|+a_R) |ΔS|
-//    - class rans::AusmFlux, class rans::ShusFlux (将来拡張枠)
+//    - SHUS/SLAU は rans/flux/shus_flux.hpp・slau_flux.hpp へ（2026-11-20 実体化）。
+//      AUSM 系は rans/flux/ausm_flux.hpp へ移設済み
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.1, §4.2, §5, §7.1
-//    - 立石敦 博士論文 (2015) 第4章 §4.1.2
 // ============================================================================
 #include <span>
 
@@ -42,35 +42,6 @@ class InviscidFlux {
   virtual Flux5 evaluate_single(
       const IdealGas& gas, const Conservative& qL, const Conservative& qR,
       const double n[3], double area, double* spec_rad_out = nullptr) const = 0;
-};
-
-// Future API placeholders (throw ErrCode::InvalidParameter if instantiated).
-class AusmFlux final : public InviscidFlux {
- public:
-  AusmFlux();
-  void compute_faces(const Mesh& mesh, const IdealGas& gas,
-                     std::span<const Conservative> qL,
-                     std::span<const Conservative> qR,
-                     std::span<const Primitive> wL,
-                     std::span<const Primitive> wR,
-                     ResidualWorkspace& ws) const override;
-  Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
-                        const Conservative& qR, const double n[3],
-                        double area, double* spec_rad_out = nullptr) const override;
-};
-
-class ShusFlux final : public InviscidFlux {
- public:
-  ShusFlux();
-  void compute_faces(const Mesh& mesh, const IdealGas& gas,
-                     std::span<const Conservative> qL,
-                     std::span<const Conservative> qR,
-                     std::span<const Primitive> wL,
-                     std::span<const Primitive> wR,
-                     ResidualWorkspace& ws) const override;
-  Flux5 evaluate_single(const IdealGas& gas, const Conservative& qL,
-                        const Conservative& qR, const double n[3],
-                        double area, double* spec_rad_out = nullptr) const override;
 };
 
 }  // namespace rans

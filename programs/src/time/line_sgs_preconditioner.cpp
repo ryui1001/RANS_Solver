@@ -44,7 +44,10 @@ inline void compute_off_diag_block(const Primitive& w_nb, const double no[3],
 }  // namespace
 
 LineSgsPreconditioner::LineSgsPreconditioner(PrecondOptions opt, bool streamwise_sgs)
-    : BlockJacobiPreconditioner(opt), streamwise_sgs_(streamwise_sgs) {}
+    : BlockJacobiPreconditioner(opt),
+      streamwise_sgs_(streamwise_sgs),
+      nsweeps_(opt.nsweeps > 1 ? opt.nsweeps : 1),
+      scheme_(opt.scheme) {}
 
 void LineSgsPreconditioner::ensure_line_cache(const Mesh& mesh) {
   if (line_cached_mesh_ == &mesh) return;
@@ -120,9 +123,15 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
   if (streamwise_sgs_) {
     line_Lx_.resize(nc);
     line_Ux_.resize(nc);
+    // 残差評価（gs_col_full）は元の y 対下ブロックが必要（既存 SGS の既定 nsweeps=1 では
+    // 高速経路のみなのでメモリ確保しない）。対上是 line_U_ が factor 非変性の元ブロック
+    // なので流用可。
+    const bool need_ly = scheme_ == StreamScheme::RedBlackGS || nsweeps_ > 1;
+    if (need_ly) line_Ly_.resize(nc);
   } else {
     line_Lx_.clear();
     line_Ux_.clear();
+    line_Ly_.clear();
   }
   line_ok_.assign(unx, 0);
 
@@ -157,6 +166,8 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
       if (streamwise_sgs_) {
         eval_edge(x_minus_[c], line_Lx_[col_off + uj]);
         eval_edge(x_plus_[c], line_Ux_[col_off + uj]);
+        if (scheme_ == StreamScheme::RedBlackGS || nsweeps_ > 1)
+          eval_edge(y_minus_[c], line_Ly_[col_off + uj]);
       }
     }
     line_ok_[static_cast<std::size_t>(i)] =
@@ -234,6 +245,14 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
     return;
   }
 
+  // S5.5 P3: RedBlackGS（x 列 2 色・同色列独立で列並列・TCPGS 系）。既存 SGS とは
+  // 選択式で併存（既定 SymmetricLineGS のみ既存コード経路）。
+  if (scheme_ == StreamScheme::RedBlackGS) {
+    out.assign(rhs.size(), 0.0);
+    for (int s = 0; s < nsweeps_; ++s) rbgs_sweep(rhs.data(), out.data());
+    return;
+  }
+
   LineScratch& sc = line_scratch();
   if (sc.rhs.size() < uny * NV) {
     sc.rhs.resize(uny * NV);
@@ -281,6 +300,72 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
       const std::size_t c = ui + unx * uj;
       for (int k = 0; k < NV; ++k) out[NV * c + k] -= sc.sol[NV * uj + k];
     }
+  }
+
+  // S5.5 P2: 追加 SGS スイープ（nsweeps>1 のときのみ・既定 1 では既存コードと同一実行）。
+  // 各スイープは現在の x に対する完全残差の Gauss-Seidel 更新で、sweep 0（上の高速経路）と
+  // 同じ A x = rhs（A = 列の y 三重対角 + L_x/U_x 結合）への反復の続き。
+  if (nsweeps_ > 1 && line_Ly_.size() == diag_.size()) {
+    for (int s = 1; s < nsweeps_; ++s) {
+      for (int i = 0; i < nx_; ++i) gs_col_full(i, rhs.data(), out.data());
+      for (int i = nx_ - 2; i >= 0; --i) gs_col_full(i, rhs.data(), out.data());
+    }
+  }
+}
+
+void LineSgsPreconditioner::gs_col_full(int i, const double* rhs, double* out) const {
+  constexpr int NV = 5;
+  const std::size_t ui = static_cast<std::size_t>(i);
+  const std::size_t unx = static_cast<std::size_t>(nx_);
+  const std::size_t uny = static_cast<std::size_t>(ny_);
+  const std::size_t col_off = ui * uny;
+  LineScratch& sc = line_scratch();
+  if (sc.rhs.size() < uny * NV) {
+    sc.rhs.resize(uny * NV);
+    sc.sol.resize(uny * NV);
+  }
+  for (int j = 0; j < ny_; ++j) {
+    const std::size_t uj = static_cast<std::size_t>(j);
+    const std::size_t c = ui + unx * uj;
+    double* dst = &sc.rhs[NV * uj];
+    for (int k = 0; k < NV; ++k) dst[k] = rhs[NV * c + k];
+    double tmp[NV];
+    if (i > 0) {
+      m5_vec(line_Lx_[col_off + uj], &out[NV * ((ui - 1) + unx * uj)], tmp);
+      for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
+    }
+    if (i + 1 < nx_) {
+      m5_vec(line_Ux_[col_off + uj], &out[NV * ((ui + 1) + unx * uj)], tmp);
+      for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
+    }
+    m5_vec(bdiag_[c], &out[NV * c], tmp);
+    for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
+    if (j > 0) {
+      m5_vec(line_Ly_[col_off + uj], &out[NV * (ui + unx * (uj - 1))], tmp);
+      for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
+    }
+    if (j + 1 < ny_) {
+      m5_vec(line_U_[col_off + uj], &out[NV * (ui + unx * (uj + 1))], tmp);
+      for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
+    }
+  }
+  solve_col(i, sc.rhs.data(), sc.sol.data());
+  for (int j = 0; j < ny_; ++j) {
+    const std::size_t uj = static_cast<std::size_t>(j);
+    const std::size_t c = ui + unx * uj;
+    for (int k = 0; k < NV; ++k) out[NV * c + k] += sc.sol[NV * uj + k];
+  }
+}
+
+void LineSgsPreconditioner::rbgs_sweep(const double* rhs, double* out) const {
+  // 列求解は SGS と同一の gs_col_full（完全残差の Gauss-Seidel 更新）。違いは走査順だけで、
+  // i ≡ color (mod 2) の列のみ更新するため隣接列（i±1）は同一 phase 中不変 → 同色列が
+  // 互いに独立 → phase 内を並列化しても決定論的・スレッド数非依存。
+  for (int color = 0; color < 2; ++color) {
+    const long long ncol = (static_cast<long long>(nx_) - color + 1) / 2;
+    parallel_for_heavy(0, ncol, [&](long long il) {
+      gs_col_full(color + 2 * static_cast<int>(il), rhs, out);
+    });
   }
 }
 

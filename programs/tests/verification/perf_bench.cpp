@@ -35,8 +35,11 @@
 #include "rans/core/parallel_for.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
+#include "rans/flux/ausm_flux.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/flux/rusanov_flux.hpp"
+#include "rans/flux/shus_flux.hpp"
+#include "rans/flux/slau_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/flat_plate_generator.hpp"
 #include "rans/model/molecular_viscosity.hpp"
@@ -48,6 +51,7 @@
 #include "rans/terms/inviscid_term.hpp"
 #include "rans/terms/time_term.hpp"
 #include "rans/terms/viscous_term.hpp"
+#include "rans/time/line_sgs_preconditioner.hpp"
 #include "rans/time/lusgs_integrator.hpp"
 #include "rans/time/newton_krylov_integrator.hpp"
 
@@ -68,6 +72,13 @@ struct Options {
   double kappa = 1.0 / 3.0;
   double cfl = 8.0;
   int gmres_max = 120;
+  double resid_tol = 1e-30;  // 収束打ち切り（既定は実質無効＝全 steps 走行。スキャンでは 1e-8）
+  // 前処理設定（S5.5 スキャン配線・既定は現行構成と同一）。
+  double precond_omega = 1.0;
+  double precond_diag_mult = 1.0;
+  bool precond_low_mach = true;
+  int precond_nsweeps = 1;
+  std::string precond_scheme = "sym";  // sym=対称 Line-GS（既定・現行）/ rb=赤黒 GS
   bool gmres_parallel = true;  // 既定 ON（2026-11-19 数値 PASS 優先）。env=0 で無効化可
   bool line_parallel = true;   // 同上（RANS_LINE_PARALLEL=0 で無効化可）
   std::string out;
@@ -127,6 +138,20 @@ bool parse_args(int argc, char** argv, Options& o) {
     } else if (arg == "--gmres-max") {
       if (!take_double(i, num)) return false;
       o.gmres_max = static_cast<int>(num);
+    } else if (arg == "--resid-tol") {
+      if (!take_double(i, o.resid_tol)) return false;
+    } else if (arg == "--omega") {
+      if (!take_double(i, o.precond_omega)) return false;
+    } else if (arg == "--diag-mult") {
+      if (!take_double(i, o.precond_diag_mult)) return false;
+    } else if (arg == "--low-mach") {
+      if (!take_double(i, num)) return false;
+      o.precond_low_mach = num != 0.0;
+    } else if (arg == "--nsweeps") {
+      if (!take_double(i, num)) return false;
+      o.precond_nsweeps = static_cast<int>(num);
+    } else if (arg == "--scheme") {
+      if (!take_string(i, o.precond_scheme)) return false;
     } else if (arg == "--gmres-parallel") {
       o.gmres_parallel = true;
     } else if (arg == "--line-parallel") {
@@ -153,6 +178,9 @@ std::unique_ptr<InviscidFlux> make_flux(const std::string& mode) {
   if (mode == "roe") return std::make_unique<RoeFlux>();
   if (mode == "l2roe") return std::make_unique<LowMachRoeFlux>();
   if (mode == "rusanov") return std::make_unique<RusanovFlux>();
+  if (mode == "ausm") return std::make_unique<AusmFlux>();
+  if (mode == "shus") return std::make_unique<ShusFlux>();
+  if (mode == "slau") return std::make_unique<SlauFlux>();
   throw SolverError(ErrCode::InvalidParameter, "invalid flux mode: " + mode);
 }
 
@@ -239,6 +267,13 @@ struct Measurement {
   long long steps_done = 0;
   long long warm_steps_done = 0;
   int matvecs_last_step = 0;
+  long long matvecs_total = 0;       // run 累計 GMRES matvec（スキャン判定用）
+  int matvecs_max_step = 0;          // run 中最大（消化率判定用）
+  double ew_eta_min = 0.0, ew_eta_median = 0.0, ew_eta_max = 0.0;
+  double precond_apply_s = 0.0;
+  std::string precond_scheme;
+  double initial_residual_l2 = 0.0;  // ratio = final/initial 算出用
+  bool converged = false;
   bool aborted = false;
   std::string abort_detail;
 };
@@ -274,7 +309,7 @@ Measurement measure_lusgs(const Case& k, const Options& o) {
                   std::make_unique<LusgsIntegrator>(1.0));
     const auto t0 = std::chrono::steady_clock::now();
     const StepReport rep =
-        solver.run(states, {.max_steps = o.steps, .residual_tol = 1e-30});
+        solver.run(states, {.max_steps = o.steps, .residual_tol = o.resid_tol});
     const double ms = 1000.0 * seconds_since(t0);
     m.repeat_ms.push_back(ms / static_cast<double>(std::max<long long>(1, rep.steps)));
     m.steps_done = rep.steps;
@@ -303,19 +338,38 @@ Measurement measure_newton(const Case& k, const Options& o) {
     nk.gmres.max_iter = o.gmres_max;
     nk.gmres_parallel = o.gmres_parallel && env_or("RANS_GMRES_PARALLEL", "") != "0";
     nk.line_parallel = o.line_parallel && env_or("RANS_LINE_PARALLEL", "") != "0";
-    auto integrator = std::make_unique<NewtonKrylovIntegrator>(nk);
+    PrecondOptions popt;  // 前処理設定（既定は現行構成と同一・CLI で上書き）
+    popt.omega = o.precond_omega;
+    popt.diag_mult = o.precond_diag_mult;
+    popt.low_mach = o.precond_low_mach;
+    popt.nsweeps = o.precond_nsweeps;
+    popt.scheme = (o.precond_scheme == "rb" || o.precond_scheme == "redblack")
+                      ? StreamScheme::RedBlackGS
+                      : StreamScheme::SymmetricLineGS;
+    auto integrator = std::make_unique<NewtonKrylovIntegrator>(
+        nk, std::make_unique<LineSgsPreconditioner>(popt));
     NewtonKrylovIntegrator* probe = integrator.get();
     Solver solver(k.mesh, k.gas, make_equation_system(k.mesh, k.c, o, o.cfl),
                   std::move(integrator));
     const auto t0 = std::chrono::steady_clock::now();
     const StepReport rep =
-        solver.run(states, {.max_steps = o.steps, .residual_tol = 1e-30});
+        solver.run(states, {.max_steps = o.steps, .residual_tol = o.resid_tol});
     const double ms = 1000.0 * seconds_since(t0);
     m.repeat_ms.push_back(ms / static_cast<double>(std::max<long long>(1, rep.steps)));
     m.steps_done = rep.steps;
     m.aborted = rep.aborted;
     m.abort_detail = rep.abort_detail;
     m.matvecs_last_step = probe->last_gmres_matvecs();
+    m.matvecs_total = probe->total_gmres_matvecs();
+    m.matvecs_max_step = probe->matvecs_max_step();
+    m.ew_eta_min = probe->ew_eta_min();
+    m.ew_eta_median = probe->ew_eta_median();
+    m.ew_eta_max = probe->ew_eta_max();
+    m.precond_apply_s = probe->precond_apply_s();
+    if (const NewtonPreconditioner* pc = probe->preconditioner())
+      m.precond_scheme = pc->scheme_name();
+    m.initial_residual_l2 = rep.initial_residual_l2;
+    m.converged = rep.converged;
     m.residual_l2 = rep.final_residual_l2;
     m.residual_checksum = residual_checksum(solver.workspace());
     m.state_checksum = state_checksum(states);
@@ -361,6 +415,11 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   os << "  \"kappa\": " << json_num(o.kappa) << ",\n";
   os << "  \"cfl\": " << json_num(o.cfl) << ",\n";
   os << "  \"gmres_max\": " << o.gmres_max << ",\n";
+  os << "  \"precond_omega\": " << json_num(o.precond_omega) << ",\n";
+  os << "  \"precond_diag_mult\": " << json_num(o.precond_diag_mult) << ",\n";
+  os << "  \"precond_low_mach\": " << (o.precond_low_mach ? "true" : "false") << ",\n";
+  os << "  \"precond_nsweeps\": " << o.precond_nsweeps << ",\n";
+  os << "  \"precond_scheme\": " << json_str(m.precond_scheme) << ",\n";
   os << "  \"gmres_parallel\": " << (o.gmres_parallel && env_or("RANS_GMRES_PARALLEL", "") != "0"
                                             ? "true"
                                             : "false")
@@ -387,6 +446,17 @@ void write_json(std::ostream& os, const Options& o, const Case& k, const Measure
   }
   os << "],\n";
   os << "  \"matvecs_last_step\": " << m.matvecs_last_step << ",\n";
+  os << "  \"matvecs_total\": " << m.matvecs_total << ",\n";
+  os << "  \"matvecs_max_step\": " << m.matvecs_max_step << ",\n";
+  os << "  \"ew_eta_min\": " << json_num(m.ew_eta_min) << ",\n";
+  os << "  \"ew_eta_median\": " << json_num(m.ew_eta_median) << ",\n";
+  os << "  \"ew_eta_max\": " << json_num(m.ew_eta_max) << ",\n";
+  os << "  \"precond_apply_s\": " << json_num(m.precond_apply_s) << ",\n";
+  os << "  \"initial_residual_l2\": " << json_num(m.initial_residual_l2) << ",\n";
+  os << "  \"residual_ratio\": "
+     << json_num(m.initial_residual_l2 > 0.0 ? m.residual_l2 / m.initial_residual_l2 : 0.0)
+     << ",\n";
+  os << "  \"converged\": " << (m.converged ? "true" : "false") << ",\n";
   os << "  \"residual_l2\": " << json_num(m.residual_l2) << ",\n";
   os << "  \"residual_checksum\": " << json_num(m.residual_checksum) << ",\n";
   os << "  \"state_checksum\": " << json_num(m.state_checksum) << ",\n";
