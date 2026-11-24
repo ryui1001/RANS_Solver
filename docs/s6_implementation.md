@@ -2246,7 +2246,38 @@ cf は 2.5〜6.2 倍に離れる。
 Newton 実行の cf 比が全測站 1.996→2.115 と「ちょうど 2 倍」になり、ソルバ側の 2 倍誤差と
 見分けがつかない。5.19.4 の表は参照を 0.664 に修正後の実測である。
 
-### 5.19.6 判定
+### 5.19.6 本番格子 96×480 の実測（Newton / LUSGS 100000 step）
+
+同じ条件（Roe・Riemann 遠方・cfl 8・層流）で本番格子まで延ばした。Newton は
+LUSGS 予備進行 200 step（`nk_warm_res`）の後に 200 step 進めている。
+
+| 実行（96×480・46080 セル） | step | 残差（初期→最終） | 残差比 | δ_99 @x=0.05→0.30 | cf/Blasius @x=0.05→0.30 |
+|---|---|---|---|---|---|
+| `--mean-solver lusgs --cfl 32` | 100000 | 96293.853 → 464.73388 | 0.004826 | 6.592e-4 → 1.131e-3 | 1.010 → 1.875 |
+| `--mean-solver newton`（予備進行 200） | 200 | 83803.254 → 1.2621317 | 1.506e-5 | 6.811e-4 → 1.518e-3 | 0.998 → 1.069 |
+
+Newton の方が 1/500 の step 数で残差を 2 桁以上下回し、δ_99 は Blasius の
+0.996〜0.909、cf は 0.998〜1.069 に収まる。LUSGS は 100000 step（約 50 分）でも
+下流ほど cf が 1.9 倍に離れる。**5b で本番格子の平均流を解くときは Newton を使う**。
+
+### 5.19.7 SA 連成への影響（64×48・Newton / 従来 LUSGS）
+
+平均流を Newton に替えただけで SA スカラーが実際に育つかを、壁則 CSV
+（`--wall-law-out`）の x≈0.0986 断面で見た。格子が異なる（64×48 は y+ 最小 3.02 で
+5b.2 の y+ ≤ 1 を満たさないため、本番は 96×480 で測り直す）が、傾向は明確である。
+
+| 実行 | u_tau | μ_t/μ の最大 | u+ @y+=18 / 62 / 728 | 30≤y+≤300 の対数則あてはめ |
+|---|---|---|---|---|
+| `sa_base`（LUSGS・96×480） | 2.547 | 0.32 | 11.44 / 15.52 / 15.54（y+>60 で頭打ち） | 267 点・傾き κ=29.8（成長なし） |
+| `sa64_newton`（Newton・64×48） | 1.849 | 23.47 | 12.55 / 15.61 / 21.34（成長継続） | 33 点・傾き κ=0.282・切片 B=0.98・最大偏差 0.691 |
+
+従来経路は u+ が y+>60 で 15.52 に張り付き（= 乱流が解に効いていない）、μ_t/μ は 0.32 までしか
+育たなかった。Newton 経路では χ が入口値 3 を超えて 22 まで立ち、μ_t/μ は 21〜23、
+u+ は y+ と共に成長して 30≤y+≤300 に **幅 0.69 の対数則への帯**が現れる。ただし傾きは
+κ=0.282 で 0.41 には届かず、連成残差も 1007.229 / 31648.6 = 0.0318（`converged=false`）で
+未収束のため、**対数則の適合そのものは 5b.2 の判定としてまだ不合格**である。
+
+### 5.19.8 判定
 
 - **「平均流が定常解に達していない」は確定**。原因は **LUSGS（前進・後退 1 スイープ、
   残差平滑化・multigrid・Newton 無し）の収束速率**。
@@ -2256,5 +2287,41 @@ Newton 実行の cf 比が全測站 1.996→2.115 と「ちょうど 2 倍」に
 - **5.18 の結論は留保付きに格下げ**する。5.18 の項別収支は LUSGS が凍結させた未収束の
   平均流に対する測定であり、「対流が他項より 4 桁小さい」「流れ方向の発達が解に存在しない」
   は未収束状態の性質である可能性が残る。収束解での測り直しを 5b の前提に含める。
-- 5b.1（NS+SA 連成 MMS）・5b.2（収束解での壁則）は、平均流に `--mean-solver newton` を
-  使うことで着手できる見込み。
+- 5b.1（NS+SA 連成 MMS）・5b.2（収束解での壁則）は、平均流に `--mean-solver newton`
+  （LUSGS 予備進行 200 step 付き）を使うことで着手できる見込み。5.19.7 は「SA が育たない」
+  の主因も平均流の未収束だった可能性を示しており、5b.2 の測り直しは 96×480（y+ ≤ 1）で行う。
+
+### 5.19.9 再現コマンド
+
+```bash
+bash programs/tools/scripts/build.sh
+uvx --from cmake ctest --test-dir build            # 17/17（s6_mean_solver_gate 含む）
+./build/s6_mean_solver_gate                        # 単体（約 43 s）
+
+# 既定経路が従来とビット一致することの確認（2026-11-24 記録と同じ値が出る）
+./build/flat_plate_main --nx 48 --ny 24 --steps 100
+#   init_res=1076.598 final_res=30987.219
+
+# 5.19.4 の対比（64×48・各 3 分程度）
+./build/flat_plate_main --nx 64 --ny 48 --steps 2000 --field-out /tmp/fp_lam_lusgs
+./build/flat_plate_main --nx 64 --ny 48 --steps 200 --mean-solver newton --field-out /tmp/fp_lam_newton
+
+# 5.19.6 の本番格子（Newton 約 15 分、LUSGS 100000 step は約 50 分）
+./build/flat_plate_main --nx 96 --ny 480 --steps 200 --mean-solver newton --field-out /tmp/lam96_newton
+./build/flat_plate_main --nx 96 --ny 480 --steps 100000 --cfl 32 --field-out /tmp/lam_100k
+
+# 予備進行の凍結（24×16・1 分程度）
+./build/flat_plate_main --nx 24 --ny 16 --steps 200 --mean-solver newton --nk-warm 0
+#   init_res=613.70919 final_res=604.0341（残差比 0.984）
+./build/flat_plate_main --nx 24 --ny 16 --steps 200 --mean-solver newton
+#   nk_warm_res=15200.888 final_res=3.0917964（残差比 2.034e-4）
+
+# 5.19.7 の壁則（64×48・約 13 分）
+./build/flat_plate_main --nx 64 --ny 48 --turb sa --mean-solver newton \
+  --steps 150 --outer-iters 6 --wall-law-out /tmp/sa64_newton_walllaw.csv
+```
+
+δ_99・cf の Blasius 比較と壁則のあてはめは `/tmp/opencode/s6acq/blasius_compare.py`
+（`--field-out` の `.rsfld` を読む）と `walllaw_eval.py`（`--wall-law-out` の CSV を読む）で、
+参照式は δ_99 = 5.0√(νx/U)、cf = 0.664/√Re_x、対数則 u+ = ln(y+)/0.41 + 5。
+両スクリプトは作業用ディレクトリのものでリポジトリには入れていない。
