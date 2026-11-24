@@ -86,9 +86,13 @@
 ## 5. SA の 2D 検証(B4)
 
 - [ ] 5.1 NS+SA 連成の MMS を設計・実装する(壁を含まない Dirichlet 囲い、既知の製造源を与える)。3 格子系列で空間次数を測定する
-- [ ] 5.2 Couette / Poiseuille の層流極限で、$\tilde\nu$ が解に寄与しない条件の速度分布が層流解析解に一致することを測る
+  - **未到達(2026-11-24)**: 完了したのは**速度場を凍結した段階 1**の SA 輸送 MMS だけ。32/64/128 格子で `p_obs` L2 = 2.0007427 / L∞ = 2.0048131 を実測したが、平均流を解く NS+SA 連成 MMS は実装しておらず、$\mu_t$ のフィードバックを含む連成系の空間次数は未測定。よってチェックしない(`docs/s6_implementation.md` 5.15.1・5.15.2)
+- [x] 5.2 Couette / Poiseuille の層流極限で、$\tilde\nu$ が解に寄与しない条件の速度分布が層流解析解に一致することを測る
+  - 完了 2026-11-24: `sa_laminar_limit_verification.cpp` が criteria の収束条件(残差 3 桁低下＋直近 100 step の増減 < 1e-5)を実装し本文 sha256 を固定。Couette 最大誤差 5.56e-10(ny=16/24/32)、Poiseuille 1.28e-4(32/64/128 で単調低減)、SA あり/なし差 ≤ 1e-13、クリップ 0。`--nu-ratio 1.0` で χ 峰 7.8/5.8・速度差 4.24e-2/3.92e-2 m/s へ拡大し、vacuous test でないことを動的に確認。Couette ny≥48 は低下 1.36 桁で skip。
 - [ ] 5.3 ZPG 平板で $u^+$–$y^+$ 分布と $\tilde\nu$ 分布を取得し、対数則適合と壁第一点 $y^+ \le 1$ を記録する(参照は knowledge 001/002 の図表、定性一致まで)
-- [ ] 5.4 検証結果を `results/S6/` の JSON と診断プロットへ保存し、再現コマンドを `docs/s6_implementation.md` へ記録する
+  - **未到達(2026-11-24)**: 分布の取得と壁第一点 y+ = 0.293〜0.777(全実行 ≤1)の記録、`u_tau = sqrt(tau_t/rho)` の裏取り(1 次壁面勾配比 0.999〜1.000)は完了した。しかし壁則は**定性不一致(pass ではない)**で対数領域が無く、連成も未収束(`converged=false`・残差比 0.60〜0.97)である。「定性一致まで」を満たさず収束解での壁則検証にも達していないためチェックしない。収束解の検証には平均流ソルバ／収束判定の製品変更が必要で、人間の判断対象として提起する。
+- [x] 5.4 検証結果を `results/S6/` の JSON と診断プロットへ保存し、再現コマンドを `docs/s6_implementation.md` へ記録する
+  - 完了 2026-11-24: `results/S6/mms_sa.json` / `mms_sa_task6d.json` / `laminar_limit_sa.json`、診断プロット `results/S6/sa_mms_convergence.png` と `results/S6/wall_law/wall_law_comparison.png`(元 CSV 3 本)を保存。再現コマンド・実測表・不成立手法は `docs/s6_implementation.md` 5.9〜5.15 節に記録。`results/` は規則どおり Git 登録外で、`git add -f` は使っていない。
 
 ## 6. k-ω SST 実装(C1)
 
