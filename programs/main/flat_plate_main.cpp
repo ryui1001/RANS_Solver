@@ -5,7 +5,8 @@
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - FlatPlateGenerator, IdealGas, ConstantViscosity / SutherlandViscosity,
 //      LaminarModel / SaModel, InviscidTerm, ViscousTerm, BoundarySet,
-//      SteadyLocalTimeTerm, LusgsIntegrator, Solver を部品として組み立てて実行
+//      SteadyLocalTimeTerm, TimeIntegrator（make_time_integrator で選択）, Solver を
+//      部品として組み立てて実行
 //    - --turb sa: WallDistanceField → TurbField（ν̂ 初期 3ν∞）→ SaModel →
 //      ScalarTransport → CoupledSolver。壁距離は dump_field と共有する。
 //      SA の標準出力には ν̂ クリップ発動数と μ_t 範囲を診断として添える（5 章）。
@@ -19,6 +20,10 @@
 //    - --sa-balance-out 指定時は SA 経路のみ、離散収支を項別（対流・拡散・生成・
 //      f_t2・勾配・破壊）に並べた CSV を保存する。--sa-balance-steps N で
 //      平均流を凍結したまま SA だけ N ステップ進めた状態を出力する（診断専用）。
+//    - --mean-solver lusgs|newton で平均流の時間進行部品を交換する（既定 lusgs は
+//      従来経路そのもの）。newton は NewtonKrylovIntegrator + LineSgsPreconditioner
+//      （S5 Blasius 検証で 200 step 残差比 1.4e-6 を確認した構成）。層流・SA 両経路に
+//      効き、選択はループ外の 1 回だけ。実測は docs/s6_implementation.md 5.19 節。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §1, §4.3, §8
 //    - docs/refactoring_implementation_plan.md Task 4
@@ -31,6 +36,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,7 +65,7 @@
 #include "rans/terms/inviscid_term.hpp"
 #include "rans/terms/time_term.hpp"
 #include "rans/terms/viscous_term.hpp"
-#include "rans/time/lusgs_integrator.hpp"
+#include "rans/time/integrator_factory.hpp"
 #include "rans/turb/sa_model.hpp"
 #include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/turb_bc.hpp"
@@ -72,6 +78,10 @@ int main(int argc, char** argv) {
   std::string flux_mode = "roe";
   std::string recon_mode = "upwind4";
   std::string turb_mode = "laminar";
+  // 平均流の時間進行部品（"lusgs" = 従来経路・"newton" = Newton-KGMRES + Line-SGS）。
+  std::string mean_solver = kDefaultMeanSolver;
+  // newton 選択時の LUSGS 予備進行 step 数（0 で無効・S5 Blasius 検証の既定は 200）。
+  long long nk_warm = 200;
   std::string out_path;
   std::string field_out;
   std::string wall_law_out;
@@ -96,6 +106,8 @@ int main(int argc, char** argv) {
     };
     if (arg == "--viscosity") visc_mode = next("--viscosity");
     else if (arg == "--flux") flux_mode = next("--flux");
+    else if (arg == "--mean-solver") mean_solver = next("--mean-solver");
+    else if (arg == "--nk-warm") nk_warm = std::stoll(next("--nk-warm"));
     else if (arg == "--recon") recon_mode = next("--recon");
     else if (arg == "--cfl") cfl = std::stod(next("--cfl"));
     else if (arg == "--steps") steps = std::stoll(next("--steps"));
@@ -117,7 +129,7 @@ int main(int argc, char** argv) {
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
                    "[--flux roe|rusanov|ausm|shus|slau] [--recon upwind4|muscl2|first] "
-                   "[--turb laminar|sa] [--cfl 8.0] [--steps 200] "
+                   "[--turb laminar|sa] [--mean-solver lusgs|newton] [--nk-warm 200] [--cfl 8.0] [--steps 200] "
                    "[--outer-iters 20] [--transport-steps 20] [--residual-probe] "
                    "[--nx 32] [--ny 24] [--out path] [--field-out stem] "
                    "[--wall-law-out path] [--sa-balance-out path] "
@@ -127,6 +139,15 @@ int main(int argc, char** argv) {
       std::cerr << "unknown option: " << arg << "\n";
       return 2;
     }
+  }
+
+  // 平均流の時間進行部品はここで 1 回だけ選択する（ループ内分岐ゼロ）。
+  const std::vector<std::string> solver_modes = mean_solver_modes();
+  if (std::find(solver_modes.begin(), solver_modes.end(), mean_solver) == solver_modes.end()) {
+    std::cerr << "invalid --mean-solver: " << mean_solver << " (選択可:";
+    for (const std::string& m : solver_modes) std::cerr << ' ' << m;
+    std::cerr << ")\n";
+    return 2;
   }
 
   const IdealGas gas(1.4, 287.05, 0.72);
@@ -141,55 +162,89 @@ int main(int argc, char** argv) {
   const Mesh mesh = FlatPlateGenerator(
       {.nx = nx, .ny = ny, .nz = 1, .L = 0.3048, .U = U_inf, .nu = nu_inf}).build();
 
-  // 2. Molecular viscosity & turbulence model
-  std::unique_ptr<MolecularViscosity> mol_visc;
-  if (visc_mode == "constant") {
-    mol_visc = std::make_unique<ConstantViscosity>(mu0);
-  } else if (visc_mode == "sutherland") {
-    mol_visc = std::make_unique<SutherlandViscosity>(1.716e-5, 273.15, 110.4);
-  } else {
+  // 2〜4. 部品の構築は lambda に寄せる。EquationSystem は 1 台とは限らない
+  //     （Newton 経路は予備進行用に別台を組み立てる）ため、同じ部品を何度でも
+  //     同じ順序で作れるようにする。不正なモード指定は従来どおり終了コード 2。
+  if (visc_mode != "constant" && visc_mode != "sutherland") {
     std::cerr << "invalid --viscosity: " << visc_mode << "\n";
     return 2;
   }
+  auto make_mol_visc = [&]() -> std::unique_ptr<MolecularViscosity> {
+    if (visc_mode == "sutherland") {
+      return std::make_unique<SutherlandViscosity>(1.716e-5, 273.15, 110.4);
+    }
+    return std::make_unique<ConstantViscosity>(mu0);
+  };
 
-  // 3. Reconstructor & Riemann flux
-  std::unique_ptr<Reconstructor> recon;
-  if (recon_mode == "upwind4") {
-    recon = std::make_unique<Upwind4Reconstructor>();
-  } else if (recon_mode == "muscl2") {
-    recon = std::make_unique<MusclReconstructor>(
-        std::make_unique<VenkatakrishnanLimiter>(1.0));
-  } else if (recon_mode == "first") {
-    recon = std::make_unique<FirstOrderReconstructor>();
-  } else {
+  if (recon_mode != "upwind4" && recon_mode != "muscl2" && recon_mode != "first") {
     std::cerr << "invalid --recon: " << recon_mode << "\n";
     return 2;
   }
+  auto make_recon = [&]() -> std::unique_ptr<Reconstructor> {
+    if (recon_mode == "muscl2") {
+      return std::make_unique<MusclReconstructor>(
+          std::make_unique<VenkatakrishnanLimiter>(1.0));
+    }
+    if (recon_mode == "first") return std::make_unique<FirstOrderReconstructor>();
+    return std::make_unique<Upwind4Reconstructor>();
+  };
 
-  std::unique_ptr<InviscidFlux> flux;
-  if (flux_mode == "roe") {
-    flux = std::make_unique<RoeFlux>();
-  } else if (flux_mode == "rusanov") {
-    flux = std::make_unique<RusanovFlux>();
-  } else if (flux_mode == "ausm") {
-    flux = std::make_unique<AusmFlux>();  // Liou 2006 AUSM+-up（既定係数 Kp=1/4, Ku=3/4, M_coaf=1e-2）
-  } else if (flux_mode == "shus") {
-    flux = std::make_unique<ShusFlux>();  // 嶋・城之内 SHUS（立石論文 Eq.4.12-4.19・パラメータなし）
-  } else if (flux_mode == "slau") {
-    flux = std::make_unique<SlauFlux>();  // Shima-Kitamura 2009 SLAU（SU2 準拠・パラメータなし）
-  } else {
+  if (flux_mode != "roe" && flux_mode != "rusanov" && flux_mode != "ausm" &&
+      flux_mode != "shus" && flux_mode != "slau") {
     std::cerr << "invalid --flux: " << flux_mode << "\n";
     return 2;
   }
+  auto make_flux = [&]() -> std::unique_ptr<InviscidFlux> {
+    if (flux_mode == "rusanov") return std::make_unique<RusanovFlux>();
+    if (flux_mode == "ausm") return std::make_unique<AusmFlux>();  // Liou 2006 AUSM+-up（既定係数 Kp=1/4, Ku=3/4, M_coaf=1e-2）
+    if (flux_mode == "shus") return std::make_unique<ShusFlux>();  // 嶋・城之内 SHUS（立石論文 Eq.4.12-4.19・パラメータなし）
+    if (flux_mode == "slau") return std::make_unique<SlauFlux>();  // Shima-Kitamura 2009 SLAU（SU2 準拠・パラメータなし）
+    return std::make_unique<RoeFlux>();
+  };
 
-  // 4. Boundary conditions
   const FreestreamState fs{p_inf, T_inf, U_inf, 0.0, 0.0};
-  BoundarySet bcs;
-  bcs.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
-  bcs.add("outflow", std::make_unique<SubsonicOutflowBc>(p_inf));
-  bcs.add("farfield", std::make_unique<FarfieldBc>(fs));
-  bcs.add("symmetry", std::make_unique<SlipWallBc>());
-  bcs.add("plate", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
+  auto make_bcs = [&]() {
+    BoundarySet b;
+    b.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
+    b.add("outflow", std::make_unique<SubsonicOutflowBc>(p_inf));
+    b.add("farfield", std::make_unique<FarfieldBc>(fs));
+    b.add("symmetry", std::make_unique<SlipWallBc>());
+    b.add("plate", std::make_unique<NoSlipWallBc>(WallThermal::Adiabatic()));
+    return b;
+  };
+
+  // Newton 経路の予備進行。一様初期状態から直接 Newton を走らせると線探索が全 step を
+  // 却下して凍結する（2026-11-25 実測: blasius_verification --warm 0 の 24×16 は残差
+  // 268.457 に張り付き、LUSGS 200 step 予備進行ありなら 1.66e-4 まで下がる）。
+  // 予備進行は常に LUSGS + LaminarModel（S5 Blasius 検証のレシピと同じ）。
+  double warm_res = std::numeric_limits<double>::quiet_NaN();
+  const auto run_warm_up = [&](StateField& st) {
+    if (mean_solver != "newton" || nk_warm <= 0) return;
+    EquationSystem weq(
+        std::make_unique<InviscidTerm>(make_recon(), make_flux()),
+        std::make_unique<ViscousTerm>(
+            std::make_unique<LeastSquaresGradient>(mesh), make_mol_visc(),
+            std::make_unique<LaminarModel>()),
+        nullptr, make_bcs(), std::make_unique<SteadyLocalTimeTerm>(cfl));
+    Solver wsolver(mesh, gas, std::move(weq), make_time_integrator("lusgs"));
+    const StepReport wrep =
+        wsolver.run(st, {.max_steps = nk_warm, .residual_tol = 1e-30});
+    warm_res = wrep.final_residual_l2;
+  };
+
+  // 予備進行を実際に走らせたときだけ報告欄を足す（既定経路の標準出力は不変に保つ）。
+  const auto warm_tag = [&]() {
+    if (mean_solver != "newton" || nk_warm <= 0) return std::string();
+    std::ostringstream os;
+    os << " nk_warm=" << nk_warm << " nk_warm_res=" << warm_res;
+    return os.str();
+  };
+  const auto warm_json = [&]() {
+    if (mean_solver != "newton" || nk_warm <= 0) return std::string();
+    std::ostringstream os;
+    os << ",\"nk_warm\":" << nk_warm << ",\"nk_warm_res\":" << warm_res;
+    return os.str();
+  };
 
   // 4b. SA 経路（--turb sa）: 既定の層流経路は下の 5 以降を 1 行も変えずに通す。
   //     WallDistance はここで 1 回だけ計算し、SaModel と解場ダンプで共有する。
@@ -210,14 +265,14 @@ int main(int argc, char** argv) {
     std::fill(turb.scalar(0).begin(), turb.scalar(0).end(), 3.0 * nu_inf);
 
     EquationSystem eq(
-        std::make_unique<InviscidTerm>(std::move(recon), std::move(flux)),
+        std::make_unique<InviscidTerm>(make_recon(), make_flux()),
         std::make_unique<ViscousTerm>(
-            std::make_unique<LeastSquaresGradient>(mesh), std::move(mol_visc),
+            std::make_unique<LeastSquaresGradient>(mesh), make_mol_visc(),
             std::make_unique<SaModel>(turb, wf)),
         nullptr,
-        std::move(bcs),
+        make_bcs(),
         std::make_unique<SteadyLocalTimeTerm>(cfl));
-    Solver sa_solver(mesh, gas, std::move(eq), std::make_unique<LusgsIntegrator>(1.0));
+    Solver sa_solver(mesh, gas, std::move(eq), make_time_integrator(mean_solver));
 
     ScalarTransport transport(mesh, gas, wf);
     const SaModel source(turb, wf);
@@ -228,6 +283,7 @@ int main(int argc, char** argv) {
     StateField states = make_uniform_field(
         mesh.n_cells,
         gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
+    run_warm_up(states);
 
     // 書式は層流経路の dump_field と同一（ν̂ 列は追加しない）。
     const auto sa_dump = [&](const FieldDumpRun& run) {
@@ -302,7 +358,8 @@ int main(int argc, char** argv) {
     }
     std::cout << std::setprecision(8)
               << "flat_plate_main: nx=" << nx << " ny=" << ny
-              << " turb=sa outer_iterations=" << creport.outer_iterations
+              << " turb=sa mean_solver=" << mean_solver
+              << warm_tag() << " outer_iterations=" << creport.outer_iterations
               << " transport_l2=" << final_transport
               << " converged=" << (creport.converged ? "true" : "false")
               << " mean_steps=" << creport.mean_flow.steps
@@ -320,6 +377,8 @@ int main(int argc, char** argv) {
          << ",\"viscosity\":\"" << visc_mode << "\""
          << ",\"flux\":\"" << flux_mode << "\""
          << ",\"recon\":\"" << recon_mode << "\""
+         << ",\"mean_solver\":\"" << mean_solver << "\""
+         << warm_json()
          << ",\"cfl\":" << cfl
          << ",\"transport_steps_per_outer\":" << transport_steps_per_outer
          << ",\"turb\":\"sa\""
@@ -495,20 +554,22 @@ int main(int argc, char** argv) {
 
   // 5. Equation system & LU-SGS integrator
   EquationSystem eq(
-      std::make_unique<InviscidTerm>(std::move(recon), std::move(flux)),
+      std::make_unique<InviscidTerm>(make_recon(), make_flux()),
       std::make_unique<ViscousTerm>(
           std::make_unique<LeastSquaresGradient>(mesh),
-          std::move(mol_visc),
+          make_mol_visc(),
           std::make_unique<LaminarModel>()),
       nullptr,
-      std::move(bcs),
+      make_bcs(),
       std::make_unique<SteadyLocalTimeTerm>(cfl));
 
-  Solver solver(mesh, gas, std::move(eq), std::make_unique<LusgsIntegrator>(1.0));
+  Solver solver(mesh, gas, std::move(eq), make_time_integrator(mean_solver));
 
   StateField states = make_uniform_field(
       mesh.n_cells,
       gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
+  run_warm_up(states);
+
   const auto dump_field = [&](const FieldDumpRun& run) {
     if (field_out.empty()) return;
     const ViscousTerm* viscous = solver.equation().viscous();
@@ -556,7 +617,8 @@ int main(int argc, char** argv) {
   std::cout << std::setprecision(8)
             << "flat_plate_main: nx=" << nx << " ny=" << ny
             << " viscosity=" << visc_mode << " flux=" << flux_mode
-            << " recon=" << recon_mode << " steps=" << report.steps
+            << " recon=" << recon_mode << " mean_solver=" << mean_solver
+            << warm_tag() << " steps=" << report.steps
             << " local_time=" << (report.local_time ? "true" : "false")
             << " init_res=" << report.initial_residual_l2
             << " final_res=" << report.final_residual_l2
@@ -570,6 +632,8 @@ int main(int argc, char** argv) {
        << ",\"viscosity\":\"" << visc_mode << "\""
        << ",\"flux\":\"" << flux_mode << "\""
        << ",\"recon\":\"" << recon_mode << "\""
+       << ",\"mean_solver\":\"" << mean_solver << "\""
+       << warm_json()
        << ",\"steps\":" << report.steps
        << ",\"local_time\":" << (report.local_time ? "true" : "false")
        << ",\"initial_residual_l2\":" << report.initial_residual_l2
