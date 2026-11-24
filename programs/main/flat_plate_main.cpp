@@ -11,6 +11,11 @@
 //      SA の標準出力には ν̂ クリップ発動数と μ_t 範囲を診断として添える（5 章）。
 //    - --field-out 指定時は通常終了・異常終了の解場を write_field_dump で保存
 //      （層流・SA とも同じ書式。ν̂ 列は追加しない）
+//    - --wall-law-out 指定時は SA 経路のみ壁則用 CSV を別途保存（--field-out 書式は不変）。
+//      u_τ = sqrt(τ_w/ρ) は NoSlipWallBc の G2/G3 壁面法線微分と LS 勾配の
+//      接線成分から構成した粘性応力 τ_w とセル密度 ρ から算出し、
+//      y+ = d u_τ ρ/μ、u+ = u/u_τ を各セル中心で評価する（d は壁面重心距離）。
+//      ν̂ は TurbField のスカラー 0 をそのまま出力する。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §1, §4.3, §8
 //    - docs/refactoring_implementation_plan.md Task 4
@@ -24,6 +29,8 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "rans/bc/boundary_condition.hpp"
 #include "rans/bc/farfield_bc.hpp"
@@ -61,8 +68,11 @@ int main(int argc, char** argv) {
   std::string turb_mode = "laminar";
   std::string out_path;
   std::string field_out;
+  std::string wall_law_out;
   double cfl = 8.0;
   long long steps = 200;
+  int max_outer = 20;
+  int transport_steps_per_outer = 20;
   int nx = 32;
   int ny = 24;
 
@@ -84,13 +94,19 @@ int main(int argc, char** argv) {
     else if (arg == "--ny") ny = std::stoi(next("--ny"));
     else if (arg == "--out") out_path = next("--out");
     else if (arg == "--field-out") field_out = next("--field-out");
+    else if (arg == "--wall-law-out") wall_law_out = next("--wall-law-out");
+    else if (arg == "--outer-iters") max_outer = std::stoi(next("--outer-iters"));
+    else if (arg == "--transport-steps") {
+      transport_steps_per_outer = std::stoi(next("--transport-steps"));
+    }
     else if (arg == "--turb") turb_mode = next("--turb");
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
                    "[--flux roe|rusanov] [--recon upwind4|muscl2|first] "
                    "[--turb laminar|sa] "
-                    "[--cfl 8.0] [--steps 200] [--nx 32] [--ny 24] [--out path] "
-                    "[--field-out stem]\n";
+                    "[--cfl 8.0] [--steps 200] [--outer-iters 20] "
+                    "[--transport-steps 20] [--nx 32] [--ny 24] [--out path] "
+                    "[--field-out stem] [--wall-law-out path]\n";
       return 0;
     } else {
       std::cerr << "unknown option: " << arg << "\n";
@@ -222,8 +238,10 @@ int main(int argc, char** argv) {
 
     CoupledReport creport;
     try {
-      creport = coupled.run(states, turb, {.max_steps = steps, .residual_tol = 1e-8},
-                            OuterControl{});
+      creport = coupled.run(
+          states, turb, {.max_steps = steps, .residual_tol = 1e-8},
+          OuterControl{.max_outer = max_outer, .transport_rel_tol = 1e-3,
+                       .transport_steps_per_outer = transport_steps_per_outer});
     } catch (const SolverError& e) {
       if (field_out.empty()) throw;
       std::cerr << "flat_plate_main: " << e.what() << "\n";
@@ -272,7 +290,83 @@ int main(int argc, char** argv) {
          << ",\"outer_iterations\":" << creport.outer_iterations
          << ",\"transport_l2\":" << final_transport
          << ",\"converged\":" << (creport.converged ? "true" : "false")
-         << "}\n";
+         << ",\"mean_initial_res\":" << creport.mean_flow.initial_residual_l2
+         << ",\"mean_final_res\":" << creport.mean_flow.final_residual_l2
+         << ",\"transport_l2_history\":[";
+      for (std::size_t k = 0; k < creport.transport_l2.size(); ++k) {
+        if (k != 0) os << ',';
+        os << creport.transport_l2[k];
+      }
+      os << "]}\n";
+    }
+
+    // 壁則用の独立 CSV（--field-out の列・書式は一切変更しない）。
+    // u_τ は壁面粘性応力 τ_w の接線成分から sqrt(τ_w/ρ) で求める。τ_w は
+    // NoSlipWallBc の G2/G3 壁面法線微分（LS 勾配の法線成分は除去）で構成される。
+    // 同じ x 列の壁面 u_τ をその列の全セルへ対応付け、y+ = d u_τ ρ/μ、u+ = u/u_τ。
+    if (!wall_law_out.empty()) {
+      try {
+        const BoundaryPatch* plate_patch = mesh.find_patch("plate");
+        std::vector<char> is_plate(mesh.faces.size(), 0);
+        if (plate_patch) {
+          for (long long face_id : plate_patch->face_ids) {
+            if (face_id >= 0 && static_cast<std::size_t>(face_id) < is_plate.size()) {
+              is_plate[static_cast<std::size_t>(face_id)] = 1;
+            }
+          }
+        }
+        std::vector<std::pair<double, double>> wall_x_utau;
+        if (viscous) {
+          for (const WallMeasure& measure : viscous->wall_measures()) {
+            const auto fi = static_cast<std::size_t>(measure.face);
+            if (fi >= is_plate.size() || is_plate[fi] == 0) continue;
+            const long long owner = mesh.faces[fi].owner;
+            if (owner < 0 || owner >= mesh.n_cells) continue;
+            const Primitive q = gas.to_primitive(states[static_cast<std::size_t>(owner)], owner);
+            if (q.rho > 0.0 && measure.tau_t >= 0.0) {
+              wall_x_utau.emplace_back(mesh.faces[fi].centroid[0],
+                                       std::sqrt(measure.tau_t / q.rho));
+            }
+          }
+        }
+        std::sort(wall_x_utau.begin(), wall_x_utau.end(),
+                  [](const std::pair<double, double>& a, const std::pair<double, double>& b) {
+                    return a.first < b.first;
+                  });
+        std::ofstream os(wall_law_out);
+        os << std::setprecision(17)
+           << "cell_id,x,y,d,u,v,rho,mu_mol,mu_t,nu_hat,u_tau,y_plus,u_plus,cf\n";
+        if (!wall_x_utau.empty() && viscous &&
+            viscous->mu_mol().size() == static_cast<std::size_t>(mesh.n_cells)) {
+          const auto& mu_mol = viscous->mu_mol();
+          const auto& mu_t = viscous->mu_t();
+          for (long long c = 0; c < mesh.n_cells; ++c) {
+            const auto idx = static_cast<std::size_t>(c);
+            const double x = mesh.cell_centroid[3 * idx];
+            auto it = std::lower_bound(
+                wall_x_utau.begin(), wall_x_utau.end(), x,
+                [](const std::pair<double, double>& entry, double value) {
+                  return entry.first < value;
+                });
+            if (it == wall_x_utau.end()) --it;
+            if (it != wall_x_utau.begin() &&
+                std::fabs((it - 1)->first - x) < std::fabs(it->first - x)) {
+              --it;
+            }
+            const double u_tau = it->second;
+            if (!(u_tau > 0.0)) continue;
+            const Primitive q = gas.to_primitive(states[idx], c);
+            const double d = wf.distance[idx];
+            os << c << ',' << x << ',' << mesh.cell_centroid[3 * idx + 1] << ',' << d << ','
+               << q.u << ',' << q.v << ',' << q.rho << ',' << mu_mol[idx] << ','
+               << mu_t[idx] << ',' << turb.scalar(0)[idx] << ',' << u_tau << ','
+               << d * u_tau * q.rho / mu_mol[idx] << ',' << q.u / u_tau << ','
+               << (u_tau * u_tau * q.rho / (0.5 * rho_inf * U_inf * U_inf)) << '\n';
+          }
+        }
+      } catch (const SolverError& e) {
+        std::cerr << "flat_plate_main: 壁則CSV出力に失敗しました: " << e.what() << "\n";
+      }
     }
 
     sa_dump({.steps = creport.mean_flow.steps,
