@@ -16,6 +16,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <string>
 #include <vector>
 
 #include "rans/core/parallel_for.hpp"

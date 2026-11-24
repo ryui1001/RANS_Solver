@@ -8,11 +8,15 @@
 //    - LeastSquaresGradient::LeastSquaresGradient(): 共通部品で幾何を一括前計算
 //    - LeastSquaresGradient::compute_gradients(): ∇u, ∇v, ∇w, ∇T の一括評価
 //      grad = (A^T A)^+ A^T Δq、Δq = q_nb - q_c、オフセットは ls_stencil 参照
+//    - LeastSquaresGradient::compute_scalar_gradients(): スカラー 1 本の ∇q
+//      grad3[3c+k] = Σ_j inv[3k+j]·Σ_nb Δq·offsets_nb[j]（既存版と同じ丸め順）
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §7.1
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.3
 // ============================================================================
 #include "rans/grad/gradient_evaluator.hpp"
+
+#include <algorithm>
 
 #include "rans/core/parallel_for.hpp"
 
@@ -57,6 +61,37 @@ void LeastSquaresGradient::compute_gradients(const Mesh& mesh, std::span<const P
                     st.inv[static_cast<std::size_t>(3 * i + 1)] * b[1][m] +
                     st.inv[static_cast<std::size_t>(3 * i + 2)] * b[2][m];
       }
+    }
+  });
+}
+
+// 引数 q（入力）と grad3（出力）は役割が異なり、計画書 Task 1 固定の署名を維持する。
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+void LeastSquaresGradient::compute_scalar_gradients(std::span<const double> q,
+                                                    std::span<double> grad3) const {
+  if (static_cast<long long>(q.size()) != n_cells_ ||
+      static_cast<long long>(grad3.size()) != 3 * n_cells_) {
+    throw SolverError(ErrCode::CountMismatch,
+                      "LeastSquaresGradient scalar gradient size mismatch");
+  }
+  const std::size_t nc = static_cast<std::size_t>(n_cells_);
+  std::fill(grad3.begin(), grad3.end(), 0.0);
+
+  // セルごとの出力（grad3[3c..3c+2]）が一意なのでスレッド数非依存・ビット一致。
+  // ランク 0 のセルでは inv が零行列のため、既存版の早期 return と同じ零が入る。
+  parallel_for(0, nc, [&](std::size_t c) {
+    const LsStencil& st = stencils_[c];
+    double b[3] = {0.0, 0.0, 0.0};
+    const double qc = q[c];
+    for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
+      const double dq = q[static_cast<std::size_t>(st.neighbours[k])] - qc;
+      const auto& d = st.offsets[k];
+      for (int i = 0; i < 3; ++i) b[i] += d[static_cast<std::size_t>(i)] * dq;
+    }
+    for (int i = 0; i < 3; ++i) {
+      const std::size_t row = 3U * static_cast<std::size_t>(i);
+      grad3[3 * c + static_cast<std::size_t>(i)] =
+          st.inv[row] * b[0] + st.inv[row + 1] * b[1] + st.inv[row + 2] * b[2];
     }
   });
 }

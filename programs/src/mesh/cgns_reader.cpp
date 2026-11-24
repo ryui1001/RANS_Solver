@@ -1,28 +1,28 @@
 // ============================================================================
 // ① 役割 (Role):
-//    CGNS/ADF ファイル読込・面センサス構築・倍々精度補償幾何計算・rans::Mesh 変換の実装。
+//   CGNS/ADF ファイル読込と rans::Mesh への変換。幾何(面センサス・補償演算)は
+//   UnstructuredMeshBuilder へ抽出済みのため、ここでは CGNS API の解析のみを担当する。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
-//    - CgnsMeshReader::build(): CGNS 4.5 API による HEXA_8/TETRA_4 格子および Boco 読込、
-//      補償加算(DD)による面法線 ΔS・セル体積 ΔV・重心・投影距離計算
+//   - CgnsMeshReader::build(): CGNS 4.5 API で HEXA_8/TETRA_4 体積セルと Boco(境界要素)を読み、
+//     builder へ受け渡す。節点大域 id = zone_vbase + (CGNS 1 始まり id - 1)。
+//   - Boco が 1 つも無いファイルは全境界面を "default" patch に束ねる(従来動作)。
 // ③ 対応する設計書セクション (Design Reference):
-//    - docs/architecture_design.md §6.1, §7.1
-//    - docs/refactoring_implementation_plan.md Task 1
+//   - docs/architecture_design.md §6.1, §7.1
+//   - docs/mesh_io_gap_20261121.md ⑦(共有ビルダ抽出)
 // ============================================================================
 #include "rans/mesh/cgns_reader.hpp"
 
 #include <cgnslib.h>
 #include <sys/stat.h>
 
-#include <algorithm>
-#include <array>
 #include <cmath>
-#include <cstdint>
 #include <cstring>
-#include <limits>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "rans/core/state.hpp"
+#include "rans/mesh/unstructured_builder.hpp"
 
 #ifndef CGN_MAX_NAMELEN
 #define CGN_MAX_NAMELEN 32
@@ -31,97 +31,16 @@
 namespace rans {
 namespace {
 
-struct DD {
-  double hi = 0.0, lo = 0.0;
-  static DD two_sum(double a, double b) {
-    const double s = a + b, bb = s - a;
-    return {s, (a - (s - bb)) + (b - bb)};
-  }
-  static DD two_prod(double a, double b) {
-    const double p = a * b;
-    return {p, std::fma(a, b, -p)};
-  }
-  DD& operator+=(double v) {
-    DD t = two_sum(hi, v);
-    lo += t.lo;
-    const double nh = t.hi + lo;
-    lo -= (nh - t.hi);
-    hi = nh;
-    return *this;
-  }
-  DD& operator+=(const DD& o) {
-    DD r = two_sum(hi, o.hi);
-    r.lo += lo + o.lo;
-    const double nh = r.hi + r.lo;
-    r.lo -= (nh - r.hi);
-    r.hi = nh;
-    return *this = r;
-  }
-  double d() const { return hi + lo; }
-};
-
-struct DD3 { DD x, y, z; };
-
-void loop_area(const double* pts, int n, DD3& S) {
-  S = {};
-  for (int i = 1; i + 1 < n; ++i) {
-    const double* p0 = pts + 3 * i;
-    const double* p1 = pts + 3 * (i + 1);
-    const double x0 = p0[0] - pts[0], y0 = p0[1] - pts[1], z0 = p0[2] - pts[2];
-    const double x1 = p1[0] - pts[0], y1 = p1[1] - pts[1], z1 = p1[2] - pts[2];
-    auto add_c = [](DD& dst, double u0, double v1, double u1, double v0) {
-      DD p = DD::two_prod(u0, v1), q = DD::two_prod(u1, v0);
-      p += -q.hi;
-      p.lo += -q.lo;
-      dst += p.hi;
-      dst.lo += p.lo;
-    };
-    add_c(S.x, y0, z1, z0, y1);
-    add_c(S.y, z0, x1, x0, z1);
-    add_c(S.z, x0, y1, y0, x1);
-  }
-  S.x.hi *= 0.5; S.x.lo *= 0.5;
-  S.y.hi *= 0.5; S.y.lo *= 0.5;
-  S.z.hi *= 0.5; S.z.lo *= 0.5;
-}
-
-double dot_dd(const DD3& S, const double* d) {
-  DD acc;
-  for (int a = 0; a < 3; ++a) {
-    const DD& c = (a == 0) ? S.x : (a == 1 ? S.y : S.z);
-    DD p = DD::two_prod(c.hi, d[a]);
-    acc += p.hi;
-    acc.lo += p.lo;
-    acc += c.lo * d[a];
-  }
-  return acc.d();
-}
-
-enum class ElemKind { Hex, Tet, Quad, Tri };
-constexpr int kHexLoops[6][4] = {{0, 4, 7, 3}, {0, 1, 5, 4}, {1, 2, 6, 5},
-                                 {2, 3, 7, 6}, {0, 3, 2, 1}, {4, 5, 6, 7}};
-constexpr int kTetLoops[4][3] = {{1, 2, 3}, {0, 3, 2}, {0, 1, 3}, {0, 2, 1}};
+enum class ElemKind : std::uint8_t { Hex, Tet, Quad, Tri };
 
 int nnpe(ElemKind k) {
   switch (k) {
     case ElemKind::Hex: return 8;
-    case ElemKind::Tet: return 4;
+    case ElemKind::Tet:
     case ElemKind::Quad: return 4;
     case ElemKind::Tri: return 3;
   }
   return 0;
-}
-
-std::uint64_t hash_verts(const std::int64_t* v, int n) {
-  std::uint64_t h = 0x243f6a8885a308d3ull;
-  for (int i = 0; i < n; ++i) {
-    std::uint64_t x = h ^ (static_cast<std::uint64_t>(v[i]) + 0x9e3779b97f4a7c15ull);
-    x += 0x9e3779b97f4a7c15ull;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-    h = x ^ (x >> 31);
-  }
-  return h;
 }
 
 struct CgSection {
@@ -140,17 +59,9 @@ struct CgBoco {
 struct CgZone {
   std::string name;
   std::int64_t n_node = 0;
-  std::vector<double> coords;
+  std::vector<double> coords;  // SoA: [x.., y.., z..]
   std::vector<CgSection> sections;
   std::vector<CgBoco> bocos;
-};
-
-struct FaceCandidate {
-  std::uint64_t key = 0;
-  std::array<std::int64_t, 4> sorted_v{-1, -1, -1, -1};
-  int n_v = 0;
-  long long owner = -1, neighbour = -1;
-  double area_vec[3]{}, centroid[3]{}, area = 0.0;
 };
 
 void cg_require(int rc, const std::string& what, const std::string& path) {
@@ -278,170 +189,74 @@ Mesh CgnsMeshReader::build() const {
     total_v += zones[static_cast<std::size_t>(z - 1)].n_node;
   }
 
-  struct CellRef { std::size_t z, s; std::int64_t e; ElemKind kind; };
-  std::vector<CellRef> cells;
-  for (std::size_t zi = 0; zi < zones.size(); ++zi)
-    for (std::size_t si = 0; si < zones[zi].sections.size(); ++si) {
-      const CgSection& sec = zones[zi].sections[si];
-      if (sec.kind == ElemKind::Hex || sec.kind == ElemKind::Tet)
-        for (std::int64_t e = 0; e < sec.n_elem(); ++e) cells.push_back({zi, si, e, sec.kind});
-    }
-  if (cells.empty()) throw SolverError(ErrCode::InvalidMesh, "CGNS mesh contains no volume cells", path_);
-
-  Mesh mesh;
-  const std::size_t nc = cells.size();
-  mesh.n_cells = static_cast<long long>(nc);
-  mesh.cell_volume.resize(nc);
-  mesh.cell_inv_volume.resize(nc);
-  mesh.cell_centroid.resize(3 * nc);
-  mesh.cell_h.resize(nc);
-
-  std::vector<FaceCandidate> cands;
-  std::unordered_map<std::uint64_t, std::vector<std::size_t>> face_buckets;
-
-  for (std::size_t ci = 0; ci < nc; ++ci) {
-    const CellRef& cr = cells[ci];
-    const CgZone& z = zones[cr.z];
-    const CgSection& sec = z.sections[cr.s];
-    const int npe = nnpe(cr.kind);
-    const std::size_t nnode = static_cast<std::size_t>(z.n_node);
-    const std::int64_t* vids = sec.conn.data() + static_cast<std::size_t>(cr.e) * npe;
-    double pts[8][3], cc[3] = {0.0, 0.0, 0.0};
-    for (int i = 0; i < npe; ++i) {
-      const std::int64_t vid = vids[i];
-      if (vid < 1 || vid > z.n_node) throw SolverError(ErrCode::InvalidMesh, "CGNS connectivity out of range", z.name);
-      const std::size_t id = static_cast<std::size_t>(vid - 1);
-      for (int d = 0; d < 3; ++d) {
-        pts[i][d] = z.coords[static_cast<std::size_t>(d) * nnode + id];
-        cc[d] += pts[i][d] / npe;
-      }
-    }
-    for (int d = 0; d < 3; ++d) mesh.cell_centroid[3 * ci + static_cast<std::size_t>(d)] = cc[d];
-
-    const int nf = (cr.kind == ElemKind::Hex) ? 6 : 4;
-    const int fl = (cr.kind == ElemKind::Hex) ? 4 : 3;
-    DD vol_acc;
-    double max_area = 0.0;
-    for (int f = 0; f < nf; ++f) {
-      const int* loop = (cr.kind == ElemKind::Hex) ? kHexLoops[f] : kTetLoops[f];
-      std::array<std::int64_t, 4> sv{-1, -1, -1, -1};
-      for (int i = 0; i < fl; ++i) sv[static_cast<std::size_t>(i)] = zone_vbase[cr.z] + vids[loop[i]];
-      std::sort(sv.begin(), sv.begin() + fl);
-      const std::uint64_t key = hash_verts(sv.data(), fl);
-      int start = 0;
-      for (int i = 0; i < fl; ++i) if (zone_vbase[cr.z] + vids[loop[i]] == sv[0]) { start = i; break; }
-      double fpts[4][3], fc[3] = {0.0, 0.0, 0.0};
-      for (int i = 0; i < fl; ++i) {
-        const int lid = loop[(start + i) % fl];
-        for (int d = 0; d < 3; ++d) { fpts[i][d] = pts[lid][d]; fc[d] += pts[lid][d] / fl; }
-      }
-      DD3 Sf;
-      loop_area(fpts[0], fl, Sf);
-      const double dv[3] = {fpts[0][0] - pts[0][0], fpts[0][1] - pts[0][1], fpts[0][2] - pts[0][2]};
-      vol_acc += dot_dd(Sf, dv);
-      const double sx = Sf.x.d(), sy = Sf.y.d(), sz = Sf.z.d();
-      const double farea = std::hypot(std::hypot(sx, sy), sz);
-      max_area = std::max(max_area, farea);
-
-      std::size_t hit = std::numeric_limits<std::size_t>::max();
-      for (std::size_t idx : face_buckets[key]) {
-        if (cands[idx].n_v == fl && cands[idx].sorted_v == sv) { hit = idx; break; }
-      }
-      if (hit == std::numeric_limits<std::size_t>::max()) {
-        FaceCandidate fcnd{key, sv, fl, static_cast<long long>(ci), -1, {sx, sy, sz}, {fc[0], fc[1], fc[2]}, farea};
-        face_buckets[key].push_back(cands.size());
-        cands.push_back(fcnd);
-      } else {
-        if (cands[hit].neighbour >= 0) throw SolverError(ErrCode::InvalidMesh, "non-manifold face in CGNS", path_);
-        cands[hit].neighbour = static_cast<long long>(ci);
-      }
-    }
-    const double vol = vol_acc.d() / 3.0;
-    if (!std::isfinite(vol) || !(vol > 0.0)) throw SolverError(ErrCode::InvalidMesh, "non-positive CGNS volume", path_);
-    mesh.cell_volume[ci] = vol;
-    mesh.cell_inv_volume[ci] = 1.0 / vol;
-    mesh.cell_h[ci] = (max_area > 0.0) ? (3.0 * vol / max_area) : 0.0;
-  }
-
-  auto make_geom = [&](const FaceCandidate& fcnd) -> FaceGeom {
-    FaceGeom fg;
-    fg.owner = fcnd.owner;
-    fg.neighbour = fcnd.neighbour;
-    fg.area = fcnd.area;
-    for (int d = 0; d < 3; ++d) {
-      fg.area_vec[d] = fcnd.area_vec[d];
-      fg.normal[d] = fcnd.area_vec[d] / fcnd.area;
-      fg.centroid[d] = fcnd.centroid[d];
-    }
-    const std::size_t co = static_cast<std::size_t>(fg.owner);
-    for (int d = 0; d < 3; ++d)
-      fg.d_owner += (fg.centroid[d] - mesh.cell_centroid[3 * co + static_cast<std::size_t>(d)]) * fg.normal[d];
-    if (fg.neighbour >= 0) {
-      const std::size_t cn = static_cast<std::size_t>(fg.neighbour);
-      for (int d = 0; d < 3; ++d)
-        fg.d_neighbour += (mesh.cell_centroid[3 * cn + static_cast<std::size_t>(d)] - fg.centroid[d]) * fg.normal[d];
-    }
-    return fg;
-  };
-
-  for (const FaceCandidate& fcnd : cands) if (fcnd.neighbour >= 0) mesh.faces.push_back(make_geom(fcnd));
-  mesh.n_interior_faces = static_cast<long long>(mesh.faces.size());
-
-  std::unordered_map<std::uint64_t, std::vector<long long>> bnd_lookup;
-  std::vector<const FaceCandidate*> bnd_cands;
-  for (const FaceCandidate& fcnd : cands) {
-    if (fcnd.neighbour < 0) {
-      const long long fid = static_cast<long long>(mesh.faces.size());
-      mesh.faces.push_back(make_geom(fcnd));
-      bnd_lookup[fcnd.key].push_back(fid);
-      bnd_cands.push_back(&fcnd);
+  UnstructuredMeshBuilder builder(path_);
+  for (const CgZone& z : zones) {
+    for (std::int64_t k = 0; k < z.n_node; ++k) {
+      const std::size_t nk = static_cast<std::size_t>(k);
+      builder.add_node(z.coords[nk], z.coords[static_cast<std::size_t>(z.n_node) + nk],
+                       z.coords[static_cast<std::size_t>(2 * z.n_node) + nk]);
     }
   }
-  mesh.n_boundary_faces = static_cast<long long>(mesh.faces.size()) - mesh.n_interior_faces;
+
+  for (std::size_t zi = 0; zi < zones.size(); ++zi) {
+    const CgZone& z = zones[zi];
+    const std::int64_t vbase = zone_vbase[zi];
+    for (const CgSection& sec : z.sections) {
+      if (sec.kind != ElemKind::Hex && sec.kind != ElemKind::Tet) continue;
+      const CellKind ck = (sec.kind == ElemKind::Hex) ? CellKind::Hex : CellKind::Tet;
+      const int npe = nnpe(sec.kind);
+      for (std::int64_t e = 0; e < sec.n_elem(); ++e) {
+        long long ids[8];
+        // 節点 id は大域(add_node 順 = zone_vbase + CGNS id - 1)で渡す。
+        for (int i = 0; i < npe; ++i) {
+          const std::int64_t vid = sec.conn[static_cast<std::size_t>(e * npe + i)];
+          if (vid < 1 || vid > z.n_node) {
+            throw SolverError(ErrCode::InvalidMesh, "CGNS connectivity out of range", z.name);
+          }
+          ids[i] = vbase + vid - 1;
+        }
+        builder.add_cell(ck, ids);
+      }
+    }
+  }
+  if (builder.n_cells() == 0) {
+    throw SolverError(ErrCode::InvalidMesh, "CGNS mesh contains no volume cells", path_);
+  }
 
   bool has_bocos = false;
-  for (const CgZone& z : zones) if (!z.bocos.empty()) has_bocos = true;
-  if (!has_bocos) {
-    BoundaryPatch def{"default", {}};
-    for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi)
-      def.face_ids.push_back(fi);
-    mesh.patches.push_back(std::move(def));
-  } else {
-    std::unordered_map<std::string, std::size_t> pmap;
-    for (std::size_t zi = 0; zi < zones.size(); ++zi) {
-      const CgZone& z = zones[zi];
-      for (const CgBoco& bc : z.bocos) {
-        auto it_map = bc_map_.find(bc.name);
-        const std::string pname = (it_map != bc_map_.end()) ? it_map->second : bc.name;
-        if (pmap.find(pname) == pmap.end()) {
-          pmap[pname] = mesh.patches.size();
-          mesh.patches.push_back(BoundaryPatch{pname, {}});
-        }
-        BoundaryPatch& patch = mesh.patches[pmap[pname]];
-        auto add_elem = [&](std::int64_t elem_id) {
-          for (const CgSection& sec : z.sections) {
-            if ((sec.kind != ElemKind::Quad && sec.kind != ElemKind::Tri) ||
-                elem_id < sec.first || elem_id > sec.last) continue;
-            const int fl = nnpe(sec.kind);
-            const std::int64_t* ids = sec.conn.data() + static_cast<std::size_t>(elem_id - sec.first) * fl;
-            std::array<std::int64_t, 4> sv{-1, -1, -1, -1};
-            for (int i = 0; i < fl; ++i) sv[static_cast<std::size_t>(i)] = zone_vbase[zi] + ids[i];
-            std::sort(sv.begin(), sv.begin() + fl);
-            const std::uint64_t key = hash_verts(sv.data(), fl);
-            for (long long fid : bnd_lookup[key]) {
-              const FaceCandidate* fc = bnd_cands[static_cast<std::size_t>(fid - mesh.n_interior_faces)];
-              if (fc->n_v == fl && fc->sorted_v == sv) { patch.face_ids.push_back(fid); return; }
+  for (std::size_t zi = 0; zi < zones.size(); ++zi) {
+    const CgZone& z = zones[zi];
+    const std::int64_t vbase = zone_vbase[zi];
+    for (const CgBoco& bc : z.bocos) {
+      has_bocos = true;
+      auto it_map = bc_map_.find(bc.name);
+      const std::string pname = (it_map != bc_map_.end()) ? it_map->second : bc.name;
+      auto add_elem = [&](std::int64_t elem_id) {
+        for (const CgSection& sec : z.sections) {
+          if ((sec.kind != ElemKind::Quad && sec.kind != ElemKind::Tri) ||
+              elem_id < sec.first || elem_id > sec.last) continue;
+          const int fl = nnpe(sec.kind);
+          long long ids[4];
+          for (int i = 0; i < fl; ++i) {
+            const std::int64_t vid = sec.conn[static_cast<std::size_t>((elem_id - sec.first) * fl + i)];
+            if (vid < 1 || vid > z.n_node) {
+              throw SolverError(ErrCode::InvalidMesh, "CGNS connectivity out of range", z.name);
             }
+            ids[i] = vbase + vid - 1;
           }
-        };
-        if (bc.pointset == "ElementRange") for (std::int64_t id = bc.first; id <= bc.last; ++id) add_elem(id);
-        else if (bc.pointset == "ElementList") for (std::int64_t id : bc.points) add_elem(id);
-      }
+          builder.add_patch_face(pname, ids, fl);
+          return;
+        }
+        throw SolverError(ErrCode::InvalidBc, "boco element matches no boundary element section",
+                          path_ + " / boco=" + bc.name);
+      };
+      if (bc.pointset == "ElementRange") for (std::int64_t id = bc.first; id <= bc.last; ++id) add_elem(id);
+      else if (bc.pointset == "ElementList") for (std::int64_t id : bc.points) add_elem(id);
     }
   }
+  if (!has_bocos) builder.set_default_patch("default");
 
-  mesh.validate();
-  return mesh;
+  return builder.build();
 }
 
 }  // namespace rans

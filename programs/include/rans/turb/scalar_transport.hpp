@@ -1,0 +1,152 @@
+#pragma once
+// ============================================================================
+// ① 役割 (Role):
+//    乱流スカラー 1 本の対流・拡散・源項を組み立て、陰 Euler を 1 ステップ進める
+//    部品。平均流 5×5 離散・ViscousTerm・ResidualWorkspace は変更しない（分離解 D1）。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - struct rans::TransportCellContext: 源項フックへ渡すセル量。
+//    - class rans::TransportSource: evaluate(ctx, s_out, d_implicit_out)。
+//      s_out は残差への明示加算、d_implicit_out は破壊項の陰係数 Λ（対角 +Λ）。
+//    - struct rans::ScalarTransportSpec: cfl, line_sweeps。
+//    - class rans::ScalarTransport: set_source / set_bc / step / residual_l2、
+//      および診断・検証専用の residual_cells / net_boundary_flux_sum。
+//      dt_c = cfl·V_c / (Σ_f |ū_f·ΔS_f| + Σ_f (ν_f+ν̂_f)/σ·A_f/(d_o+d_n))、
+//      対流は 1 次上流、拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
+//      LS 勾配は源項の |∇ν̂|² のみ。step 後に clip_min(0)（D4）。
+//      境界面は patch 名 → TurbBcSet::find() → face_value() を step 入口で 1 回解決し、
+//      面ループ内には find()・文字列比較・分岐を置かない。未登録 patch は preserve。
+//    - residual_l2: workspace.cpp:137-156 と同じ体積重みのスカラー版。
+//    - residual_cells / net_boundary_flux_sum: 診断・検証専用（Gate の保存則収支検査）。
+//      residual_cells[c] は prepare() 後の凍結係数で組み立てたセル別残差。
+//      net_boundary_flux_sum は境界面流束の符号付き合計（内部面は active=1 で寄与しない）。
+//      恒等式 Σ_c R_c = net_boundary_flux_sum + Σ_c V_c(Λ_c φ_c − s_c)。
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2 / Task 3
+//    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
+// ============================================================================
+#include <cstddef>
+#include <span>
+#include <vector>
+
+#include "rans/core/ideal_gas.hpp"
+#include "rans/grad/gradient_evaluator.hpp"
+#include "rans/grad/ls_stencil.hpp"
+#include "rans/mesh/mesh.hpp"
+#include "rans/mesh/wall_distance.hpp"
+#include "rans/turb/scalar_line_sgs.hpp"
+#include "rans/turb/turb_field.hpp"
+
+namespace rans {
+
+class TurbBcSet;  // 乱流スカラー専用 BC セット（turb_bc.hpp）。set_bc の引数型。
+
+struct TransportCellContext {
+  double nu_hat = 0.0;
+  double d_wall = 0.0;
+  double nu = 0.0;
+  double rho = 0.0;
+  double omega = 0.0;
+  double grad_nu_hat2 = 0.0;
+};
+
+class TransportSource {
+ public:
+  virtual ~TransportSource() = default;
+  virtual void evaluate(const TransportCellContext& ctx, double& s_out,
+                        double& d_implicit_out) const = 0;
+};
+
+struct ScalarTransportSpec {
+  double cfl = 5.0;
+  int line_sweeps = 2;
+};
+
+class ScalarTransport {
+ public:
+  ScalarTransport(const Mesh& mesh, const IdealGas& gas, const WallDistanceField& dist);
+
+  void set_source(const TransportSource* src) { src_ = src; }
+  void set_bc(const TurbBcSet* bc) { bc_ = bc; }
+
+  void step(TurbField& field, std::span<const Primitive> prim,
+            std::span<const double> mu_mol, const ScalarTransportSpec& spec);
+
+  std::vector<double> residual_l2(const TurbField& field, std::span<const Primitive> prim,
+                                  std::span<const double> mu_mol) const;
+
+  // 以下 2 つは診断・検証専用。製品の収束判定は residual_l2 のみが読む。
+  // セル別残差（面流束の owner/neighbour 打消し込み・源項 V(Λφ−s) 込み）。
+  std::vector<double> residual_cells(const TurbField& field,
+                                     std::span<const Primitive> prim,
+                                     std::span<const double> mu_mol) const;
+  // 境界面流束の符号付き合計。内部面は active=1 で寄与しない。
+  double net_boundary_flux_sum(const TurbField& field, std::span<const Primitive> prim,
+                               std::span<const double> mu_mol) const;
+
+ private:
+  // 面 1 枚の接続情報。境界面は neighbour=owner・active=0 として配列外の
+  // ダミースロットへ書き、ループ内の境界判定分岐をなくす。
+  struct FaceConn {
+    long long owner = -1;
+    long long neighbour = -1;
+    std::size_t owner_k = 0;
+    std::size_t neighbour_k = 0;
+    double area_vec[3]{};
+    double area = 0.0;
+    double d_owner = 0.0;
+    double d_neighbour = 0.0;
+    double active = 0.0;  // 内部・周期面 = 1、境界面 = 0
+  };
+
+  // 診断アクセサと残差組み立てで共有する 1 面の流束（prepare() 後の凍結係数を読む）。
+  double face_flux_at(std::size_t face_index, std::span<const double> phi) const;
+
+  std::size_t stencil_index(long long cell, long long other) const;
+  void validate_inputs(const TurbField& field, std::span<const Primitive> prim,
+                       std::span<const double> mu_mol) const;
+  void prepare(const TurbField& field, std::span<const Primitive> prim,
+               std::span<const double> mu_mol, const ScalarTransportSpec& spec) const;
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters): diag/rhs は役割が異なる
+  void assemble_system(std::span<const double> phi, std::vector<double>& diag,
+                       std::vector<double>& rhs, std::vector<std::vector<double>>& lower,
+                       std::vector<std::vector<double>>& upper);
+  // NOLINTEND(bugprone-easily-swappable-parameters)
+
+  const Mesh& mesh_;
+  // 署名は計画書固定。γ はスカラー輸送の離散には現れないため保持のみ
+  // （T6 の乱流熱伝導 κ_t で使用する）。
+  [[maybe_unused]] const IdealGas& gas_;
+  const WallDistanceField& dist_;
+  const TransportSource* src_ = nullptr;
+  const TurbBcSet* bc_ = nullptr;  // nullptr または未登録 patch は preserve。
+
+  LeastSquaresGradient grad_;
+  ScalarLineSgs sgs_;
+  std::vector<LsStencil> stencils_;
+  std::vector<FaceConn> faces_;
+
+  // 1 ステップ中は freeze する作業領域（residual_l2 からも参照するため mutable）。
+  mutable std::vector<double> diag_spatial_;
+  mutable std::vector<std::vector<double>> off_coef_;
+  mutable std::vector<std::vector<double>> lam_off_;
+  mutable std::vector<double> lam_sum_;
+  mutable std::vector<double> dt_c_;
+  mutable std::vector<double> face_mdot_;
+  mutable std::vector<double> face_coef_;
+  // 境界面の BC 解決結果（prepare() で 1 回だけ更新、面ループ内では読むだけ）。
+  mutable std::vector<double> face_ext_;      // 外部 ν̂。未登録 patch は owner 値。
+  mutable std::vector<double> face_bc_;       // BC 登録面 = 1、内部・preserve = 0。
+  mutable std::vector<double> bc_rhs_;        // BC 由来の既知流束（セル主）。
+  std::vector<std::size_t> bnd_face_conn_;    // mesh 面 ID → faces_ 添字（境界面のみ）。
+  mutable std::vector<double> u_scalar_;
+  mutable std::vector<double> v_scalar_;
+  mutable std::vector<double> nu_;
+  mutable std::vector<double> omega_;
+  mutable std::vector<double> grad_nu_;
+  mutable std::vector<double> grad_u_;
+  mutable std::vector<double> grad_v_;
+  mutable std::vector<double> s_src_;
+  mutable std::vector<double> lam_src_;
+};
+
+}  // namespace rans

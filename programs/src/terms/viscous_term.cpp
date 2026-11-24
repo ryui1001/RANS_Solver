@@ -75,7 +75,8 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
   kappa_eff_.resize(nc);
 
   mol_visc_->compute_cells(gas, prim, mu_mol_, kappa_mol_);
-  turb_model_->compute_eddy_viscosity(mesh, gas, prim, grad_u_, mu_mol_, mu_t_, kappa_t_);
+  turb_model_->compute_eddy_viscosity(mesh, gas, prim, grad_u_, grad_v_, mu_mol_, mu_t_,
+                                      kappa_t_);
 
   for (std::size_t c = 0; c < nc; ++c) {
     mu_eff_[c] = mu_mol_[c] + mu_t_[c];

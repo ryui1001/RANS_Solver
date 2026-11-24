@@ -32,9 +32,12 @@ add_library(rans_solver_lib STATIC
   src/core/workspace.cpp
   src/core/parallel_for.cpp
   src/mesh/mesh.cpp
+  src/mesh/unstructured_builder.cpp
+  src/mesh/native_mesh_reader.cpp
   src/mesh/cgns_reader.cpp
   src/mesh/box_generator.cpp
   src/mesh/flat_plate_generator.cpp
+  src/mesh/wall_distance.cpp
   src/flux/inviscid_flux.cpp
   src/flux/rusanov_flux.cpp
   src/flux/roe_flux.cpp
@@ -61,7 +64,14 @@ add_library(rans_solver_lib STATIC
   src/time/newton_krylov_integrator.cpp
   src/solver/equation_system.cpp
   src/solver/solver.cpp
-  src/solver/grid_sequencing.cpp)
+  src/solver/coupled_solver.cpp
+  src/io/field_dump.cpp
+  src/solver/grid_sequencing.cpp
+  src/turb/turb_field.cpp
+  src/turb/scalar_line_sgs.cpp
+  src/turb/scalar_transport.cpp
+  src/turb/sa_model.cpp
+  src/turb/turb_bc.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
 
@@ -78,12 +88,15 @@ endif()
 add_executable(flat_plate_main main/flat_plate_main.cpp)
 target_link_libraries(flat_plate_main PRIVATE rans_solver_lib)
 
+add_executable(rmesh_field_dump main/rmesh_field_dump.cpp)
+target_link_libraries(rmesh_field_dump PRIVATE rans_solver_lib)
+
 # ---------------------------------------------------------------------------
 # Integration Gate Tests (tests/gates/) — Primary Program Correctness Axis
 # ---------------------------------------------------------------------------
 enable_testing()
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate)
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})

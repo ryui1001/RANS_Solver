@@ -1,0 +1,22 @@
+schema_version = 1
+[[case]]
+name = "flatplate_laminar"
+kind = "flow"
+stem = "results/S6/flatplate_laminar/field"
+criteria = "programs/tests/criteria/turbulence_2d.toml"
+cmd = ["./build/flat_plate_main", "--nx", "96", "--ny", "48", "--steps", "120",
+       "--field-out", "results/S6/flatplate_laminar/field"]
+timeout_s = 600
+[[case]]
+name = "jet2d_mesh"
+kind = "mesh"
+stem = "results/S6/mesh/jet2d_3levdn.cells.csv"
+criteria = "programs/tests/criteria/turbulence_2d.toml"
+cmd = ["./build/rmesh_field_dump", "--mesh", "results/S6/mesh/jet2d_3levdn.rmesh",
+       "--out", "results/S6/mesh/jet2d_3levdn.cells.csv", "--wall", "viscous_solid",
+       "--json", "results/S6/mesh/jet2d_3levdn.dump.json"]
+timeout_s = 300
+inputs = ["results/S6/mesh/jet2d_3levdn.rmesh"]
+
+[case.references]
+mindist = "datasets/benchmarks/nasa_tmr/coflowingjet2d/mindist.dat"

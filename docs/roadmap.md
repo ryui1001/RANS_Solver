@@ -71,7 +71,8 @@ S1 は**完了済み**として扱う。S1 の再実装、criteria の変更、�
 | S3 | Euler 方程式の基本検証（解析解・保存則・entropy） | S2 | S2 の次 | 同上 |
 | S4 | MUSCL 再構成・勾配・limiter・空間精度検証（設計次数） | S3 | S3 の次 | 同上 |
 | S5 | 粘性流束・壁面境界（断熱/isothermal）・層流検証 | S4 | S4 の次 | 同上 |
-| S6 | SA 乱流モデル・壁距離・TMR bump3d 検証 | S5 | S5 の次 | 同上 |
+| S6 | 2D 乱流閉包（SA・k-ω SST）・壁距離・2D 検証 | S5 | S5 の次 | 同上。3D TMR bump3d は S6b へ分離（2026-11-21） |
+| **S6b** | 3D TMR bump3d 検証・3D 前処理と高速化 | S6 | S6 の次 | `stages.toml` に S6b エントリは未登録。OpenSpec change `s6b-3d-preconditioning` で管理 |
 | S7 | 段間静翼・周期境界・LS89/SPLEEN 比較 | S6 | S6 の次（S8 の前） | LS89 不確かさ表が未入手。S7 は blocked |
 | S8 | 回転座標系（MRF）・保存則・遠心/コリオリ源項 | **S5** | S7 の後（明示辺なし） | `stages.toml` では **S6/S7 と独立**。OpenSpec の列挙順を依存辺と読み替えない |
 | S9 | mixing-plane・多領域連成・Aachen 1.5 段比較 | **S7, S8** | S8 の後 | S7 と S8 の両方が必要。OpenSpec の列挙と整合 |
@@ -101,7 +102,8 @@ S1 は**完了済み**として扱う。S1 の再実装、criteria の変更、�
 | S3 | `numerical_verification.toml` | draft | 空 | true | 同上 |
 | S4 | `numerical_verification.toml` | draft | 空 | true | 同上。MUSCL 設計次数の文献 ID 017 は criteria に言及 |
 | S5 | `numerical_verification.toml` | draft | 空 | true | 同上。層流解析解・壁面条件の文献 ID は未確認 |
-| S6 | `nasa_tmr_bump3d.toml` | draft | 数値案あり。未承認のため PASS に使わない | true | TMR SA 参照 ZIP 8、収束 DAT 2、入力/補足 4 の取得記録。数値比較は未実施 |
+| S6 | `turbulence_2d.toml` | **approved（部分承認）** | 平板・bump2d の相対許容値と y+ 上限、再付着点の実測差 0.40 は承認済（2026-11-21）。空欄 5 項目（壁距離 3、後方段差の同一モデル参照差、MMS `tol_p`）は第 2 回承認待ちで該当比較は skip | true | TMR 2D 4 ID（bump2d/flatplate2d/backstep2d/coflowingjet2d）を取得・SHA 照合済。閾値は収束 DAT から実測導出（`s6_criteria_derivation.py`）。`criteria_lint` は pass。実装・比較は未実施 |
+| S6b | `nasa_tmr_bump3d.toml` | draft | 数値案あり。未承認のため PASS に使わない | true | TMR SA 参照 ZIP 8、収束 DAT 2、入力/補足 4 の取得記録。数値比較は未実施 |
 | S7 | `ls89.toml`, `spleen_c1.toml` | draft | 両方とも空 | **false** | LS89 は ZIP と mur43〜49 の条件/圧力分布を確認。不確かさ表は未入手。SPLEEN は ZIP 取得・CRC 合格だが全体展開とメッシュ生成が未実施 |
 | S8 | `numerical_verification.toml` | draft | 空 | true | 外部ベンチマーク不要。回転座標・源項の文献 ID は未確認。ソルバー未着手 |
 | S9 | `su2_aachen.toml` | draft | 空（golden run 後に人間が確定） | true | coarse `.su2`、`solution_flow_0〜2`、SU2 設定 4 件を取得。NZONE=3/NDIME=3 を確認。golden run は未実行 |
@@ -355,7 +357,7 @@ S4 が pass して初めて S5 へ進む。limiter 選択・格子系列・閾�
 - 証拠: 物性モデル、壁面条件、解析解の条件と出典、保存則、テスト結果、criteria ハッシュ、ゲート結果。
 
 #### ⑦ 次へ進む条件
-S5 が pass すると、`stages.toml` 上は **S6 と S8 の両方**が独立に開始可能になる。S6 と S8 の間に依存辺は無い。S7 は S6 に依存するため、S5 pass だけでは開かない。
+S5 が pass すると、`stages.toml` 上は **S6 と S8 の両方**が独立に開始可能になる。S6 と S8 の間に依存辺は無い。S7 は S6 に依存するため、S5 pass だけでは開かない。S6b（3D 検証）は S6 の後に置くが、`stages.toml` 未登録のため機械上の依存辺は S6 のみで読む。
 
 #### ⑧ 不足・不確実性と停止条件
 - 未確定: 粘性係数・熱伝導率モデル、壁面熱条件、層流解析解、物性、閾値。
@@ -364,52 +366,81 @@ S5 が pass すると、`stages.toml` 上は **S6 と S8 の両方**が独立に
 
 ---
 
-### S6 — SA 乱流モデル・壁距離・TMR bump3d 検証
+### S6 — 2D 乱流閉包（SA・k-ω SST）・壁距離・2D 検証
+
+2026-11-21 に S6 を分割した。**S6 は 2D で閉包を完成させる段**とし、3D TMR bump3d との数値比較・3D 前処理と高速化は **S6b** へ移した（`nasa_tmr_bump3d.toml` は S6b が持つ）。
 
 #### ① 目的とソルバー機能
-Spalart–Allmaras（SA、criteria が求める場合は SA-neg を含む）乱流モデル、壁距離、乱流粘性、RANS 閉包を導入し、NASA TMR bump3d で検証する。
+Spalart–Allmaras（SA、1 式）と k-ω SST（Menter 1994、TMR 命名 SSTm）を 2D で実装し、壁距離・乱流粘性・乱流熱伝導率の閉包を交換部品として平均流ソルバへ供給する。両モデルを同一格子・同一条件で解いた**交差検証（C3）まで**が本段の第一目標。連成は分離解（平均流 5×5 と前処理は不変、輸送系は独立 n 本）で、モノリシック 6×6 / 7×7 は棄却済み（design D1）。
 
 #### ② 完了状態／依存
-- 依存: S5（未着手・criteria 未承認）。
-- 状態: **未着手**。TMR 参照データの取得記録はあるが、数値比較と solver 検証は未実施。
-- 旧 `data_ready=true` は、TMR メッシュ・SA 参照・収束表が disk 上にあるという旧主張。本コピーでは原データを再確認できない。
+- 依存: S5（approved 2026-11-19）。
+- 状態: **進行中**。出典登録・2D ベンチマーク 4 ID の収得・criteria 閾値の実測導出と**部分承認の取得**（2026-11-21）まで完了。実装は未着手。
+- criteria `turbulence_2d.toml` は **approved（2026-11-21 部分承認）**。数値の入った項目（平板 Cf 0.5%・C_D 0.6%・y+ 上限 SST 0.2/SA 1.0、bump2d SA .5/.8/1.0/1.0%、SST .7/.5/.6/.6%、後方段差の実測差 0.40）で判定してよい。空欄 5 項目（壁距離 3、後方段差の同一モデル参照差、MMS `tol_p`）は未承認のままなので、それらを含む比較は **skip のまま**で pass にしない。
 
 #### ③ 実装範囲と対象外
-1. SA の定式化・変数・境界条件を、入手可能な文献に基づいて確定する。SA-neg の要否は criteria に従う。
-2. 壁距離の計算法を選定し、検証する。壁距離の定義・アルゴリズム・精度は TBD と明記する。
-3. 乱流粘性・乱流熱伝導率の閉包を実装する。
-4. TMR bump3d のメッシュ、境界条件、入口条件、参照データを確認する。criteria 草案の格子・条件と実データの対応を検証する。
-5. CL、Cd、Cd,v などの比較を、承認されたプロトコルで行う。Cd,p の扱い、Cp の再サンプリング、閾値の合成方法は未確定。
-6. 収束・格子依存・参照解の適格性を記録する。
-7. 単体・乱流モデル・ベンチマーク比較のテストを作る。
+1. 壁距離（2D）: 構造格子は解析幾何で厳密、非構造は壁面交点探索＋内挿。定義は「セル中心から最近傍壁面」の 1 種類に固定。外部参照は `coflowingjet2d/mindist.dat`（節点値）。
+2. 乱流輸送系の部品 API（輸送変数 n = 1 / 2 を同一配線で扱う）と、閉包 map への乱流場供給。面・セルループ内に分岐を作らない。実装現状は記憶 layout が n=2 対応（スカラー主）で、輸送 step はスカラー 0 のみを通る。n=2 の配線完成は SST（6 章）まで残る（`docs/s6_implementation.md` 4 章）。
+3. SA: 生成・破壊項の陰処理、負値対策はクリップ形の 1 種類のみ（SA-neg は使わない）、壁 $\tilde\nu=0$・入口 $\tilde\nu/\nu=3$・遠方境界。
+4. SST: $k$・$\omega$ 輸送 2 本＋交差拡散項＋F1/F2 ブレンディング。壁境界は $k_{wall}=0$、$\omega_{wall}=10\cdot 6\nu/(\beta_1(\Delta d_1)^2)$。生成項リミッタは 1994 頁の $\min(\mathcal{P},\,20\beta^*\rho\omega k)$。
+5. 検証: 乱流 MMS の設計次数、conformability、層流極限、ZPG 平板の $u^+$–$y^+$、bump2d、後方段差、SA⇔SST 交差検証。
 
-**明示的な対象外**: 静翼・周期境界（S7）、回転座標（S8）、mixing-plane・多領域（S9）、GPPS（S10）。S6 の benchmark は TMR bump3d に限定する。
+**明示的な対象外**: 3D TMR bump3d との数値比較・3D 前処理と高速化（S6b）、壁関数、SA-neg、遷移モデル、RSM、曲率・回転補正、静翼・周期境界（S7）、回転座標（S8）、mixing-plane・多領域（S9）、GPPS（S10）。
 
 #### ④ 文献・ベンチマークと準備状況
-- 文献: criteria の comparison protocol が knowledge ID **005/009/011** を参照。SA 原典は Menter 1994 とされるが、未取得・ID 未確認（STATUS）。knowledge 索引の全数式・全ページ精読は未実施。
-- ベンチマーク: NASA TMR 3D bump-in-channel SA。参照 ZIP 8、収束 DAT 2、入力/補足 4 の取得記録（STATUS）。CRC・コピー後 SHA-256 は合格記録。**数値比較・メッシュ品質・不確かさ精査は合格ではない。**
-- **資料準備**: 参照データの取得記録あり、SA 原典・一部文献は不足。**機能検証**: 未実施。
+- 文献（`datasets/knowledge/README.md` の ID）: 001 SA 原典、002 低 Reynolds 数領域の整理、007 SA 実装の訂正・明確化、036 Menter TM-103975（1992）、041 Menter 1994（SST 原典・誌面版）、042 SST-2003 の差分。式・定数・壁境界・自由流条件の一次資料は `knowledge/tmr_equations/`（`temp1sst.tex` = 1994、`temp4sst.tex` = 2003 差分と誤記訂正、`tempsstbump.tex`、`tempsstflat.tex`）と `knowledge/tmr_pages/`（SST/SA 頁の HTML＋画像）。
+- ベンチマーク（`datasets/benchmarks/nasa_tmr/`、Git 非登録）: `bump2d` 184f 245.5 MB、`flatplate2d` 211f 48.2 MB、`backstep2d` 69f 97.1 MB、`coflowingjet2d` 91f 87.0 MB（原本のみ、単位は $10^6$ バイト）。各 ID に README・acquisition.json・CHECKSUMS.sha256 を用意し、SHA-256 照合は全件 OK、`.gz` は `gzip -t` 合格。
+- 閾値の導出は `programs/tools/processing/s6_criteria_derivation.py` が TMR の収束 DAT から実測し、`results/S6/criteria_derivation_2d.json` へ出す（コード間ばらつき ⊕ 格子 1 レベル差分の RSS、$y^+$ 感度、再付着点のゼロ交差）。
+- **資料準備**: 完了。**機能検証**: 未実施（実装未着手・criteria 未承認）。
 
 #### ⑤ テスト／数値検証
-- 単体: SA 変数、壁距離、乱流粘性、境界条件、有限性。
-- 解析・保存則: 乱流モデルの整合性、壁距離の幾何検査、保存則が乱流閉包後も破れないこと。
-- ベンチマーク: TMR bump3d の CL/Cd/Cd,v と Cp。比較プロトコル、測点、正規化、収束、格子を記録する。閾値は criteria 承認後。
-- Cd,p は、criteria 草案で未収束・扱い未確定とされている。人間が「収束傾向のみを対象」「閾値を再起案」「対象外」のいずれかを決めるまで pass 判定に使わない。
-- Cp の再サンプリング（順序付きゾーンを 1 次元分布へ落とす方法）は未確定。golden run 前に確定する。
-- 閾値の合成（RSS か線型和か）は未確定。草案値を PASS 基準にしない。
+- Gate（`programs/tests/gates/`）: 壁距離、SA、SST の統合 Gate を 1 Step 1 本。同一実行内で conformability・乱流量の有限性・異常値検知・保存則収支を判定する。
+- verification: NS+SA と NS+$k$+$\omega$ 連成の MMS（壁なし Dirichlet 囲い・3 格子系列）で空間次数、層流極限（Couette/Poiseuille）、ZPG 平板の $u^+$–$y^+$。
+- validation: 平板の $C_f$・$C_D$、bump2d の $C_L$/$C_D$/$C_{D,p}$/$C_{D,v}$、後方段差の再付着点と表面分布、SA↔SST 差。SA 参照へ SST 解を突き合わせるなどの**モデル違いの突き合わせは診断のみ**で pass にしない。
+- 実測済みの参照側ばらつき（案の根拠）: bump2d SA $C_L$ 0.395%・$C_D$ 0.587%・$C_{D,p}$ 0.762%・$C_{D,v}$ 0.711%、SST 0.530/0.340/0.404/0.430%、平板 $C_f(x{=}0.97)$ 0.042%・$C_D$ 0.303%。$y^+$ は 0.09→0.19 で SA 0.009%・SST 0.413%（$C_D$）動くため、上限を SST 0.2 / SA 1.0 にした。
+- 導出できない量は数値を書かない: 壁距離の 3 閾値、後方段差の同一モデル参照との差、MMS の `tol_p` は空欄のまま導出手順だけを記載し、第 2 回承認で確定する（承認されるまで該当比較は skip）。
+- 閾値の合成は **RSS に確定**（2026-11-21 承認）。線型和（安全側）へは変更しない。bump3d 側の criteria（S6b）も同じ合成則に揃えるか、S6b 承認時に改めて決める。
 
 #### ⑥ 完了 criteria と証拠
-- criteria: `nasa_tmr_bump3d.toml` が approved。CL/Cd/Cd,v と Cp の扱い、Cd,p の扱い、閾値、比較プロトコルが承認済み。全タスク pass、ゲート overall pass、skip なし。
-- 証拠: メッシュ・設定・入口条件・ソルバー版、収束ログ、参照データのハッシュ、比較結果、不確かさの扱い、criteria ハッシュ、ゲート結果。
-- **文献・データが揃ったことと、solver が TMR で検証済みであることを分ける。** 取得記録だけでは S6 pass にしない。
+- criteria: `turbulence_2d.toml` の**第 2 回承認まで揃って** approved（`[approval]` の承認者・承認日・根拠・`content_sha256` 揃い、空欄 5 項目に値が入る）。全ゲート overall pass、skip なし。部分承認の段階で accepted と呼ばない。
+- 証拠: `results/S6/acceptance.json`、診断プロット、閾値導出 JSON、メッシュ・設定・入口条件・ソルバー版・収束ログ・参照データハッシュ・比較結果、criteria の `content_sha256`。再現コマンドは `docs/s6_implementation.md` に記録する。
+- **文献・データが揃ったことと、solver が検証済みであることを分ける。** 取得記録と閾値導出だけでは S6 pass にしない。
 
 #### ⑦ 次へ進む条件
-S6 が pass して初めて S7 へ進む。Cd,p・Cp 再サンプリング・閾値のいずれかが未承認なら pass しない。
+S6（2D で SA・SST を両方完成し、交差検証まで合格）が pass して初めて S7 へ進む。S7 が依存するのは**乱流閉包そのもの**なので、3D 検証を S6b へ移しても S7 の依存の意味は変わらない。ただし S6b 未完了のあいだは、S7 以降の結果に「3D 乱流は未検証」を明記する。bump3d の数値比較を S6 の合格条件として扱うことはしない。
 
 #### ⑧ 不足・不確実性と停止条件
-- 未確定: SA 原典・SA-neg の要否、壁距離法、乱流境界条件、TMR の実メッシュと criteria の対応、Cp 再サンプリング、Cd,p の扱い、RSS/線型和、閾値。
-- 参照データの CRC・ハッシュ・メタデータが合わない、参照解の収束・適格性が確認できない、または BLADE/BC の対応が不明な場合は停止する。
-- Cd,p や Cp の未確定を、暫定閾値で埋めない。人間が扱いを決めるまで、該当比較を pass にしない。
+- 承認で確定（2026-11-21）: 平板 SST の参照は **SSTm（1994 版・plain SST）**、SST-Vm との差は報告のみ。合成則は **RSS**。
+- 残る未確定（criteria `pending_second_approval` の 5 キー）: 壁距離の 3 閾値、後方段差の同一モデル参照との差、MMS の `tol_p`。いずれも初測の実測値から導いて第 2 回承認を取る。加えて bump2d の $S_{ref}/C_{ref}$ 公式定義は典型入力との突き合わせが未完了（判定には使わず相対比較に限定）。
+- 壁距離の公式参照 `mindist.dat` がどのアルゴリズム・どの格子レベルで生成された値か不明なため、実測ばらつきから導いた値だけを閾値に使う。
+- 対数則適合が $y^+$ 依存で失敗する場合は「格子不足」と「モデルの誤り」を切り分けて提出する。暫定閾値で埋めない。
+- 分離固定点が 2D で既に収束しない場合は 6×6 化の検討を人間へ相談する（design D1 の受け入れた代償）。
+
+---
+
+### S6b — 3D TMR bump3d 検証・3D 前処理と高速化
+
+#### ① 目的とソルバー機能
+S6 で 2D 完成した閉包を 3D で検証する。NASA TMR bump3d（hex 33×353×161、nc = 1,802,240）で $C_L$/$C_D$/$C_{D,v}$ を同一レベルの CFL3D 値と比較し、併せて 3D 前処理、matvec 軽量化（fp32 複素歩幅・限制子 active set 凍結）、外側固定点の Anderson 加速、無言フォールバックの禁止を実施する。
+
+#### ② 完了状態／依存
+- 依存: S6（2D 乱流閉包）。OpenSpec change は `s6b-3d-preconditioning`。`stages.toml` への S6b 追加は未登録で、登録可否は人間の判断事項。
+- 状態: **未着手**。bump3d の参照データ取得記録のみ。
+
+#### ③ 実装範囲と対象外
+1. bump3d のメッシュ・境界条件・入口条件と criteria の対応確認。
+2. $C_L$、$C_D$、$C_{D,v}$ の比較。$C_{D,p}$ の扱い、Cp の再サンプリング、閾値の合成（RSS か線型和か）は S6b の criteria で未決のまま承継。
+3. 3D 前処理と高速化（上記）。
+**明示的な対象外**: 2D 閉包の新規実装（S6 で済ませる）、mixing-plane・多領域（S9）、GPPS（S10）。
+
+#### ④〜⑥ 文献・criteria・証拠
+- criteria: `nasa_tmr_bump3d.toml`（draft を承継。CFL3D↔FUN3D ばらつきと CFL3D 自身レベル差分の RSS で起案済み。`cl_rel_tol` 0.008 / `cd_rel_tol` 0.015 / `cdv_rel_tol` 0.012）。
+- 証拠: メッシュ・設定・収束ログ・参照データハッシュ・比較結果・criteria ハッシュ。
+- 1 本あたりの許容 wall time は未決。実測 before 承認。
+
+#### ⑦ 次へ進む条件と停止条件
+- S9 は S7 と S8 を待つ段で、S6b を必須辺にしない。ただし 3D 乱流結果を S9/S10 で使う場合は S6b の承認を前提にする。
+- 参照解の収束・適格性が確認できない場合は停止する。未決 3 項目（$C_{D,p}$・Cp 再サンプリング・RSS/線型和）を暫定値で埋めない。
 
 ---
 
@@ -419,13 +450,13 @@ S6 が pass して初めて S7 へ進む。Cd,p・Cp 再サンプリング・閾
 段間の静翼列、周期境界、翼面・トラバースの比較を扱い、LS89 と SPLEEN C1 のベンチマーク比較を可能にする。
 
 #### ② 完了状態／依存
-- 依存: S6（未着手・criteria 未承認）。
+- 依存: S6（2D 乱流閉包。進行中・criteria は部分承認済で第 2 回承認待ち）。S6 の 3D 検証部分は S6b に移ったが、S7 が待つのは乱流閉包の実装なので依存の意味は変わらない。
 - 状態: **blocked**。旧 `data_ready=false`。LS89 の測定不確かさ表が未入手で、SPLEEN のメッシュが未生成。両 criteria は draft で閾値が空。
 - S7 の blocked は、S8（S5 依存・S6/S7 独立）を止めない。ただし S9 は S7 と S8 の両方を待つ。
 
 #### ③ 実装範囲と対象外
 1. 周期境界の実装と、周期面の対応・保存則の検証。
-2. 段間静翼の几何・境界条件・翼面タグの設定。
+2. 段間静翼の幾何・境界条件・翼面タグの設定。
 3. LS89 のケース設定、翼面圧力分布、子午面の isentropic work/entropy などの比較準備。
 4. SPLEEN C1 の CAD/メッシュ生成パイプラインを検証する。同梱メッシュが無いため、メッシュ生成自体が S7 内タスクである。
 5. PL06 出口トラバースの周方向平均、AVDR、翼面静圧タップの比較プロトコルを実装する。
@@ -630,11 +661,12 @@ S10 は最終段階であり、pass すればプロジェクトの最終検証�
 ### (b) 未解決のため、後段前に取得または承認が必要な情報
 
 - `numerical_verification.toml` の S2/S3/S4/S5/S8 の**段階別適用範囲・比較量・判定式・閾値**の人間承認。共有ファイルのため、段階ごとの扱いを明示する必要がある。
-- S6: `nasa_tmr_bump3d.toml` の承認、Cd,p の扱い、Cp 再サンプリング、RSS/線型和の選択、SA 原典・SA-neg の扱い。
+- S6: `turbulence_2d.toml` は 2026-11-21 に部分承認済（合成則 RSS、平板 SST 参照は SSTm が確定）。残る第 2 回承認は空欄 5 キー（壁距離の 3 閾値、後方段差の同一モデル参照との差、MMS `tol_p`）と、bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ。
+- S6b: `nasa_tmr_bump3d.toml` の承認、$C_{D,p}$ の扱い、Cp 再サンプリング、RSS/線型和の選択、3D 実行 1 本の許容 wall time。
 - S7: LS89 の測定不確かさ表の入手、LS89 の回転/静止の扱い、SPLEEN の全体展開とメッシュ生成、両 criteria の承認。
 - S9: SU2 golden run の実行環境・版・コマンド・収束ログ、配布 solution の参照適格性、BLADE3 の物理帰属、`su2_aachen.toml` の承認。
 - S10: 許可環境、データ受領、利用条件、測定不確かさ、混合平面近似の妥当範囲、`gpps_dturbine.toml` の承認。内容・測定値は推測しない。
-- 文献: Menter 1994（SA 原典とされる）が未取得。Venkatakrishnan の limiter 原典は 027（JCP 1995、AIAA-93-880 の査読版）として取得済み。knowledge 索引・PDF 本体が本コピーに無いため、他の ID 対応も未確認。
+- 文献: SST 原典 Menter (1994, doi:10.2514/3.12149) は第三者ミラー由来の誌面版を knowledge **041** として保存済み（出版社版 PDF は doi が 403 を返すため未取得）。SST-2003 の変更点は **042**、保存形の式と定数の根拠は **036**（Menter, NASA TM-103975, 1992）。SA 原典は **001**（Spalart & Allmaras 1992）で、旧記述の「Menter 1994 が SA 原典」は誤り。Spalart & Rumsey (2007, 10.2514/1.29373) は未取得だが、SST を 1994 版に固定したため不要。Venkatakrishnan の limiter 原典は 027（JCP 1995、AIAA-93-880 の査読版）として取得済み。
 
 ### (c) 非阻塞の不足（該当段階の PASS 前までに解消すればよいもの）
 

@@ -99,8 +99,11 @@ Mesh BoxMeshGenerator::build() const {
     }
   }
 
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters): 11 個の double 引数は S1 実装からの
+  // 既存様式(面積成分・面心・投影距離)。末尾の radius は面実寸(FaceGeom::face_radius 用)。
   auto make_face = [](long long owner, long long neighbour, double sx, double sy, double sz,
-                      double fx, double fy, double fz, double d_own, double d_nb) -> FaceGeom {
+                      double fx, double fy, double fz, double d_own, double d_nb,
+                      double radius) -> FaceGeom {
     FaceGeom f;
     f.owner = owner;
     f.neighbour = neighbour;
@@ -116,8 +119,10 @@ Mesh BoxMeshGenerator::build() const {
     f.centroid[2] = fz;
     f.d_owner = d_own;
     f.d_neighbour = d_nb;
+    f.face_radius = radius;
     return f;
   };
+  // NOLINTEND(bugprone-easily-swappable-parameters)
 
   // 1. Interior faces first: x-normal, y-normal, z-normal
   for (int k = 0; k < nz; ++k) {
@@ -131,7 +136,8 @@ Mesh BoxMeshGenerator::build() const {
         const double d_own = 0.5 * (x[static_cast<std::size_t>(i)] - x[static_cast<std::size_t>(i - 1)]);
         const double d_nb = 0.5 * (x[static_cast<std::size_t>(i + 1)] - x[static_cast<std::size_t>(i)]);
         m.faces.push_back(make_face(cell_id(i - 1, j, k), cell_id(i, j, k), area, 0.0, 0.0,
-                                    x[static_cast<std::size_t>(i)], fy, fz, d_own, d_nb));
+                                    x[static_cast<std::size_t>(i)], fy, fz, d_own, d_nb,
+                                    0.5 * std::hypot(dy, dz)));
       }
     }
   }
@@ -146,7 +152,8 @@ Mesh BoxMeshGenerator::build() const {
         const double fx = 0.5 * (x[static_cast<std::size_t>(i)] + x[static_cast<std::size_t>(i + 1)]);
         const double area = dx * dz;
         m.faces.push_back(make_face(cell_id(i, j - 1, k), cell_id(i, j, k), 0.0, area, 0.0,
-                                    fx, y[static_cast<std::size_t>(j)], fz, d_own, d_nb));
+                                    fx, y[static_cast<std::size_t>(j)], fz, d_own, d_nb,
+                                    0.5 * std::hypot(dx, dz)));
       }
     }
   }
@@ -161,7 +168,8 @@ Mesh BoxMeshGenerator::build() const {
         const double fx = 0.5 * (x[static_cast<std::size_t>(i)] + x[static_cast<std::size_t>(i + 1)]);
         const double area = dx * dy;
         m.faces.push_back(make_face(cell_id(i, j, k - 1), cell_id(i, j, k), 0.0, 0.0, area,
-                                    fx, fy, z[static_cast<std::size_t>(k)], d_own, d_nb));
+                                    fx, fy, z[static_cast<std::size_t>(k)], d_own, d_nb,
+                                    0.5 * std::hypot(dx, dy)));
       }
     }
   }
@@ -183,10 +191,11 @@ Mesh BoxMeshGenerator::build() const {
       const double fy = 0.5 * (y[static_cast<std::size_t>(j)] + y[static_cast<std::size_t>(j + 1)]);
       const double area = dy * dz;
       push_bnd(0, make_face(cell_id(0, j, k), -1, -area, 0.0, 0.0, x[0], fy, fz,
-                            0.5 * (x[1] - x[0]), 0.0));
+                            0.5 * (x[1] - x[0]), 0.0, 0.5 * std::hypot(dy, dz)));
       push_bnd(1, make_face(cell_id(nx - 1, j, k), -1, area, 0.0, 0.0,
                             x[static_cast<std::size_t>(nx)], fy, fz,
-                            0.5 * (x[static_cast<std::size_t>(nx)] - x[static_cast<std::size_t>(nx - 1)]), 0.0));
+                            0.5 * (x[static_cast<std::size_t>(nx)] - x[static_cast<std::size_t>(nx - 1)]), 0.0,
+                            0.5 * std::hypot(dy, dz)));
     }
   }
   for (int k = 0; k < nz; ++k) {
@@ -197,10 +206,11 @@ Mesh BoxMeshGenerator::build() const {
       const double fx = 0.5 * (x[static_cast<std::size_t>(i)] + x[static_cast<std::size_t>(i + 1)]);
       const double area = dx * dz;
       push_bnd(2, make_face(cell_id(i, 0, k), -1, 0.0, -area, 0.0, fx, y[0], fz,
-                            0.5 * (y[1] - y[0]), 0.0));
+                            0.5 * (y[1] - y[0]), 0.0, 0.5 * std::hypot(dx, dz)));
       push_bnd(3, make_face(cell_id(i, ny - 1, k), -1, 0.0, area, 0.0, fx,
                             y[static_cast<std::size_t>(ny)], fz,
-                            0.5 * (y[static_cast<std::size_t>(ny)] - y[static_cast<std::size_t>(ny - 1)]), 0.0));
+                            0.5 * (y[static_cast<std::size_t>(ny)] - y[static_cast<std::size_t>(ny - 1)]), 0.0,
+                            0.5 * std::hypot(dx, dz)));
     }
   }
   for (int j = 0; j < ny; ++j) {
@@ -211,10 +221,11 @@ Mesh BoxMeshGenerator::build() const {
       const double fx = 0.5 * (x[static_cast<std::size_t>(i)] + x[static_cast<std::size_t>(i + 1)]);
       const double area = dx * dy;
       push_bnd(4, make_face(cell_id(i, j, 0), -1, 0.0, 0.0, -area, fx, fy, z[0],
-                            0.5 * (z[1] - z[0]), 0.0));
+                            0.5 * (z[1] - z[0]), 0.0, 0.5 * std::hypot(dx, dy)));
       push_bnd(5, make_face(cell_id(i, j, nz - 1), -1, 0.0, 0.0, area, fx, fy,
                             z[static_cast<std::size_t>(nz)],
-                            0.5 * (z[static_cast<std::size_t>(nz)] - z[static_cast<std::size_t>(nz - 1)]), 0.0));
+                            0.5 * (z[static_cast<std::size_t>(nz)] - z[static_cast<std::size_t>(nz - 1)]), 0.0,
+                            0.5 * std::hypot(dx, dy)));
     }
   }
   m.n_boundary_faces = static_cast<long long>(m.faces.size()) - m.n_interior_faces;
