@@ -207,6 +207,48 @@ class MusclScalarReconstructor final : public ScalarReconstructor {
 - [ ] **Step 4**: `p_obs` を報告。**2 に届かない場合は数値をいじらず、実測と疑わしい原因の切り分け経過を書く**
 - [ ] **Step 5**: CMake 登録を確認（`ctest` **15/15**、`sa_mms_verification_quick` が verification ラベルで通る）、コミット: `feat(s6): 速度場固定の SA 輸送 MMS ハーネスを追加し空間次数を実測`
 
+### Task 6b: `step()` の不動点が残差零と一致するようにする
+
+Task 6 のレビューで、製品コード未改造のプローブにより確定した欠陥の対処（2026-11-24 追加）。
+
+**Files:**
+- Modify: `programs/src/turb/scalar_line_sgs.cpp`（必要に応じて `src/turb/scalar_transport.cpp` と `include/`）
+- Modify: `programs/tests/gates/s6_turb_transport_gate.cpp`（新ケース）
+- Modify: `docs/s6_implementation.md`
+
+**Interfaces:**
+- Consumes: `residual_cells()`（補正込み 2 次残差）、`assemble_system()` の `diag` / `lower` / `upper`
+- Produces: `step()` の反復不動点が `residual_cells() = 0` と一致する SA 輸送。Task 8 の実機収束が其上に載る
+
+欠陥の実測: 一様 `ν̂ ≡ 2`・一様速度・源なし・全 patch Dirichlet 2 で `residual_l2 = 0` なのに、1 回の `step()` で `ν̂` が 0.627922 〜 1.762398 へ動き、1001 回後も残差 L2 = 3.73e2 で 2 に戻らない。原因は `ScalarLineSgs::solve` が `x_star` を零初期化して前進 `(D−L)x* = rhs`・後退 `(D−U)x = D x*` を行うため不動点演算子が `(D−L)D⁻¹(D−U) = D−L−U + L D⁻¹ U` となり、不動点が `R₂ + ½Σλ_f(φ_o−φ_nb) + L D⁻¹ U φ = 0` を満たすこと。ラグ項も因子分解誤差も残差零と一致しない。Task 3 の「線形系の固定点で `F2 + 拡散 + 源項 = 0`」という主張（`scalar_transport.cpp:353-358` のコメント）とも矛盾する。
+
+- [ ] **Step 1**: 欠陥を再現する Gate ケースを先に書く（`residual_cells() = 0` の場で `step()` が場を動かさないこと。一様場ケースと、非一様な既知解を Newton で用意して一致を見るケースの 2 本）。RED 出力を保存すること
+- [ ] **Step 2**: 修正方針は実装者が選び、理由を docs に書く（候補: 増分量形式の LU-SGS（`R = 0` なら `Δφ = 0` が厳密に解になる形）/ 前進スイープの右辺にラグ項 `U φ^n` を載せる / 対称 Gauss-Seidel への変更）。**陰行列の定義（`diag` / `lower` / `upper` の意味）を変える場合は、Task 3 の「陰行列は 1 次上流のまま」の主張との整合を docs に書く**
+- [ ] **Step 3**: 既存 Gate の期待値を書き換えて合格させない。リテラルが変わる場合は Task 4 と同じトリアージ（1 次明示注入で旧値を守る）をとり、表を docs へ追記する
+- [ ] **Step 4**: `s6_scalar_recon_gate` / `s6_turb_transport_gate` / `s6_sa_gate` / `ctest` を全緑にする。実機スモーク（`--nx 48 --ny 24 --steps 100 --turb sa`）の輸送残差・converged・クリップ発動数を再実測し、**改善しなければその事実を記録**する（悪化させない）
+- [ ] **Step 5**: コミット: `fix(s6): スカラー LU-SGS の不動点が残差零と一致するようにする`
+
+### Task 6c: 境界拡散係数を 2 次化し MMS の空間次数を再測する
+
+Task 6 の MMS が `p_obs` L2 0.9067 / L∞ 0.8979（クリップカウンタは全格子 0）を示した。レビューがコードと突き合わせて 1 次誤差の所在を特定したため、その対処を追加する（2026-11-24 追加）。
+
+**Files:**
+- Modify: `programs/src/turb/scalar_transport.cpp`（境界面の拡散係数評価）
+- Modify: `programs/tests/gates/s6_scalar_recon_gate.cpp`（境界拡散流束の 2 次性を直接見るケース）
+- Modify: `docs/s6_implementation.md`（MMS 再測表）
+
+**Interfaces:**
+- Consumes: Task 6 の MMS ハーネス（`sa_mms_verification.cpp`）と `residual_cells()`
+- Produces: `results/S6/mms_sa.json` の更新（Git 登録外）と `p_obs` 再測値
+
+特定した 1 次誤差: `scalar_transport.cpp:281-285` で境界面は `other_phi = face_ext`（面上の値）を取り `nu_hat_f = 0.5(φ_o + other_phi)` とするため、評価点が面から h/4 内側になり O(h) の境界流束誤差が生じる。内部面は `other_phi = φ_nb`（両者セル中心）で 2 次精度。MMS で境界 2 層を除外しても p≈0.79 で回復しないのは、楕円系の境界誤差が領域全体へ伝播することと整合する。
+
+- [ ] **Step 1**: 境界面の拡散係数を面上で評価する形へ直す（候補: `ν̂_f` を面上値 `face_ext` で評価する / 2 次片側外挿で面値を作る）。**内部面の 2 点面差分と平均流 5×5 離散は変更しない**。クリップを増やさない
+- [ ] **Step 2**: 境界拡散流束の 2 次性を直接見る Gate ケースを追加する（既知の線形場を Dirichlet で囲み、境界面を通る拡散流束が機械精度で一致すること）
+- [ ] **Step 3**: MMS を 3 格子で再測し、`p_obs`（L2 / L∞）とクリップカウンタを報告する。**2 に届かなければ数値をいじらず、残る 1 次要因の切り分けを書く**
+- [ ] **Step 4**: 既存 Gate と `ctest` を全緑にする。拡散依存のリテラルが変わる場合は Task 4 と同じトリアージで根拠を表に書く
+- [ ] **Step 5**: コミット: `fix(s6): SA 輸送の境界拡散係数評価を 2 次化し MMS を再測`
+
 ### Task 7: Couette / Poiseuille の層流極限
 
 **Files:**
