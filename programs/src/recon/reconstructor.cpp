@@ -212,11 +212,22 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
     }
   });
   if (eptr) std::rethrow_exception(eptr);
-  for (std::size_t pi = 0; pi < mesh.periodic_pairs.size(); ++pi) {
-    const PeriodicPair& pp = mesh.periodic_pairs[pi];
-    const std::size_t ia = static_cast<std::size_t>(pp.face_a);
-    eval_pair(pp.cell_a, pp.cell_b, periodic_stencils_[pi], qL_out[ia], qR_out[ia],
-              wL_out[ia], wR_out[ia]);
+  // 周期ペアごとに face インデックスは互いに素（周期ペア p の face_a/face_b は
+  // 他のペアと共有されない）→ 並列化可。finish_and_check の例外は退避して再送出。
+  {
+    std::atomic_flag failed = ATOMIC_FLAG_INIT;
+    std::exception_ptr eptr;
+    parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
+      const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
+      const std::size_t ia = static_cast<std::size_t>(pp.face_a);
+      try {
+        eval_pair(pp.cell_a, pp.cell_b, periodic_stencils_[static_cast<std::size_t>(pi)],
+                  qL_out[ia], qR_out[ia], wL_out[ia], wR_out[ia]);
+      } catch (...) {
+        if (!failed.test_and_set()) eptr = std::current_exception();
+      }
+    });
+    if (eptr) std::rethrow_exception(eptr);
   }
 }
 
@@ -258,13 +269,23 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
   }
   ensure_cache(mesh);
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
-  cell_grad_.assign(15 * nc, 0.0);
-  phi_.assign(5 * nc, 1.0);
+  // resize: ランク<=0 のセルは 0.0 を明示的に書く（ゼロ埋めの余分な走査を省く）
+  cell_grad_.resize(15 * nc);
+  // phi_ は limiter が全セルに書く（NoLimiter は fill・Venkatakrishnan/VanAlbada は
+  // 初期化+最終ループで全セル書き込み）ので resize で足りる。
+  phi_.resize(5 * nc);
 
   // セル別の出力（cell_grad_[15c..15c+14]）が一意 → 並列化してもビット一致。
   parallel_for(0, nc, [&](std::size_t c) {
     const LsStencil& gs = grad_stencils_[c];
-    if (gs.rank <= 0) return;
+    if (gs.rank <= 0) {
+      for (int m = 0; m < 5; ++m) {
+        for (int i = 0; i < 3; ++i) {
+          cell_grad_[15 * c + 3 * static_cast<std::size_t>(m) + static_cast<std::size_t>(i)] = 0.0;
+        }
+      }
+      return;
+    }
     const Primitive& qc = prim[c];
     double b[3][5] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
     for (std::size_t k = 0; k < gs.neighbours.size(); ++k) {

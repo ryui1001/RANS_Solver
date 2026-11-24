@@ -78,10 +78,11 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
   turb_model_->compute_eddy_viscosity(mesh, gas, prim, grad_u_, grad_v_, mu_mol_, mu_t_,
                                       kappa_t_);
 
-  for (std::size_t c = 0; c < nc; ++c) {
+  // セル別書き込みのみ → 並列化してもスレッド数非依存・ビット一致。
+  parallel_for(0, nc, [&](std::size_t c) {
     mu_eff_[c] = mu_mol_[c] + mu_t_[c];
     kappa_eff_[c] = kappa_mol_[c] + kappa_t_[c];
-  }
+  });
 
   const double cv = gas.cv();
 
@@ -166,7 +167,9 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
   bcs.apply_viscous(mesh, gas, prim, grad_u_, grad_v_, grad_w_, grad_T_,
                     mu_eff_, kappa_eff_, ws, &wall_measures_);
 
-  for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
+  // 境界面別書き込み（face_spec_rad[idx] の += は面別に一意）→ 並列化してもビット一致。
+  parallel_for(static_cast<long long>(mesh.n_interior_faces),
+               static_cast<long long>(mesh.faces.size()), [&](long long fi) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
     const std::size_t own = static_cast<std::size_t>(f.owner);
@@ -174,7 +177,7 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
         std::fmax((4.0 / 3.0) * mu_eff_[own] / prim[own].rho,
                   kappa_eff_[own] / (prim[own].rho * cv));
     ws.face_spec_rad[idx] += nu_eff * f.area / f.d_owner;
-  }
+  });
 }
 
 void ViscousTerm::cell_gradient(long long cell, double gu[3], double gv[3],

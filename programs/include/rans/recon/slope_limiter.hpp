@@ -71,6 +71,8 @@ class VenkatakrishnanLimiter final : public SlopeLimiter {
   double k_;
   // 近傍最大・最小と η^3 の作業領域。compute_limiters() の途中で全要素を書き直すため
   // 前回の残値は結果に影響しない。セル単位の書き込みはセル別スロットのみ。
+  // eps3_ は CSR キャッシュ miss 時のみ再計算（メッシュ不変時は保持）で、1 評価では
+  // 各要素読み取りのみ（並列ループで書き込まない）。
   mutable std::vector<double> q_min_;
   mutable std::vector<double> q_max_;
   mutable std::vector<double> eps3_;

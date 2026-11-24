@@ -9,9 +9,33 @@
 // ============================================================================
 #include "rans/solver/equation_system.hpp"
 
+#include <atomic>
 #include <span>
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
+
+namespace {
+
+// セル残差の有限性チェック。セル別の書き込みはなく、例外発生時に最小セルインデックス
+// のものだけを後で再送出する（直列版の先頭失敗セルと同じ意味論を維持）。
+struct FiniteCheck {
+  std::atomic<long long> min_bad = std::atomic<long long>{-1};
+  void check(const ResidualWorkspace& ws, long long c) {
+    try {
+      check_finite_flux(ws.residual[static_cast<std::size_t>(c)], c);
+    } catch (...) {
+      // 最小セルインデックスの失敗を保持する
+      long long cur = min_bad.load();
+      while (cur < 0 || c < cur) {
+        if (min_bad.compare_exchange_weak(cur, c)) return;
+      }
+    }
+  }
+};
+
+}  // namespace
 
 EquationSystem::EquationSystem(std::unique_ptr<InviscidTerm> inviscid,
                                std::unique_ptr<ViscousTerm> viscous,
@@ -57,8 +81,12 @@ void EquationSystem::evaluate(const Mesh& mesh, const IdealGas& gas,
   }
   (void)time_term_->accumulate_rhs_and_diag(mesh, gas, states, ws);
 
-  for (long long c = 0; c < mesh.n_cells; ++c) {
-    check_finite_flux(ws.residual[static_cast<std::size_t>(c)], c);
+  // セル残差の有限性チェック（並列・失敗時は最小セルインデックスを再送出）。
+  FiniteCheck fk;
+  parallel_for(0, mesh.n_cells, [&](long long c) { fk.check(ws, c); });
+  const long long bad = fk.min_bad.load();
+  if (bad >= 0) {
+    check_finite_flux(ws.residual[static_cast<std::size_t>(bad)], bad);
   }
 }
 

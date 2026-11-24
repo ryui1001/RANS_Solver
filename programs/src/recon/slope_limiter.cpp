@@ -185,11 +185,23 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     throw SolverError(ErrCode::CountMismatch,
                       "VenkatakrishnanLimiter input/output span size mismatch");
   }
-  ensure_limiter_csr(mesh, /*include_boundary=*/true, /*store_displacement=*/false, csr_);
+  // eps3（η^2 = k^3 * V^{3/2} 相当）はメッシュと k が不変なら再計算不要。CSR キャッシュ
+  // （ensure_limiter_csr）と同じ miss 条件で 1 回だけ計算し保持する。
+  const bool csr_miss = ensure_limiter_csr(mesh, /*include_boundary=*/true, /*store_displacement=*/false, csr_);
+  if (csr_miss) {
+    eps3_.resize(nc);
+    if (k_ > 0.0) {
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double kh = k_ * std::cbrt(mesh.cell_volume[c]);
+        eps3_[c] = kh * kh * kh;
+      }
+    } else {
+      std::fill(eps3_.begin(), eps3_.end(), 0.0);
+    }
+  }
 
   q_min_.resize(5 * nc);
   q_max_.resize(5 * nc);
-  eps3_.resize(nc);
   std::vector<double>& q_min = q_min_;
   std::vector<double>& q_max = q_max_;
   std::vector<double>& eps3 = eps3_;
@@ -200,12 +212,6 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
       q_min[5 * c + static_cast<std::size_t>(m)] = v;
       q_max[5 * c + static_cast<std::size_t>(m)] = v;
       phi_out[5 * c + static_cast<std::size_t>(m)] = 1.0;
-    }
-    if (k_ > 0.0) {
-      const double kh = k_ * std::cbrt(mesh.cell_volume[c]);
-      eps3[c] = kh * kh * kh;
-    } else {
-      eps3[c] = 0.0;
     }
   });
 

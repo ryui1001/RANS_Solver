@@ -36,15 +36,24 @@ void LeastSquaresGradient::compute_gradients(const Mesh& mesh, std::span<const P
     throw SolverError(ErrCode::CountMismatch, "LeastSquaresGradient mesh/state size mismatch");
   }
   const std::size_t nc = static_cast<std::size_t>(n_cells_);
-  grad_u.assign(3 * nc, 0.0);
-  grad_v.assign(3 * nc, 0.0);
-  grad_w.assign(3 * nc, 0.0);
-  grad_T.assign(3 * nc, 0.0);
+  // resize: ランク<=0 のセルは 0.0 を明示的に書く（assign のゼロ埋めを並列ループ内に内製）
+  grad_u.resize(3 * nc);
+  grad_v.resize(3 * nc);
+  grad_w.resize(3 * nc);
+  grad_T.resize(3 * nc);
 
   // セルごとの出力（grad_*[3c..3c+2]）が一意なのでスレッド数非依存・ビット一致。
   parallel_for(0, nc, [&](std::size_t c) {
     const LsStencil& st = stencils_[c];
-    if (st.rank <= 0) return;
+    if (st.rank <= 0) {
+      for (int i = 0; i < 3; ++i) {
+        grad_u[3 * c + static_cast<std::size_t>(i)] = 0.0;
+        grad_v[3 * c + static_cast<std::size_t>(i)] = 0.0;
+        grad_w[3 * c + static_cast<std::size_t>(i)] = 0.0;
+        grad_T[3 * c + static_cast<std::size_t>(i)] = 0.0;
+      }
+      return;
+    }
     const Primitive& qc = prim[c];
     double b[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
     for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
