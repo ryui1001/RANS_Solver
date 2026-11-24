@@ -269,11 +269,23 @@ int main(int argc, char** argv) {
     const ViscousTerm* viscous = sa_solver.equation().viscous();
     double mu_t_min = std::numeric_limits<double>::quiet_NaN();
     double mu_t_max = std::numeric_limits<double>::quiet_NaN();
+    double mu_t_ratio_max = std::numeric_limits<double>::quiet_NaN();
     if (viscous && !viscous->mu_t().empty()) {
       const auto mu_bounds =
           std::minmax_element(viscous->mu_t().begin(), viscous->mu_t().end());
       mu_t_min = *mu_bounds.first;
       mu_t_max = *mu_bounds.second;
+      // μ_t は Pa·s の次元付き値。これを比と誤読すると「μ_t/μ ≤ 1e-3」のような
+      // 誤った報告になる（2026-11-24 の記録で実際に起きた）。無次元比も併記する。
+      const auto& mu_mol_arr = viscous->mu_mol();
+      const auto& mu_t_arr = viscous->mu_t();
+      double ratio_max = 0.0;
+      for (std::size_t c = 0; c < mu_t_arr.size() && c < mu_mol_arr.size(); ++c) {
+        if (mu_mol_arr[c] > 0.0) {
+          ratio_max = std::max(ratio_max, mu_t_arr[c] / mu_mol_arr[c]);
+        }
+      }
+      mu_t_ratio_max = ratio_max;
     }
     std::cout << std::setprecision(8)
               << "flat_plate_main: nx=" << nx << " ny=" << ny
@@ -285,7 +297,8 @@ int main(int argc, char** argv) {
               << " clip_last=" << transport.clip_cells_last_step()
               << " clip_total=" << transport.clip_cells_total()
               << " clip_steps=" << transport.clip_steps()
-              << " mu_t_min=" << mu_t_min << " mu_t_max=" << mu_t_max << "\n";
+              << " mu_t_min=" << mu_t_min << " mu_t_max=" << mu_t_max
+              << " mu_t_ratio_max=" << mu_t_ratio_max << "\n";
 
     if (!out_path.empty()) {
       std::ofstream os(out_path);
@@ -294,6 +307,8 @@ int main(int argc, char** argv) {
          << ",\"viscosity\":\"" << visc_mode << "\""
          << ",\"flux\":\"" << flux_mode << "\""
          << ",\"recon\":\"" << recon_mode << "\""
+         << ",\"cfl\":" << cfl
+         << ",\"transport_steps_per_outer\":" << transport_steps_per_outer
          << ",\"turb\":\"sa\""
          << ",\"steps\":" << creport.mean_flow.steps
          << ",\"outer_iterations\":" << creport.outer_iterations
@@ -301,6 +316,7 @@ int main(int argc, char** argv) {
          << ",\"converged\":" << (creport.converged ? "true" : "false")
          << ",\"mean_initial_res\":" << creport.mean_flow.initial_residual_l2
          << ",\"mean_final_res\":" << creport.mean_flow.final_residual_l2
+         << ",\"mu_t_ratio_max\":" << mu_t_ratio_max
          << ",\"transport_l2_history\":[";
       for (std::size_t k = 0; k < creport.transport_l2.size(); ++k) {
         if (k != 0) os << ',';
@@ -342,9 +358,25 @@ int main(int argc, char** argv) {
                   [](const std::pair<double, double>& a, const std::pair<double, double>& b) {
                     return a.first < b.first;
                   });
+        // 時点同期の診断（外部照合 2026-11-25 対応）。mu_t は直前の平均流評価で
+        // ViscousTerm がキャッシュした値、nu_hat は最後の輸送更新後の値で、同じ行でも
+        // 評価時点が違う。同じ ν̂ から出力時点で再評価した mu_t_sync を併記し、
+        // 恒等式 μ_t/μ = χ⁴/(χ³+c_v1³) がどちらの時点で成立するかを機械検証できるようにする。
+        // grad_u / grad_v は SaModel が μ_t 計算で参照しない（サイズ検査のみ）ため零埋めでよい。
+        std::vector<double> mu_t_sync(static_cast<std::size_t>(mesh.n_cells), 0.0);
+        std::vector<double> kappa_t_sync(mu_t_sync.size(), 0.0);
+        std::vector<double> grad_zero(3 * mu_t_sync.size(), 0.0);
+        std::vector<Primitive> prim_sync(mu_t_sync.size());
+        if (viscous) {
+          gas.to_primitive_batch(states, prim_sync);
+          const SaModel probe(turb, wf);
+          probe.compute_eddy_viscosity(mesh, gas, prim_sync, grad_zero, grad_zero,
+                                       viscous->mu_mol(), mu_t_sync, kappa_t_sync);
+        }
         std::ofstream os(wall_law_out);
         os << std::setprecision(17)
-           << "cell_id,x,y,d,u,v,rho,mu_mol,mu_t,nu_hat,u_tau,y_plus,u_plus,cf\n";
+           << "cell_id,x,y,d,u,v,rho,mu_mol,mu_t,nu_hat,u_tau,y_plus,u_plus,cf,"
+              "chi,mu_t_sync\n";
         if (!wall_x_utau.empty() && viscous &&
             viscous->mu_mol().size() == static_cast<std::size_t>(mesh.n_cells)) {
           const auto& mu_mol = viscous->mu_mol();
@@ -366,11 +398,13 @@ int main(int argc, char** argv) {
             if (!(u_tau > 0.0)) continue;
             const Primitive q = gas.to_primitive(states[idx], c);
             const double d = wf.distance[idx];
+            const double nu_hat_c = turb.scalar(0)[idx];
             os << c << ',' << x << ',' << mesh.cell_centroid[3 * idx + 1] << ',' << d << ','
                << q.u << ',' << q.v << ',' << q.rho << ',' << mu_mol[idx] << ','
-               << mu_t[idx] << ',' << turb.scalar(0)[idx] << ',' << u_tau << ','
+               << mu_t[idx] << ',' << nu_hat_c << ',' << u_tau << ','
                << d * u_tau * q.rho / mu_mol[idx] << ',' << q.u / u_tau << ','
-               << (u_tau * u_tau * q.rho / (0.5 * rho_inf * U_inf * U_inf)) << '\n';
+               << (u_tau * u_tau * q.rho / (0.5 * rho_inf * U_inf * U_inf)) << ','
+               << q.rho * nu_hat_c / mu_mol[idx] << ',' << mu_t_sync[idx] << '\n';
           }
         }
       } catch (const SolverError& e) {
