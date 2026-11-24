@@ -5,9 +5,10 @@
 //    収束判定と残差履歴を返す連成ソルバ部品。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - struct rans::OuterControl: max_outer, transport_rel_tol,
-//      transport_steps_per_outer
+//      transport_steps_per_outer, residual_probe
+//    - struct rans::OuterResidualProbe: 平均流生残差 ||R||_2 の 3 時点記録
 //    - struct rans::CoupledReport: mean_flow, transport_l2, outer_iterations,
-//      converged
+//      converged, residual_probes
 //    - class rans::CoupledSolver:
 //      run(StateField&, TurbField&, const StepControl&, const OuterControl&)
 //      -> CoupledReport
@@ -32,6 +33,19 @@ struct OuterControl {
   int max_outer = 20;
   double transport_rel_tol = 1e-3;
   int transport_steps_per_outer = 20;
+  // true のとき各外側反復で平均流の生残差 ||R||_2 を 3 時点（平均流更新前／
+  // 更新後・輸送更新前／輸送更新後）評価して CoupledReport に残す（診断専用）。
+  // 状態を進めないため解は不変だが、残差評価 3 回ぶんの追加コストがかかる。
+  bool residual_probe = false;
+};
+
+// 外側 1 反復における平均流生残差 ||R||_2 の 3 時点記録（外部照合 2026-11-25 §7）。
+// before_mean[k] と after_transport[k-1] は同じ状態・同じ ν̂ を評価するので一致する。
+struct OuterResidualProbe {
+  int iteration = 0;
+  double before_mean = 0.0;       // 平均流更新前（この反復の入口状態・ν̂ は前反復まで）
+  double after_mean = 0.0;        // 平均流更新後・輸送更新前（ν̂ は同じ）
+  double after_transport = 0.0;   // 輸送更新後（新しい ν̂ による μ_t で再評価）
 };
 
 struct CoupledReport {
@@ -39,6 +53,8 @@ struct CoupledReport {
   std::vector<double> transport_l2;
   int outer_iterations = 0;
   bool converged = false;
+  // OuterControl::residual_probe が true のときだけ outer_iterations 本埋まる。
+  std::vector<OuterResidualProbe> residual_probes;
 };
 
 class CoupledSolver {

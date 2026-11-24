@@ -113,4 +113,12 @@ StepReport Solver::run(StateField& states, const StepControl& control) {
   return rep;
 }
 
+double Solver::evaluate_residual_l2(const StateField& states) {
+  if (static_cast<long long>(states.size()) != mesh_.n_cells) {
+    throw SolverError(ErrCode::CountMismatch, "Solver state count mismatch");
+  }
+  eq_.evaluate(mesh_, gas_, states, ws_);
+  return ws_.l2_norm(mesh_);
+}
+
 }  // namespace rans

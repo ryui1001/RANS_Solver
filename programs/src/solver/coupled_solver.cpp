@@ -8,6 +8,9 @@
 //      residual_l2 を記録し、平均流収束かつ
 //      |L_k − L_{k−1}| / max(|L_1|, ε) < transport_rel_tol で収束とする。
 //      μ_t の更新は書かない（ViscousTerm が注入済み乱流モデルを呼ぶ既存配線に任せる）。
+//      residual_probe が true のとき、各反復で平均流生残差 ||R||_2 を
+//      平均流更新前／更新後・輸送更新前／輸送更新後の 3 時点評価して
+//      residual_probes に残す（状態を進めない評価なので解は不変）。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 4
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
@@ -59,13 +62,26 @@ CoupledReport CoupledSolver::run(StateField& states, TurbField& field,
   for (int iteration = 1; iteration <= outer.max_outer; ++iteration) {
     // 平均流の残差評価ごとに注入済み乱流モデルが現在の ν̂ を読むため、
     // μ_t をここで更新する必要はない。
+    OuterResidualProbe probe;
+    probe.iteration = iteration;
+    if (outer.residual_probe) {
+      probe.before_mean = mean_flow_.evaluate_residual_l2(states);
+    }
     report.mean_flow = mean_flow_.run(states, mean_ctrl);
+    if (outer.residual_probe) {
+      probe.after_mean = mean_flow_.evaluate_residual_l2(states);
+    }
 
     // 輸送は平均流凍結。mu_mol は粘性項が最後に評価した値をそのまま使う。
     const std::vector<double>& mu_mol = viscous->mu_mol();
     gas.to_primitive_batch(states, prim_);
     for (int step = 0; step < outer.transport_steps_per_outer; ++step) {
       transport_.step(field, prim_, mu_mol, transport_spec);
+    }
+    if (outer.residual_probe) {
+      // 新しい ν̂ に対する μ_t で平均流残差を評価し直す（evaluate は μ_t を再計算する）。
+      probe.after_transport = mean_flow_.evaluate_residual_l2(states);
+      report.residual_probes.push_back(probe);
     }
 
     const std::vector<double> current = transport_.residual_l2(field, prim_, mu_mol);

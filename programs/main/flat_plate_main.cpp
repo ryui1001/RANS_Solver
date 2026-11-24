@@ -76,6 +76,7 @@ int main(int argc, char** argv) {
   long long steps = 200;
   int max_outer = 20;
   int transport_steps_per_outer = 20;
+  bool residual_probe = false;
   int nx = 32;
   int ny = 24;
 
@@ -102,12 +103,13 @@ int main(int argc, char** argv) {
     else if (arg == "--transport-steps") {
       transport_steps_per_outer = std::stoi(next("--transport-steps"));
     }
+    else if (arg == "--residual-probe") residual_probe = true;
     else if (arg == "--turb") turb_mode = next("--turb");
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
                    "[--flux roe|rusanov|ausm|shus|slau] [--recon upwind4|muscl2|first] "
                    "[--turb laminar|sa] [--cfl 8.0] [--steps 200] "
-                   "[--outer-iters 20] [--transport-steps 20] "
+                   "[--outer-iters 20] [--transport-steps 20] [--residual-probe] "
                    "[--nx 32] [--ny 24] [--out path] [--field-out stem] "
                    "[--wall-law-out path]\n";
       return 0;
@@ -250,7 +252,8 @@ int main(int argc, char** argv) {
       creport = coupled.run(
           states, turb, {.max_steps = steps, .residual_tol = 1e-8},
           OuterControl{.max_outer = max_outer, .transport_rel_tol = 1e-3,
-                       .transport_steps_per_outer = transport_steps_per_outer});
+                       .transport_steps_per_outer = transport_steps_per_outer,
+                       .residual_probe = residual_probe});
     } catch (const SolverError& e) {
       if (field_out.empty()) throw;
       std::cerr << "flat_plate_main: " << e.what() << "\n";
@@ -322,7 +325,21 @@ int main(int argc, char** argv) {
         if (k != 0) os << ',';
         os << creport.transport_l2[k];
       }
-      os << "]}\n";
+      os << "]";
+      // --residual-probe 時のみ。各外側反復の平均流生残差 ||R||_2 を
+      // [平均流更新前, 更新後・輸送更新前, 輸送更新後] の順で並べる。
+      if (!creport.residual_probes.empty()) {
+        os << ",\"residual_probes\":[";
+        for (std::size_t k = 0; k < creport.residual_probes.size(); ++k) {
+          const OuterResidualProbe& p = creport.residual_probes[k];
+          if (k != 0) os << ',';
+          os << "{\"iter\":" << p.iteration << ",\"before_mean\":" << p.before_mean
+             << ",\"after_mean\":" << p.after_mean
+             << ",\"after_transport\":" << p.after_transport << "}";
+        }
+        os << "]";
+      }
+      os << "}\n";
     }
 
     // 壁則用の独立 CSV（--field-out の列・書式は一切変更しない）。
