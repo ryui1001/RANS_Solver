@@ -7,7 +7,8 @@
 //    - struct rans::TransportCellContext: 源項フックへ渡すセル量。
 //    - class rans::TransportSource: evaluate(ctx, s_out, d_implicit_out)。
 //      s_out は残差への明示加算、d_implicit_out は破壊項の陰係数 Λ（対角 +Λ）。
-//    - struct rans::ScalarTransportSpec: cfl, line_sweeps。
+//    - struct rans::ScalarTransportSpec: cfl。LU-SGS は 1 sweep 固定（5 章 Step 6:
+//      旧 line_sweeps>=2 は数学的に no-op だったため API から削除）。
 //    - class rans::ScalarTransport: set_source / set_bc / step / residual_l2、
 //      および診断・検証専用の residual_cells / net_boundary_flux_sum。
 //      dt_c = cfl·V_c / (Σ_f |ū_f·ΔS_f| + Σ_f (ν_f+ν̂_f)/σ·A_f/(d_o+d_n))、
@@ -66,7 +67,8 @@ class TransportSource {
 
 struct ScalarTransportSpec {
   double cfl = 5.0;
-  int line_sweeps = 2;
+  // line_sweeps は削除済み（1 sweep 固定）。根拠は docs/s6_implementation.md の
+  // 「スカラー LU-SGS の sweeps」節を参照。
 };
 
 class ScalarTransport {

@@ -365,7 +365,6 @@ int main(int argc, char** argv) {
       transport.set_source(&source);
       ScalarTransportSpec spec;
       spec.cfl = 5.0;
-      spec.line_sweeps = 2;
       transport.step(field, prim, mu_mol, spec);
       const double dt = reference_dt_c(mesh, prim[0], 0.0, 1.0, spec.cfl);
       const double expected = 1.0 / (1.0 + 2.0 * dt);
@@ -393,7 +392,6 @@ int main(int argc, char** argv) {
       transport.set_source(&source);
       ScalarTransportSpec spec;
       spec.cfl = 5.0;
-      spec.line_sweeps = 2;
       transport.step(field, prim, mu_mol, spec);
       const double dt = reference_dt_c(mesh, prim[0], 0.0, 1.0, spec.cfl);
       const double expected = 1.0 / (1.0 + 2.0 * dt);
@@ -790,7 +788,7 @@ int main(int argc, char** argv) {
       TurbField field;
       field.resize(nc, 1);
       std::fill(field.scalar(0).begin(), field.scalar(0).end(), 0.0);
-      const ScalarTransportSpec spec;  // cfl=5, line_sweeps=2
+      const ScalarTransportSpec spec;  // cfl=5、LU-SGS は 1 sweep 固定
       double worst = 0.0;
       for (int step = 0; step < 300; ++step) {
         transport.step(field, prim, mu_mol, spec);

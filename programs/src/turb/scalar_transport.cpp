@@ -412,7 +412,9 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
   std::vector<double> diag(nc), rhs(nc);
   std::vector<std::vector<double>> lower(nc), upper(nc);
   assemble_system(field.scalar(0), diag, rhs, lower, upper);
-  sgs_.solve(diag, rhs, lower, upper, field.scalar(0), spec.line_sweeps);
+  // 1 sweep 固定。旧 line_sweeps>=2 は前進・後退とも前 sweep の解を読まないため
+  // 数学的に no-op（2 回目以降は 1 回目と同一）で、API から削除した（5 章 Step 6）。
+  sgs_.solve(diag, rhs, lower, upper, field.scalar(0), 1);
   field.clip_min(0, 0.0);  // クリップ形のみ（D4）
 }
 

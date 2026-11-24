@@ -509,8 +509,13 @@ ls results/S6/diverge_check/fig/*.png | wc -l
 | 18 | `coupled_not_converged_honest` | `max_outer=1` で `converged=false`・履歴 1 件・例外なし |
 | 19 | `convective_uniform_flow_bounded` | 対流優勢 u=100 で ν̂ が有界（fix round 2 の回帰） |
 
-### 既知の留保
-- **`ScalarLineSgs::solve` の `sweeps >= 2` は数学的に no-op**: 各 sweep が `rhs` と凍結係数から `x` を再計算し、前 sweep の解を初期値として使わないため、2 回目以降は 1 回目と同じ `x` になる。既定 `line_sweeps=2` のまま 5 章の MMS で空間次数を測る前にトリアージする。現状の Gate は 1 sweep で厳密解へ到達するため影響しない。
+### スカラー LU-SGS の sweeps（5 章 Step 6 で決着）
+- `ScalarLineSgs::solve` の `sweeps >= 2` は数学的に no-op だった: 前進スイープは `rhs` と下側隣接の star 値のみから `x*` を決め、後退スイープは `x*` と上側隣接の更新済み値のみから `x` を決める。どちらも前 sweep の解を読まないため 2 回目以降は 1 回目と完全同一になる。
+- **選択: `ScalarTransportSpec::line_sweeps` を削除し 1 sweep 固定と宣言した（真の Gauss-Seidel 形には直さない）**。理由は 2 点:
+  1. 旧既定は `line_sweeps=2` だが実挙動は 1 sweep とビット同一なので、削除は数値的に no-op であり、既存 Gate のリテラルや ctest の期待値を一切変えずに済む（「既存テストの期待値を変更しない」制約を守れる）。
+  2. 前進スイープが上側隣接の現行値を読む真の Gauss-Seidel 形へ書き換えると、1 sweep 目の更新そのものが変わり、`s6_turb_transport_gate` / `s6_sa_gate` の対流依存リテラル（Task 4 が対象とする 36 ケース）を書き換える必要が生じる。次数測定の基準がまだ固まっていない段階で離散の挙動を変えるのは避ける。
+- 変更: `ScalarTransportSpec` から `line_sweeps` を削除し、`ScalarTransport::step` は `sgs_.solve(..., 1)` を固定で呼ぶ。`sweeps<1` の入口ガードは部品側 `ScalarLineSgs::solve` に残し、`s6_sa_gate` の入力ガードケースは同部品の直接呼び出しへ移行した（ケース数・合否は不変）。
+- 検証: `ctest` **14/14**、`s6_turb_transport_gate` **20/20**、`s6_sa_gate` **15/15**。`line_sgs_diag_dominant` の計数も不変。
 
 ### 回帰検査（Step 1・2）
 - `bash programs/tools/scripts/build.sh`: OK

@@ -73,6 +73,7 @@
 #include "rans/core/workspace.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
+#include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/mesh/wall_distance.hpp"
@@ -86,6 +87,7 @@
 #include "rans/terms/viscous_term.hpp"
 #include "rans/time/lusgs_integrator.hpp"
 #include "rans/turb/sa_model.hpp"
+#include "rans/turb/scalar_line_sgs.hpp"
 #include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
@@ -426,7 +428,6 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(1, kNu);
       ScalarTransportSpec spec;
       spec.cfl = 1.0e3;
-      spec.line_sweeps = 2;
       TransportCellContext ctx{kNuHat0, kDWall, kNu, 1.0, 0.0, 0.0};
       double s_probe = 0.0;
       double lambda_probe = 0.0;
@@ -506,7 +507,6 @@ int main(int argc, char** argv) {
       transport.set_source(&source);
       ScalarTransportSpec spec;
       spec.cfl = 1.0e3;
-      spec.line_sweeps = 2;
       transport.step(field, prim, mu_mol, spec);
       const double nu_hat = field.scalar(0)[0];
       std::cout << std::setprecision(17) << "  clip nuhat=" << nu_hat << '\n';
@@ -906,9 +906,17 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, 1.0);
 
       ScalarTransport transport(mesh, gas, dist);
-      ScalarTransportSpec zero_sweeps;
-      zero_sweeps.line_sweeps = 0;
-      GATE_CHECK(rejects([&] { transport.step(field, prim, mu_mol, zero_sweeps); }));
+      // sweeps<1 の入口ガードは部品側 ScalarLineSgs::solve へ移行した
+      // （5 章 Step 6 で ScalarTransportSpec::line_sweeps を削除）。
+      const ScalarLineSgs sgs(mesh);
+      const auto stencils = build_ls_stencils(mesh);
+      std::vector<double> diag(nc, 1.0), rhs(nc, 0.0), x(nc, 0.0);
+      std::vector<std::vector<double>> lower(nc), upper(nc);
+      for (std::size_t c = 0; c < nc; ++c) {
+        lower[c].assign(stencils[c].neighbours.size(), 0.0);
+        upper[c].assign(stencils[c].neighbours.size(), 0.0);
+      }
+      GATE_CHECK(rejects([&] { sgs.solve(diag, rhs, lower, upper, x, 0); }));
       const ScalarTransportSpec valid_spec;
       GATE_CHECK(!rejects([&] { transport.step(field, prim, mu_mol, valid_spec); }));
 
