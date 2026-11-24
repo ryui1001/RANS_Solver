@@ -424,6 +424,14 @@ std::string build_blasius_acceptance_json(
     s << "{\"nx\":" << r.nx << ",\"ny\":" << r.ny << ",\"n_cells\":" << r.n_cells
       << ",\"solver\":\"" << json_escape(r.solver) << "\",\"initial_state\":\"" << json_escape(r.initial_state) << "\""
       << ",\"steps\":" << r.steps << ",\"walltime\":" << r.walltime
+     << ",\"gmres_restart\":" << r.gmres_restart << ",\"matvecs_total\":" << r.matvecs_total
+     << ",\"matvecs_max_step\":" << r.matvecs_max_step
+     << ",\"ew_eta_min\":" << r.ew_eta_min << ",\"ew_eta_median\":" << r.ew_eta_median
+     << ",\"ew_eta_max\":" << r.ew_eta_max << ",\"precond_apply_s\":" << r.precond_apply_s
+     << ",\"precond\":{\"omega\":" << r.precond_omega << ",\"diag_mult\":" << r.precond_diag_mult
+     << ",\"low_mach\":" << (r.precond_low_mach ? "true" : "false")
+     << ",\"nsweeps\":" << r.precond_nsweeps
+     << ",\"scheme\":\"" << json_escape(r.precond_scheme) << "\"}"
       << ",\"residual0\":" << r.residual0 << ",\"residual_final\":" << r.residual_final
       << ",\"residual_ratio\":" << r.residual_ratio << ",\"converged\":" << B(r.converged)
       << ",\"aborted\":" << B(r.aborted) << ",\"y_plus_estimate\":" << r.y_plus_estimate
