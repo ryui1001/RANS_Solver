@@ -7,16 +7,25 @@
 //    - struct rans::TransportCellContext: 源項フックへ渡すセル量。
 //    - class rans::TransportSource: evaluate(ctx, s_out, d_implicit_out)。
 //      s_out は残差への明示加算、d_implicit_out は破壊項の陰係数 Λ（対角 +Λ）。
-//    - struct rans::ScalarTransportSpec: cfl, line_sweeps。
+//    - struct rans::ScalarTransportSpec: cfl。LU-SGS は 1 sweep 固定（5 章 Step 6:
+//      旧 line_sweeps>=2 は数学的に no-op だったため API から削除）。
 //    - class rans::ScalarTransport: set_source / set_bc / step / residual_l2、
 //      および診断・検証専用の residual_cells / net_boundary_flux_sum。
 //      dt_c = cfl·V_c / (Σ_f |ū_f·ΔS_f| + Σ_f (ν_f+ν̂_f)/σ·A_f/(d_o+d_n))、
-//      対流は 1 次上流、拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
-//      LS 勾配は源項の |∇ν̂|² のみ。step 後に clip_min(0)（D4）。
+//      陰行列は 1 次上流の線形化のまま、対流の 2 次差分は deferred correction
+//      ΔF = F2_conv − F1_conv として既知値（現反復の場から計算）で右辺へ載せる。
+//      step() は増分量 LU-SGS を使う。陰行列へ入れた対角安定化 ½Σλ は、
+//      右辺を rhs = Aφ − R₂ と暗黙に定義することで同じラグ項 ½Σλ(φ_o−φ_nb)
+//      が打ち消され、線形系残差 R = rhs−Aφ は補正込み 2 次残差の −R₂ になる。
+//      R=0 なら増分は厳密に零。
+//      拡散は 2 点面差分 coef·(ν̂_n−ν̂_o)（LU-SGS 線形化と同一作用素）、
+//      LS 勾配は源項の |∇ν̂|² と再構成の両方で使う。step 後に clip_min(0)（D4）。
+//      クリップ発動数は step 末にブール加算で計測するだけ（解への影響なし・D4 は 1 形のみ）。
 //      境界面は patch 名 → TurbBcSet::find() → face_value() を step 入口で 1 回解決し、
 //      面ループ内には find()・文字列比較・分岐を置かない。未登録 patch は preserve。
-//    - residual_l2: workspace.cpp:137-156 と同じ体積重みのスカラー版。
+//    - residual_l2: workspace.cpp:137-156 と同じ体積重みのスカラー版。補正込み残差を読む。
 //    - residual_cells / net_boundary_flux_sum: 診断・検証専用（Gate の保存則収支検査）。
+//      face_flux_at() の対流 2 次補正込みの残差を返す（1 次残差を読ませない）。
 //      residual_cells[c] は prepare() 後の凍結係数で組み立てたセル別残差。
 //      net_boundary_flux_sum は境界面流束の符号付き合計（内部面は active=1 で寄与しない）。
 //      恒等式 Σ_c R_c = net_boundary_flux_sum + Σ_c V_c(Λ_c φ_c − s_c)。
@@ -25,6 +34,7 @@
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
 // ============================================================================
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -34,6 +44,7 @@
 #include "rans/mesh/mesh.hpp"
 #include "rans/mesh/wall_distance.hpp"
 #include "rans/turb/scalar_line_sgs.hpp"
+#include "rans/turb/scalar_reconstructor.hpp"
 #include "rans/turb/turb_field.hpp"
 
 namespace rans {
@@ -47,6 +58,9 @@ struct TransportCellContext {
   double rho = 0.0;
   double omega = 0.0;
   double grad_nu_hat2 = 0.0;
+  // セル添字（末尾に置くことで既存の 6 項集約初期化を壊さない）。
+  // Gate のセル別明示源などから参照する。
+  long long cell = -1;
 };
 
 class TransportSource {
@@ -58,15 +72,28 @@ class TransportSource {
 
 struct ScalarTransportSpec {
   double cfl = 5.0;
-  int line_sweeps = 2;
+  // line_sweeps は削除済み（1 sweep 固定）。根拠は docs/s6_implementation.md の
+  // 「スカラー LU-SGS の sweeps」節を参照。
 };
 
 class ScalarTransport {
  public:
-  ScalarTransport(const Mesh& mesh, const IdealGas& gas, const WallDistanceField& dist);
+  // 既定の再構成部品は κ=0 の MUSCL + Venkatakrishnan(k=1)（2 次系・5 章）。
+  // 1 次系が必要な場合は呼び出し側が FirstOrderScalarReconstructor を明示注入する。
+  explicit ScalarTransport(
+      const Mesh& mesh, const IdealGas& gas, const WallDistanceField& dist,
+      std::unique_ptr<ScalarReconstructor> recon =
+          std::make_unique<MusclScalarReconstructor>(
+              std::make_unique<ScalarVenkatakrishnanLimiter>()));
 
   void set_source(const TransportSource* src) { src_ = src; }
   void set_bc(const TurbBcSet* bc) { bc_ = bc; }
+
+  // 診断専用: 直近 step / 全 step 累計で ν̂ が 0 へクリップされたセル数と、
+  // クリップが 1 回でも発動した step 数。収束判定や系数値は読まない。
+  std::size_t clip_cells_last_step() const { return clip_cells_last_step_; }
+  std::size_t clip_cells_total() const { return clip_cells_total_; }
+  std::size_t clip_steps() const { return clip_steps_; }
 
   void step(TurbField& field, std::span<const Primitive> prim,
             std::span<const double> mu_mol, const ScalarTransportSpec& spec);
@@ -100,15 +127,19 @@ class ScalarTransport {
 
   // 診断アクセサと残差組み立てで共有する 1 面の流束（prepare() 後の凍結係数を読む）。
   double face_flux_at(std::size_t face_index, std::span<const double> phi) const;
+  // prepare() 済みの凍結係数から補正込み 2 次残差を cell 別に溜める。
+  // step() と residual_cells() が同じ経路を通るため、LU-SGS へ渡す残差は
+  // 診断アクセサの値とビット単位で一致する（prepare() の再呼び出しはしない）。
+  void accumulate_residual(std::span<const double> phi, std::span<double> residual) const;
 
   std::size_t stencil_index(long long cell, long long other) const;
   void validate_inputs(const TurbField& field, std::span<const Primitive> prim,
                        std::span<const double> mu_mol) const;
   void prepare(const TurbField& field, std::span<const Primitive> prim,
                std::span<const double> mu_mol, const ScalarTransportSpec& spec) const;
-  // NOLINTBEGIN(bugprone-easily-swappable-parameters): diag/rhs は役割が異なる
-  void assemble_system(std::span<const double> phi, std::vector<double>& diag,
-                       std::vector<double>& rhs, std::vector<std::vector<double>>& lower,
+  // 陰行列 A = D − lower − upper のみを組み立てる（右辺は残差アクセサから得る）。
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters): lower/upper は前進・後退で別役割
+  void assemble_system(std::vector<double>& diag, std::vector<std::vector<double>>& lower,
                        std::vector<std::vector<double>>& upper);
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
@@ -122,8 +153,13 @@ class ScalarTransport {
 
   LeastSquaresGradient grad_;
   ScalarLineSgs sgs_;
+  // スカラー対流の面値再構成部品（ループ外で 1 回だけ仮想呼び出し）。
+  std::unique_ptr<ScalarReconstructor> recon_;
   std::vector<LsStencil> stencils_;
   std::vector<FaceConn> faces_;
+  // faces_ と 1 対 1。周期面は owner 側・neighbour 側で面中心が異なるため
+  // ScalarFaceGeom の centroid / centroid_nb へ夫々を入れる。
+  std::vector<ScalarFaceGeom> face_geom_;
 
   // 1 ステップ中は freeze する作業領域（residual_l2 からも参照するため mutable）。
   mutable std::vector<double> diag_spatial_;
@@ -136,7 +172,6 @@ class ScalarTransport {
   // 境界面の BC 解決結果（prepare() で 1 回だけ更新、面ループ内では読むだけ）。
   mutable std::vector<double> face_ext_;      // 外部 ν̂。未登録 patch は owner 値。
   mutable std::vector<double> face_bc_;       // BC 登録面 = 1、内部・preserve = 0。
-  mutable std::vector<double> bc_rhs_;        // BC 由来の既知流束（セル主）。
   std::vector<std::size_t> bnd_face_conn_;    // mesh 面 ID → faces_ 添字（境界面のみ）。
   mutable std::vector<double> u_scalar_;
   mutable std::vector<double> v_scalar_;
@@ -147,6 +182,15 @@ class ScalarTransport {
   mutable std::vector<double> grad_v_;
   mutable std::vector<double> s_src_;
   mutable std::vector<double> lam_src_;
+  // 面ごとの deferred correction ΔF = F2_conv − F1_conv（prepare() で 1 回計算）。
+  mutable std::vector<double> face_conv_corr_;
+  mutable std::vector<double> phi_L_;
+  mutable std::vector<double> phi_R_;
+  // ΔF は face_conv_corr_ から残差経由で右辺へ載るため、独立した RHS 配列は持たない。
+  // クリップ発動数の診断カウンタ（step 末尾で更新するだけ）。
+  std::size_t clip_cells_last_step_ = 0;
+  std::size_t clip_cells_total_ = 0;
+  std::size_t clip_steps_ = 0;
 };
 
 }  // namespace rans

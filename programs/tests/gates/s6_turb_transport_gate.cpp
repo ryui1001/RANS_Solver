@@ -20,6 +20,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rans/bc/boundary_condition.hpp"
@@ -147,6 +148,34 @@ double reference_dt_c(const rans::Mesh& mesh, const rans::Primitive& w, double n
   return cfl * mesh.cell_volume[0] / denom;
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
+
+// [Task 6b] 全 patch へ同じ外部値を与える Dirichlet BC。所与の値しかしないため、
+// 輸送の写像から場を逆算する自己参照が入らない。
+class ConstantDirichletBc final : public rans::TurbBc {
+ public:
+  explicit ConstantDirichletBc(double value) : value_(value) {}
+  double face_value(double, double) const override { return value_; }
+
+ private:
+  double value_;
+};
+
+// [Task 6b] セルごとに固定された明示源。残差プローブで得た離散残差を V_c で割った
+// 値（離散製造源）を保持するだけであり、LU-SGS の不動点は使わない。
+class PerCellSource final : public rans::TransportSource {
+ public:
+  explicit PerCellSource(std::vector<double> values) : values_(std::move(values)) {}
+  // s_out と d_implicit_out は役割が異なる（陰係数は 0 = 安定化のみを使う）。
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+  void evaluate(const rans::TransportCellContext& ctx, double& s_out,
+                double& d_implicit_out) const override {
+    s_out = values_[static_cast<std::size_t>(ctx.cell)];
+    d_implicit_out = 0.0;
+  }
+
+ private:
+  std::vector<double> values_;
+};
 
 // 減衰源項: s = 0、破壊項の陰係数だけを返すテスト用部品。
 class DecaySource final : public rans::TransportSource {
@@ -365,7 +394,6 @@ int main(int argc, char** argv) {
       transport.set_source(&source);
       ScalarTransportSpec spec;
       spec.cfl = 5.0;
-      spec.line_sweeps = 2;
       transport.step(field, prim, mu_mol, spec);
       const double dt = reference_dt_c(mesh, prim[0], 0.0, 1.0, spec.cfl);
       const double expected = 1.0 / (1.0 + 2.0 * dt);
@@ -393,7 +421,6 @@ int main(int argc, char** argv) {
       transport.set_source(&source);
       ScalarTransportSpec spec;
       spec.cfl = 5.0;
-      spec.line_sweeps = 2;
       transport.step(field, prim, mu_mol, spec);
       const double dt = reference_dt_c(mesh, prim[0], 0.0, 1.0, spec.cfl);
       const double expected = 1.0 / (1.0 + 2.0 * dt);
@@ -493,8 +520,9 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, 0.7);  // ν = 0.7
       const auto res = transport.residual_l2(field, prim, mu_mol);
       // xmin 面のみ BC が効く。mdot=0 なので残差 = coef·ν̂_o、
-      // coef = (ν + 0.5·(ν̂_o+ν̂_ext))/σ · A/d_o = (0.7+0.5)/σ·1/0.5 = 3.6。
-      const double coef = (0.7 + 0.5) / (2.0 / 3.0) / 0.5;
+      // coef = (ν + ν̂_f)/σ · A/d_o。境界面の ν̂_f は BC の面上値 ν̂_ext なので、
+      // coef = (0.7+0)/σ·1/0.5 = 2.1（2 次化前は 0.5·(ν̂_o+ν̂_ext) で 3.6）。
+      const double coef = (0.7 + 0.0) / (2.0 / 3.0) / 0.5;
       std::cout << std::setprecision(17)
                 << "  wall zero residual L2: " << res[0] << " expected=" << coef << '\n';
       GATE_CHECK(std::abs(res[0] - coef) < 1.0e-12);
@@ -533,9 +561,9 @@ int main(int argc, char** argv) {
       const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);  // u>0
       const std::vector<double> mu_mol(nc, 0.7);
       const auto res = transport.residual_l2(field, prim, mu_mol);
-      // xmin（壁 BC）: mdot=-1, ext=0 → 拡散のみ 3.6。
+      // xmin（壁 BC）: mdot=-1, ext=0 → 拡散のみ (ν+ν̂_ext)/σ·A/d_o = 2.1。
       // xmax（未登録 preserve）: mdot=+1 → 残差 = mdot·ν̂_o = 1.0（拡散寄与なし）。
-      const double wall_part = (0.7 + 0.5) / (2.0 / 3.0) / 0.5;
+      const double wall_part = (0.7 + 0.0) / (2.0 / 3.0) / 0.5;
       std::cout << std::setprecision(17)
                 << "  preserve residual L2: " << res[0]
                 << " expected=" << (wall_part + 1.0) << '\n';
@@ -578,21 +606,23 @@ int main(int argc, char** argv) {
       ScalarTransport transport(mesh, gas, dist);
       transport.set_bc(&set);
 
-      // u>0 → xmin 面の mdot = ρu·(−A) = −1（流入）。ext=2.1、coef=(0.7+1.05)/σ·A/d_o=5.25。
-      // R_0 = (wneg−coef)·ext = (−1−5.25)·2.1 = −13.125（他セルは 0）。
+      // u>0 → xmin 面の mdot = ρu·(−A) = −1（流入）。ext=2.1、
+      // 境界面の ν̂_f = ext なので coef=(0.7+2.1)/σ·A/d_o=8.4
+      // （2 次化前は (0.7+1.05)/σ=5.25）。
+      // R_0 = (wneg−coef)·ext = (−1−8.4)·2.1 = −19.74（他セルは 0）。
       const auto prim_in = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
       const auto res_in = transport.residual_l2(field, prim_in, mu_mol);
-      const double expected_in = -(1.0 + 5.25) * 2.1;
+      const double expected_in = -(1.0 + 8.4) * 2.1;
       std::cout << std::setprecision(17)
                 << "  inlet upwind residual L2: " << res_in[0]
                 << " expected=" << expected_in << '\n';
       GATE_CHECK(std::abs(res_in[0] - std::abs(expected_in)) < 1.0e-12);
 
       // u<0 → xmin 面は流出（mdot=+1）。対流の BC 寄与 wneg·ext が消え、
-      // 残差は拡散のみ (−5.25·2.1 = −11.025) になる。
+      // 残差は拡散のみ (−8.4·2.1 = −17.64) になる。
       const auto prim_out = uniform_prim(mesh.n_cells, 1.0, -1.0, 0.0);
       const auto res_out = transport.residual_l2(field, prim_out, mu_mol);
-      const double expected_out = -5.25 * 2.1;
+      const double expected_out = -8.4 * 2.1;
       GATE_CHECK(std::abs(res_out[0] - std::abs(expected_out)) < 1.0e-12);
       GATE_CHECK(res_in[0] > res_out[0]);  // 流入側ほど BC 値が強く効く
 
@@ -727,7 +757,9 @@ int main(int argc, char** argv) {
       // 17. 収束ケース: 平均流収束＋輸送残差の相対変化が閾値を下回るまで回す。
       {
         Solver mean(mesh, gas, make_eq(), std::make_unique<LusgsIntegrator>(1.0));
-        ScalarTransport transport(mesh, gas, dist);
+        // 収束判定の L2 リテラルは 1 次対流の実測値。既定切替から守るため明示注入する。
+        ScalarTransport transport(mesh, gas, dist,
+                                   std::make_unique<FirstOrderScalarReconstructor>());
         DecaySource source(200.0);
         transport.set_source(&source);
         TurbField field = build_field();
@@ -756,7 +788,9 @@ int main(int argc, char** argv) {
       // 18. 未収束の正直な報告: max_outer=1 では例外を投げず converged=false。
       {
         Solver mean(mesh, gas, make_eq(), std::make_unique<LusgsIntegrator>(1.0));
-        ScalarTransport transport(mesh, gas, dist);
+        // ケース 17 と同じ 1 次対流の履歴を共有するため明示注入する。
+        ScalarTransport transport(mesh, gas, dist,
+                                   std::make_unique<FirstOrderScalarReconstructor>());
         DecaySource source(200.0);
         transport.set_source(&source);
         TurbField field = build_field();
@@ -784,13 +818,15 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, 0.01);  // ν = 0.01 → 入口外部値 0.03
       TurbBcSet bc;
       bc.add("xmin", std::make_unique<TurbInletRatioBc>(3.0));
-      ScalarTransport transport(mesh, gas, dist);
+      // 発散回帰の上限 0.045 は 1 次対流の実測に基づく。明示注入で旧値を再現する。
+      ScalarTransport transport(mesh, gas, dist,
+                                 std::make_unique<FirstOrderScalarReconstructor>());
       transport.set_bc(&bc);
       const auto prim = uniform_prim(mesh.n_cells, 1.0, 100.0, 0.0);
       TurbField field;
       field.resize(nc, 1);
       std::fill(field.scalar(0).begin(), field.scalar(0).end(), 0.0);
-      const ScalarTransportSpec spec;  // cfl=5, line_sweeps=2
+      const ScalarTransportSpec spec;  // cfl=5、LU-SGS は 1 sweep 固定
       double worst = 0.0;
       for (int step = 0; step < 300; ++step) {
         transport.step(field, prim, mu_mol, spec);
@@ -802,6 +838,116 @@ int main(int argc, char** argv) {
       GATE_CHECK(std::isfinite(worst));
       GATE_CHECK(worst <= 0.03 * 1.5);
       report("convective_uniform_flow_bounded");
+    }
+
+    // 20. [Task 6b] 一様 ν̂ ≡ 2・一様速度・源なし・全 patch Dirichlet 2 で
+    //     residual_cells() が零なら、step() は場を 1 ビットも動かしてはならない。
+    //     Task 6 レビューで実測した「残差零なのに 1 step で ν̂ が飛ぶ」欠陥の RED ケース。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      TurbBcSet bc;
+      for (const char* name : {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}) {
+        bc.add(name, std::make_unique<ConstantDirichletBc>(2.0));
+      }
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bc);
+      TurbField field;
+      field.resize(nc, 1);
+      std::fill(field.scalar(0).begin(), field.scalar(0).end(), 2.0);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.5);
+      const std::vector<double> mu_mol(nc, 0.7);
+
+      const auto res = transport.residual_cells(field, prim, mu_mol);
+      double res_max = 0.0;
+      for (double r : res) res_max = std::max(res_max, std::abs(r));
+      GATE_CHECK(res_max < 1.0e-12);  // まず離散残差が零であることを確認する
+
+      const std::vector<double> before(field.scalar(0).begin(), field.scalar(0).end());
+      const ScalarTransportSpec spec;
+      transport.step(field, prim, mu_mol, spec);
+      double drift = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        drift = std::max(drift, std::abs(field.scalar(0)[c] - before[c]));
+      }
+      std::cout << std::setprecision(17)
+                << "  uniform step: residual max=" << res_max
+                << " phi drift max=" << drift << " min="
+                << *std::min_element(field.scalar(0).begin(), field.scalar(0).end())
+                << " max="
+                << *std::max_element(field.scalar(0).begin(), field.scalar(0).end()) << '\n';
+      // 中核不変条件はビット一致で検査する（上述の drift 印字は回帰特定用に残す）。
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(field.scalar(0)[c] == before[c]);
+      }
+      report("step_uniform_zero_residual_no_drift");
+    }
+
+    // 21. [Task 6b] 非一様な既知解へ「その離散残差を打ち消す製造源」を足した
+    //     定常場でも step() が動かないこと。場は既知の二次関数で、源は離散残差
+    //     R_c/V_c をそのまま保持するだけ（輸送の写像から不動点を逆算しない）。
+    //     一様場では消える ½Σλ_f(φ_o−φ_nb) と LD⁻¹U φ を同時に捕まえるケース。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 3, .nz = 1,
+                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      TurbBcSet bc;
+      for (const char* name : {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}) {
+        bc.add(name, std::make_unique<ConstantDirichletBc>(2.0));
+      }
+      ScalarTransport transport(mesh, gas, dist);
+      transport.set_bc(&bc);
+      TurbField field;
+      field.resize(nc, 1);
+      auto phi = field.scalar(0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double x = mesh.cell_centroid[3 * c];
+        const double y = mesh.cell_centroid[3 * c + 1];
+        phi[c] = 2.0 + 0.25 * x + 0.15 * y + 0.1 * (x * x - y * y);
+      }
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.3);
+      const std::vector<double> mu_mol(nc, 0.1);
+
+      const auto phi_min = *std::min_element(phi.begin(), phi.end());
+      const auto phi_max = *std::max_element(phi.begin(), phi.end());
+      GATE_CHECK(phi_max - phi_min > 0.1);  // 一様ケースと区別できる非一様性
+
+      // 源を置く前の離散残差から製造源を作る（既知場 → 源 の一方向のみ）。
+      const auto res0 = transport.residual_cells(field, prim, mu_mol);
+      std::vector<double> extra(nc, 0.0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        extra[c] = res0[c] / mesh.cell_volume[c];
+      }
+      PerCellSource source(extra);
+      transport.set_source(&source);
+      const auto res = transport.residual_cells(field, prim, mu_mol);
+      double res_max = 0.0;
+      for (double r : res) res_max = std::max(res_max, std::abs(r));
+      std::cout << std::setprecision(17)
+                << "  nonuniform steady residual max=" << res_max << '\n';
+      GATE_CHECK(res_max < 1.0e-12);
+
+      const std::vector<double> before(phi.begin(), phi.end());
+      const ScalarTransportSpec spec;
+      transport.step(field, prim, mu_mol, spec);
+      double drift = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        drift = std::max(drift, std::abs(phi[c] - before[c]));
+      }
+      std::cout << std::setprecision(17)
+                << "  nonuniform step: phi drift max=" << drift << " min="
+                << *std::min_element(phi.begin(), phi.end()) << " max="
+                << *std::max_element(phi.begin(), phi.end()) << '\n';
+      // 中核不変条件はビット一致で検査する（上述の drift 印字は回帰特定用に残す）。
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(field.scalar(0)[c] == before[c]);
+      }
+      report("step_nonuniform_zero_residual_no_drift");
     }
 
     if (!json_path.empty()) write_json(json_path, g_linear_gradient_worst);

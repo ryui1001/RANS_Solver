@@ -73,6 +73,7 @@
 #include "rans/core/workspace.hpp"
 #include "rans/flux/roe_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
+#include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/mesh/wall_distance.hpp"
@@ -86,6 +87,7 @@
 #include "rans/terms/viscous_term.hpp"
 #include "rans/time/lusgs_integrator.hpp"
 #include "rans/turb/sa_model.hpp"
+#include "rans/turb/scalar_line_sgs.hpp"
 #include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
@@ -426,7 +428,6 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(1, kNu);
       ScalarTransportSpec spec;
       spec.cfl = 1.0e3;
-      spec.line_sweeps = 2;
       TransportCellContext ctx{kNuHat0, kDWall, kNu, 1.0, 0.0, 0.0};
       double s_probe = 0.0;
       double lambda_probe = 0.0;
@@ -506,7 +507,6 @@ int main(int argc, char** argv) {
       transport.set_source(&source);
       ScalarTransportSpec spec;
       spec.cfl = 1.0e3;
-      spec.line_sweeps = 2;
       transport.step(field, prim, mu_mol, spec);
       const double nu_hat = field.scalar(0)[0];
       std::cout << std::setprecision(17) << "  clip nuhat=" << nu_hat << '\n';
@@ -554,7 +554,9 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, nu);
       const auto res = transport.residual_l2(field, prim, mu_mol);
 
-      const double coef = (nu + 0.5 * (nu_hat + 0.0)) / SaModel::kSigma / 0.5;
+      // 境界面の ν̂_f は BC の面上値（壁なら 0）で評価する。2 次化前は
+      // 0.5·(ν̂_o+ν̂_ext) としていたが、評価点が面から h/4 内側へずれるため。
+      const double coef = (nu + 0.0) / SaModel::kSigma / 0.5;
       const double signed_flux = (0.0 + coef) * nu_hat + (0.0 - coef) * 0.0;
       std::cout << std::setprecision(17)
                 << "  wall zero face signed flux=" << signed_flux
@@ -567,10 +569,11 @@ int main(int argc, char** argv) {
     // 9. SA 値での入口 BC 配線: ν = 1.5 に対して ν̂_ext = ratio·ν = 3·1.5 = 4.5。
     //    1×1×1 セル・u=1 → xmin 面は流入 mdot = −1、xmax 面は流出 mdot = +1（未登録 preserve）。
     //    φ_o = 1 とし、xmin の ext = 4.5 を使って面流束を手計算し残差と突き合わせる。
-    //      coef_in = (ν + (φ_o+ext)/2)/σ · A/d_o = (1.5+2.75)/(2/3)·1/0.5 = 12.75
-    //      F_xmin = (0+12.75)·1 + (−1−12.75)·4.5 = −49.125
+    //      ν̂_f は面上値 ext=4.5 なので coef_in = (ν+ext)/σ · A/d_o = (1.5+4.5)/(2/3)·1/0.5 = 18
+    //      F_xmin = (0+18)·1 + (−1−18)·4.5 = −67.5
     //      F_xmax = mdot·φ_o = +1（preserve は ext=owner で拡散寄与が相殺）
-    //      ⇒ residual[0] = −49.125 + 1 = −48.125、residual_l2 = 48.125
+    //      ⇒ residual[0] = −67.5 + 1 = −66.5、residual_l2 = 66.5
+    //      （2 次化前は coef_in=12.75, F_xmin=−49.125, residual_l2=48.125）
     {
       const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
                                            .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
@@ -592,7 +595,7 @@ int main(int argc, char** argv) {
       const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);
       const std::vector<double> mu_mol(nc, 1.5);
       const auto res = transport.residual_l2(field, prim, mu_mol);
-      const double expected = 48.125;
+      const double expected = 66.5;  // 導出はケース 9 のコメントを参照
       std::cout << std::setprecision(17)
                 << "  inlet ratio 3 residual L2=" << res[0]
                 << " expected=" << expected << '\n';
@@ -604,9 +607,9 @@ int main(int argc, char** argv) {
     //     TurbPreserveBc::face_value(interior, ν) は interior をそのまま返す。
     //     収差の入った double でもビット一致することを確認する。
     //     残差経由でも確認: x 流入は inlet(ext=4.5)、x 流出は preserve(ext=φ_o=1)。
-    //       F_xmin = 12.75·1 + (−1−12.75)·4.5 = −49.125（ケース 9 と同じ）
-    //       F_xmax = (1+7.5)·1 + (0−7.5)·1 = +1 = mdot·φ_o
-    //       ⇒ residual_l2 = 48.125。ext が 1 でなければこの値にならない。
+    //       F_xmin = 18·1 + (−1−18)·4.5 = −67.5（ケース 9 と同じ）
+    //       F_xmax = (1+coef)·1 + (0−coef)·1 = +1 = mdot·φ_o（preserve は ext=owner）
+    //       ⇒ residual_l2 = 66.5。ext が 1 でなければこの値にならない。
     {
       TurbPreserveBc preserve;
       const double odd = 0.1 + 0.2;  // 2 進で丸められた値（ビット一致の検証用）
@@ -640,7 +643,7 @@ int main(int argc, char** argv) {
       std::cout << std::setprecision(17)
                 << "  farfield preserve residual L2=" << res_registered[0]
                 << " unregistered=" << res_unregistered[0] << '\n';
-      GATE_CHECK(std::abs(res_registered[0] - 48.125) < 1.0e-12);
+      GATE_CHECK(std::abs(res_registered[0] - 66.5) < 1.0e-12);
       GATE_CHECK(res_registered[0] == res_unregistered[0]);  // ビット一致
       report("sa_bc_farfield_preserve");
     }
@@ -679,7 +682,9 @@ int main(int argc, char** argv) {
       field.resize(nc, 1);
       std::fill(field.scalar(0).begin(), field.scalar(0).end(), nu_inlet);
       const SaModel model(field, dist);
-      ScalarTransport transport(mesh, gas, dist);
+      // 境界層プロファイルの実測リテラルは 1 次対流の値。既定切替から守るため明示注入する。
+      ScalarTransport transport(mesh, gas, dist,
+                                 std::make_unique<FirstOrderScalarReconstructor>());
       transport.set_source(&model);
       transport.set_bc(&bc);
       const ScalarTransportSpec smoke_spec;  // 既定 cfl = 5.0
@@ -767,7 +772,9 @@ int main(int argc, char** argv) {
           nullptr, std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(1.0));
       Solver mean(mesh, gas, std::move(eq), std::make_unique<LusgsIntegrator>(1.0));
 
-      ScalarTransport transport(mesh, gas, dist);
+      // 連成後の最終 L2 は 1 次対流の実測値。既定切替から守るため明示注入する。
+      ScalarTransport transport(mesh, gas, dist,
+                                 std::make_unique<FirstOrderScalarReconstructor>());
       transport.set_source(&source);
       TurbBcSet tbc;
       tbc.add("inlet", std::make_unique<TurbInletRatioBc>(3.0));
@@ -906,9 +913,17 @@ int main(int argc, char** argv) {
       const std::vector<double> mu_mol(nc, 1.0);
 
       ScalarTransport transport(mesh, gas, dist);
-      ScalarTransportSpec zero_sweeps;
-      zero_sweeps.line_sweeps = 0;
-      GATE_CHECK(rejects([&] { transport.step(field, prim, mu_mol, zero_sweeps); }));
+      // sweeps<1 の入口ガードは部品側 ScalarLineSgs::solve へ移行した
+      // （5 章 Step 6 で ScalarTransportSpec::line_sweeps を削除）。
+      const ScalarLineSgs sgs(mesh);
+      const auto stencils = build_ls_stencils(mesh);
+      std::vector<double> diag(nc, 1.0), rhs(nc, 0.0), x(nc, 0.0);
+      std::vector<std::vector<double>> lower(nc), upper(nc);
+      for (std::size_t c = 0; c < nc; ++c) {
+        lower[c].assign(stencils[c].neighbours.size(), 0.0);
+        upper[c].assign(stencils[c].neighbours.size(), 0.0);
+      }
+      GATE_CHECK(rejects([&] { sgs.solve(diag, rhs, lower, upper, x, 0); }));
       const ScalarTransportSpec valid_spec;
       GATE_CHECK(!rejects([&] { transport.step(field, prim, mu_mol, valid_spec); }));
 

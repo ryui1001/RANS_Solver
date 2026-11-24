@@ -1,7 +1,8 @@
 # turbulence_2d(S6: 2D 乱流閉包 SA / k-omega SST)合否基準
 # 2026-11-21 人間承認(第 1 回 部分承認 + 第 2 回 曲壁 1 項目)+ 2026-11-22 第 3 回・第 4 回承認
-# (壁距離。第 3 回で作った mindist 判定式は実測で無効と判明し、第 4 回で判定量を作り直した)。
-# 空欄は backstep 同一モデル参照・mms.tol_p と、不使用に残した mindist 判定の旧キー群。
+# (壁距離。第 3 回で作った mindist 判定式は実測で無効と判明し、第 4 回で判定量を作り直した)
+# + 2026-11-24 第 5 回承認(mms.tol_p = 0.05 のみ)。
+# 空欄は backstep 同一モデル参照と、不使用に残した mindist 判定の旧キー群。
 # 承認の扱いは [approval_decisions] と [pending_second_approval] を参照
 schema_version = 1
 status = "approved"
@@ -20,6 +21,7 @@ approved_utc = "2026-11-21T10:01:06Z"
 second_round_utc = "2026-11-21T14:06:52Z"   # 第 2 回承認(曲壁の壁距離 1 項目のみ)
 third_round_utc = "2026-11-21T15:39:39Z"    # 第 3 回承認(壁距離の残り 2 項目のみ)
 fourth_round_utc = "2026-11-22T04:34:44Z"   # 第 4 回承認(mindist 判定 3 キー。判定量を作り直した)
+fifth_round_utc = "2026-11-24T12:00:03Z"    # 第 5 回承認([thresholds.mms].tol_p = 0.05 のみ)
 basis = """
 【導出手順】criteria/README.md「閾値の定め方」に沿う。
  (1) 参照側の不確かさ = 同一格子レベルでの TMR 公式コード間ばらつき(CFL3D ↔ FUN3D)
@@ -143,9 +145,27 @@ basis = """
  人間から「ゆるくないか」と指摘を受けて締めた結果で、第 3 回承認の 1.0e-6(手順値 1e-9 より
  3 桁ゆるい)と 1%(実測 0 件)は使わない。遠方(n=4832)を判定対象にしない扱いは第 3 回承認どおり。
  承認時刻: chat 2026-11-22T04:34:44Z(JST 13:34)。content_sha256 は本反映後に再生成した。
+【第 5 回承認 2026-11-24: [thresholds.mms].tol_p = 0.05 のみ】
+ 対象は速度場固定の SA スカラー輸送 MMS(壁なし Dirichlet 囲い・3 格子 32/64/128)。判定式は
+ 本ファイルの案どおり |p_obs - p_design| <= tol_p、p_design = 2(SA 対流の設計次数)。
+ 実測(出所 results/S6/mms_sa_task6d.json。再現: ./build/sa_mms_verification --out <path>):
+   p_obs L2 = 2.0007427(偏差 0.00074)、p_obs L∞ = 2.0048131(偏差 0.00481)。
+   連続ペア L2 = 2.0079 / 1.9936、L∞ = 2.0150 / 1.9947 で最大偏差 0.0150。
+   E_L2 = 9.2180841e-07 / 2.2920102e-07 / 5.7553736e-08、残差低下 10.83 / 10.50 / 10.25 桁。
+   全格子で clip_cells_total = 0・clip_steps = 0(クリップによる次数汚染なし)。
+ 余裕の根拠: 0.05 は実測最大偏差 0.0150 の約 3.3 倍で、格子系列と実行環境(FMA・libm)の
+ ゆらぎを吸収する。一方で 1 次由来の p≈0.90(偏差 ≈1.10)と境界閉包の寄与分離 p≈1.23
+ (偏差 ≈0.77)は確実に棄却するため、緩みによる見逃しは起きない。
+ 導出に使っていない値: 是正前の境界データで測った 0.9067 と 0.8997 は流入 Dirichlet の
+ 仮定・設定が誤っていた時代に由来するため除外し、是正後の 3 格子実測のみを根拠とした。
+ 次数 2 への到達の主因は検証ハーネスの流入 BC データ是正(+0.96)で、製品側の流出 2 次補外は
+ 16/32 で -0.066(寄与なし)である(docs/s6_implementation.md 5.12.4 に正直に記録済み)。
+ 適用範囲: 本キーは NS+SA(1 追加場)と NS+k-omega(2 追加場)の MMS で共通。6 章 SST も同じ
+ 許容値で判定する。連成 MMS(tasks.md 5.1)は未実施なので、本承認は速度場固定の実測に基づく。
+ 承認時刻: chat 2026-11-24T12:00:03Z(JST 21:00)。
  AI はこの承認記録を自分で変更しない(criteria-protection)。
 """
-content_sha256 = "85ace1398f6aaebbe834d95b897ca135f19a280fd88c450c9ecba21164eeffb5"
+content_sha256 = "104b2bca04a9c52e8f97a1171e67ecb965620db4130bccb9ff10dd3a2b4739d1"
 
 [dataset_roles]
 # 各 ID の役割と、比較に使う参照ファイル(パスは datasets/benchmarks/ からの相対)
@@ -273,8 +293,8 @@ reattach_vs_same_model_ref_abs_tol = ""   # 未決
 [thresholds.mms]
 # NS+SA(1 追加場)と NS+k+omega(2 追加場)の壁なし Dirichlet 囲い MMS、3 格子系列。
 # p_obs = ln(E(h1)/E(h2))/ln(h1/h2) を場ごとに測定。期待値は設計次数。
-# 判定式(案): |p_obs - p_design| <= tol_p。tol_p は初測後に人間が確定(数値は書かない)。
-tol_p = ""   # 未決(第 2 回承認)
+# 判定式: |p_obs - p_design| <= tol_p(L2・L∞ の両方へ適用)。p_design は設計次数。
+tol_p = 0.05   # 2026-11-24 第 5 回承認。実測 p_obs L2 2.0007427 / L∞ 2.0048131(最大偏差 0.0150)の約 3.3 倍の余裕。導出は [approval].basis【第 5 回承認】
 
 [comparison_protocol]
 # 正本手順(実装・判定で守らせる。破った実行は pass にしない)
@@ -300,7 +320,7 @@ evidence = "results/S6/ に acceptance.json と診断プロット、再現コマ
 # 2026-11-21 の人間承認で確定した判断(閾値の数値自体は [thresholds] と [approval].basis が正本)
 synthesis_rule = "RSS(二乗和平方根)。コード間ばらつき ⊥ 格子 1 レベル差分 を独立として合成し、上切りする"
 flatplate_sst_reference = "SSTm(1994 版・plain SST)を合格判定の基準へ使う(FlatPlate_validation/sst-cf_cfl3d.dat)。TMR 現行推奨の SST-Vm(FlatPlate/SST/cf_plate_sstv.dat)との差は [model_form_report] として報告し、判定には使わない"
-approval_scope = "第 1 回: 数値が入った項目のみ承認(空欄 5 項目は未承認)。第 2 回(2026-11-21)で [thresholds.wall_distance].max_err_vs_mesh_wall_over_cell_width=0.25 を承認。第 3 回(2026-11-22)で同じ表の max_rel_err_analytic_structured=1.0e-12(有効)と mindist 判定 4 キーを承認したが、mindist 判定 2 キーは同日の実測で判定式が無効と判明し空欄へ戻した(判定 skip。理由は basis【第 3 回承認 b) の判定は無効】)。現行の空欄は backstep2d.reattach_vs_same_model_ref_abs_tol、mms.tol_p、mindist 判定 5 キー(不使用 2 + 第 4 回承認待ち 3)"
+approval_scope = "第 1 回: 数値が入った項目のみ承認(空欄 5 項目は未承認)。第 2 回(2026-11-21)で [thresholds.wall_distance].max_err_vs_mesh_wall_over_cell_width=0.25 を承認。第 3 回(2026-11-22)で同じ表の max_rel_err_analytic_structured=1.0e-12(有効)と mindist 判定 4 キーを承認したが、mindist 判定 2 キーは同日の実測で判定式が無効と判明し空欄へ戻した(判定 skip。理由は basis【第 3 回承認 b) の判定は無効】)。第 4 回(2026-11-22)で mindist 判定 3 キー(壁接 gap / 近傍 p95 / 近傍外れ割合)を承認。第 5 回(2026-11-24)で [thresholds.mms].tol_p = 0.05 を承認(速度場固定の SA 輸送 MMS 実測から導出。根拠は basis【第 5 回承認】)。現行の空欄は backstep2d.reattach_vs_same_model_ref_abs_tol と、不使用に残した mindist 旧キー 3 のみ"
 second_approval_rule = "未承認の項目を含む比較は skip とし、pass にしない。初測値から導いた案を承認依頼として提示し、承認された時点でその比較だけを合否へ組み込む(壁距離では曲壁 0.25 と構造格子 1.0e-12 が合否へ組み込み可。mindist 判定は第 4 回承認まで skip)"
 wall_distance_curved_reference = "曲壁の壁距離は理想円筒面ではなく格子自身の境界面(多面体)への距離を基準とする(2026-11-21 第 2 回承認)。理想円筒面との差は sagitta として報告のみ"
 mindist_judgment_scope = "mindist.dat との 1 対 1 比較は壁直上セルのみ合否へ使い、遠方(n=4832)は定義差の分布記録専用に留める(2026-11-22 第 3 回承認で確定)。壁直上は壁接 32 セルと非接 256 セルに分けて別基準で見る(2026-11-22 実測で判明した参照側の床値刻みのため、混ぜて |ratio-1| を見ると p95 0.5 で fail。第 3 回承認時に記録した『外れ 1 件』は母集団を分けておらず誤り。正しくは 32 件)。判定キーは第 4 回承認待ち"
@@ -315,6 +335,8 @@ mindist_wall_adjacent_gap_vs_half_max = "第 4 回承認待ち。案 0.02(実測
 mindist_near_interior_p95_rel_err = "第 4 回承認待ち。案 1.0e-06(実測 p95 2.914e-10。値は第 3 回承認で承認済みのものと同じ)。壁に接しない近傍セル 256 件のみ"
 mindist_near_interior_outlier_frac_max = "第 4 回承認待ち。案 0.01(実測 0 件 / 256 件。値は第 3 回承認で承認済みのものと同じ)"
 backstep_reattach_vs_same_model_ref_abs_tol = "未承認。自前 3 段階の Richardson 差分 d_grid を実測後、max(2*d_grid, 0.10) を案として提示"
-mms_tol_p = "未承認。S5 の既存 MMS 実測(p_obs 系)と揃えるか別値にするかも初測後に決める"
+# mms_tol_p は 2026-11-24 第 5 回承認で tol_p = 0.05 として承認済み([thresholds.mms] と
+# [approval].basis【第 5 回承認】)。S5 側の numerical_verification.toml は tol_p キーを持たず
+# 判定式をコメントで持つだけなので、揃える対象は無く、本ファイルの値が初回確定となる。
 # 参考(判定に使わない未決): bump2d の Sref/Cref 公式定義は典型入力との突き合わせが未完了。
 # 突き合わせが済むまで bump2d の絶対値比較は相対比較(C_D,ref を同一定義で揃える)に限定する。
