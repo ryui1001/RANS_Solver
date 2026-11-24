@@ -1,14 +1,16 @@
 // ============================================================================
 // ① 役割 (Role):
-//    スカラーの勾配制限関数と面値再構成の骨格を検査する統合 Gate。
+//    スカラーの勾配制限関数と面値再構成を検査する統合 Gate。
 // ② 主な公開 API・数式 (Public API & Equations):
 //    ScalarSlopeLimiter / ScalarVenkatakrishnanLimiter::compute_limiters()、
+//    ScalarReconstructor / FirstOrderScalarReconstructor / MusclScalarReconstructor、
 //    LeastSquaresGradient::compute_scalar_gradients()。
 //    φ = min_f (r² + 2r + η²)/(r² + r + 2 + η²)、r = Δ_ext/Δ_f、
 //    η² = (Kh)³/Δ_f²（立石 (2015) §4.1.2 式(4.25) 系のスカラー写し）。
+//    q_{f,L} = q_L + φ_L[(1−κ)(∇q)_L·r_L + (κ/2)(q_R − q_L)]（κ=0 既定）。
 // ③ 対応する設計書セクション (Design Reference):
-//    - docs/superpowers/plans/s6-ch5-second-order-mms.md Task 1
-//    - docs/superpowers/specs/2026-11-24-s6-ch5-mms-second-order-design.md 6.2
+//    - docs/superpowers/plans/s6-ch5-second-order-mms.md Task 1 / Task 2
+//    - docs/superpowers/specs/2026-11-24-s6-ch5-mms-second-order-design.md 6.1 / 6.2
 // ============================================================================
 #include <algorithm>
 #include <cmath>
@@ -16,6 +18,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -23,6 +26,7 @@
 #include "rans/core/state.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/box_generator.hpp"
+#include "rans/turb/scalar_reconstructor.hpp"
 #include "rans/turb/scalar_slope_limiter.hpp"
 
 namespace {
@@ -217,6 +221,137 @@ int main(int argc, char** argv) {
         GATE_CHECK(value >= 0.0 && value <= 1.0);
       }
       report("scalar_limiter_venkatakrishnan_zero_gradient_guard");
+    }
+
+    // 5. 1 次部品は内部面・境界面を問わず両側とも owner 値（厳密一致）。
+    //    入力長の不一致は CountMismatch で拒否する（既存部品と同じ契約）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto nf = mesh.faces.size();
+      std::vector<double> q(nc), grad3(3 * nc, 0.0), external(nf, 999.0);
+      std::vector<double> bc_flag(nf, 1.0), phi_L(nf, -1.0), phi_R(nf, -1.0);
+      for (std::size_t c = 0; c < nc; ++c) q[c] = 0.5 + static_cast<double>(c);
+      const FirstOrderScalarReconstructor recon;
+      recon.reconstruct(mesh, q, grad3, external, bc_flag, phi_L, phi_R);
+      for (std::size_t fi = 0; fi < nf; ++fi) {
+        const double owner = q[static_cast<std::size_t>(mesh.faces[fi].owner)];
+        GATE_CHECK(phi_L[fi] == owner);
+        GATE_CHECK(phi_R[fi] == owner);
+      }
+      GATE_CHECK(rejects([&] {
+        recon.reconstruct(mesh, std::span<const double>(q.data(), nc - 1), grad3,
+                          external, bc_flag, phi_L, phi_R);
+      }, ErrCode::CountMismatch));
+      report("scalar_recon_first_order_equals_cell_value");
+    }
+
+    // 6. 一様場では勾配も差も 0 なので、全面で再構成値が変化しない（厳密一致）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 4, .ny = 4, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const LeastSquaresGradient grad(mesh);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto nf = mesh.faces.size();
+      std::vector<double> q(nc, 5.5), grad3(3 * nc), external(nf, 5.5);
+      std::vector<double> bc_flag(nf, 1.0), phi_L(nf, -1.0), phi_R(nf, -1.0);
+      grad.compute_scalar_gradients(q, grad3);
+      const MusclScalarReconstructor recon(std::make_unique<GateNoLimiter>(), 0.0);
+      recon.reconstruct(mesh, q, grad3, external, bc_flag, phi_L, phi_R);
+      for (std::size_t fi = 0; fi < nf; ++fi) {
+        GATE_CHECK(phi_L[fi] == 5.5);
+        GATE_CHECK(phi_R[fi] == 5.5);
+      }
+      report("scalar_recon_uniform_field_no_change");
+    }
+
+    // 7. κ=0・無制限の 2 次スキームは直交格子の線形場を壊さない。
+    //    内部面のみを検査し、境界面は含めない（境界の補正は別ケースで見る）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 7, .ny = 5, .nz = 1,
+                                          .lx = 1.4, .ly = 1.1, .lz = 1.0}).build();
+      const LeastSquaresGradient grad(mesh);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto nf = mesh.faces.size();
+      std::vector<double> q(nc), grad3(3 * nc), external(nf, 0.0);
+      std::vector<double> bc_flag(nf, 0.0), phi_L(nf, -1.0), phi_R(nf, -1.0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double x = mesh.cell_centroid[3 * c];
+        const double y = mesh.cell_centroid[3 * c + 1];
+        q[c] = 2.0 * x - 3.0 * y + 1.0;
+      }
+      grad.compute_scalar_gradients(q, grad3);
+      const MusclScalarReconstructor recon(std::make_unique<GateNoLimiter>(), 0.0);
+      recon.reconstruct(mesh, q, grad3, external, bc_flag, phi_L, phi_R);
+      double max_err = 0.0;
+      for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+        const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+        const double exact = 2.0 * f.centroid[0] - 3.0 * f.centroid[1] + 1.0;
+        max_err = std::max(max_err, std::abs(phi_L[static_cast<std::size_t>(fi)] - exact));
+        max_err = std::max(max_err, std::abs(phi_R[static_cast<std::size_t>(fi)] - exact));
+      }
+      std::cout << std::setprecision(17)
+                << "  linear field max |phi_f - q(x_f)| (interior): " << max_err << '\n';
+      GATE_CHECK(max_err <= 1.0e-12);
+      report("scalar_recon_linear_field_exact");
+    }
+
+    // 8. BC 登録済みの境界面は neighbour 側を外部値そのものとする（厳密一致）。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const LeastSquaresGradient grad(mesh);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto nf = mesh.faces.size();
+      std::vector<double> q(nc), grad3(3 * nc), external(nf, 0.0);
+      std::vector<double> bc_flag(nf, 0.0), phi_L(nf, -1.0), phi_R(nf, -1.0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        q[c] = 1.0 + static_cast<double>(c) * 0.25;
+      }
+      grad.compute_scalar_gradients(q, grad3);
+      for (std::size_t fi = static_cast<std::size_t>(mesh.n_interior_faces); fi < nf; ++fi) {
+        external[fi] = 100.0 + static_cast<double>(fi);
+        bc_flag[fi] = 1.0;
+      }
+      const MusclScalarReconstructor recon(std::make_unique<GateNoLimiter>(), 0.0);
+      recon.reconstruct(mesh, q, grad3, external, bc_flag, phi_L, phi_R);
+      std::size_t n_boundary = 0;
+      for (std::size_t fi = static_cast<std::size_t>(mesh.n_interior_faces); fi < nf; ++fi) {
+        ++n_boundary;
+        GATE_CHECK(phi_R[fi] == external[fi]);
+      }
+      GATE_CHECK(n_boundary > 0);
+      report("scalar_recon_boundary_inflow_uses_external");
+    }
+
+    // 9. 未登録 patch（bc_flag = 0）の境界面は owner 値のまま（補正ゼロ・厳密一致）。
+    //    勾配・外部値は意図的に非零にして、補正が効いていないことを確認する。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const LeastSquaresGradient grad(mesh);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto nf = mesh.faces.size();
+      std::vector<double> q(nc), grad3(3 * nc), external(nf, 777.0);
+      std::vector<double> bc_flag(nf, 0.0), phi_L(nf, -1.0), phi_R(nf, -1.0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double x = mesh.cell_centroid[3 * c];
+        const double y = mesh.cell_centroid[3 * c + 1];
+        q[c] = x * x + 2.0 * y;
+      }
+      grad.compute_scalar_gradients(q, grad3);
+      const MusclScalarReconstructor recon(std::make_unique<GateNoLimiter>(), 0.0);
+      recon.reconstruct(mesh, q, grad3, external, bc_flag, phi_L, phi_R);
+      std::size_t n_boundary = 0;
+      for (std::size_t fi = static_cast<std::size_t>(mesh.n_interior_faces); fi < nf; ++fi) {
+        ++n_boundary;
+        const double owner = q[static_cast<std::size_t>(mesh.faces[fi].owner)];
+        GATE_CHECK(phi_L[fi] == owner);
+        GATE_CHECK(phi_R[fi] == owner);
+      }
+      GATE_CHECK(n_boundary > 0);
+      report("scalar_recon_preserve_face_uses_owner_value");
     }
 
     if (!json_path.empty()) write_json(json_path);

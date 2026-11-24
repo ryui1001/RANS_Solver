@@ -70,6 +70,7 @@ add_library(rans_solver_lib STATIC
   src/turb/turb_field.cpp
   src/turb/scalar_line_sgs.cpp
   src/turb/scalar_slope_limiter.cpp
+  src/turb/scalar_reconstructor.cpp
   src/turb/scalar_transport.cpp
   src/turb/sa_model.cpp
   src/turb/turb_bc.cpp)
