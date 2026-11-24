@@ -83,16 +83,29 @@
 - [x] 4.5 `s6_sa_gate` を 1 本追加する。同一実行内で conformability(均一流で源項が機械精度)、乱流量の有限性、異常値検知、保存則収支をまとめて判定する
   - 完了 2026-11-24: Gate `s6_sa_gate` は **15 ケース ALL PASS**（元 11 ケース＋`sa_finite_after_coupled_run` / `sa_chi_outlier_detected` / `sa_conservation_identity` / `sa_json_written`）。conformability は s = Λ = 0 の機械精度、異常値検知は ν̂ = 1e6ν で χ > 3e4、保存則収支は ΣR = 境界正味流束 + ΣV(Λφ−s) が誤差 0。`--json` 出力に gate 名・全ケース名・`verdict: ALL PASS` を記録。`ctest` **13/13**。
 
-## 5. SA の 2D 検証(B4)
+## 5. SA の 2D 検証(B4) — **2026-11-24 close(人間の承認)**
 
-- [ ] 5.1 NS+SA 連成の MMS を設計・実装する(壁を含まない Dirichlet 囲い、既知の製造源を与える)。3 格子系列で空間次数を測定する
-  - **未到達(2026-11-24)**: 完了したのは**速度場を凍結した段階 1**の SA 輸送 MMS だけ。32/64/128 格子で `p_obs` L2 = 2.0007427 / L∞ = 2.0048131 を実測したが、平均流を解く NS+SA 連成 MMS は実装しておらず、$\mu_t$ のフィードバックを含む連成系の空間次数は未測定。よってチェックしない(`docs/s6_implementation.md` 5.15.1・5.15.2)
+本章の完了範囲は**段階 1(速度場を凍結した SA 輸送 MMS で空間次数 2 を実測)と層流極限**まで。
+未達だった 2 項目(NS+SA 連成 MMS、収束解での壁則検証)は**新章 5b へ移設**した(移設先 5b.1 / 5b.2)。
+理由は実測で、連成が `converged=false`・残差比 0.60〜0.97 で未収束のまま収束解に届かないため
+本章の判定基準では合格にできない(`docs/s6_implementation.md` 5.15.2・5.15.4)。
+`mms.tol_p = 0.05` は 2026-11-24 第 5 回承認で確定し、段階 1 の MMS は `verdict = pass`。
+
 - [x] 5.2 Couette / Poiseuille の層流極限で、$\tilde\nu$ が解に寄与しない条件の速度分布が層流解析解に一致することを測る
   - 完了 2026-11-24: `sa_laminar_limit_verification.cpp` が criteria の収束条件(残差 3 桁低下＋直近 100 step の増減 < 1e-5)を実装し本文 sha256 を固定。Couette 最大誤差 5.56e-10(ny=16/24/32)、Poiseuille 1.28e-4(32/64/128 で単調低減)、SA あり/なし差 ≤ 1e-13、クリップ 0。`--nu-ratio 1.0` で χ 峰 7.8/5.8・速度差 4.24e-2/3.92e-2 m/s へ拡大し、vacuous test でないことを動的に確認。Couette ny≥48 は低下 1.36 桁で skip。
-- [ ] 5.3 ZPG 平板で $u^+$–$y^+$ 分布と $\tilde\nu$ 分布を取得し、対数則適合と壁第一点 $y^+ \le 1$ を記録する(参照は knowledge 001/002 の図表、定性一致まで)
-  - **未到達(2026-11-24)**: 分布の取得と壁第一点 y+ = 0.293〜0.777(全実行 ≤1)の記録、`u_tau = sqrt(tau_t/rho)` の裏取り(1 次壁面勾配比 0.999〜1.000)は完了した。しかし壁則は**定性不一致(pass ではない)**で対数領域が無く、連成も未収束(`converged=false`・残差比 0.60〜0.97)である。「定性一致まで」を満たさず収束解での壁則検証にも達していないためチェックしない。収束解の検証には平均流ソルバ／収束判定の製品変更が必要で、人間の判断対象として提起する。
 - [x] 5.4 検証結果を `results/S6/` の JSON と診断プロットへ保存し、再現コマンドを `docs/s6_implementation.md` へ記録する
-  - 完了 2026-11-24: `results/S6/mms_sa.json` / `mms_sa_task6d.json` / `laminar_limit_sa.json`、診断プロット `results/S6/sa_mms_convergence.png` と `results/S6/wall_law/wall_law_comparison.png`(元 CSV 3 本)を保存。再現コマンド・実測表・不成立手法は `docs/s6_implementation.md` 5.9〜5.15 節に記録。`results/` は規則どおり Git 登録外で、`git add -f` は使っていない。
+  - 完了 2026-11-24: `results/S6/mms_sa.json` / `mms_sa_task6d.json` / `mms_sa_tolp_approved.json` / `laminar_limit_sa.json`、診断プロット `results/S6/sa_mms_convergence.png` と `results/S6/wall_law/wall_law_comparison.png`(元 CSV 3 本)を保存。再現コマンド・実測表・不成立手法は `docs/s6_implementation.md` 5.9〜5.15 節に記録。`results/` は規則どおり Git 登録外で、`git add -f` は使っていない。
+
+## 5b. 連成 MMS と収束解での壁則検証(B4b) — 2026-11-24 に 5 章から移設
+
+5 章 close 時に未達だった 2 項目を移した章。どちらも**平均流ソルバ、または連成収束判定の製品変更**が必要。
+製品変更を行うこと自体は 2026-11-24 に人間の承認を得ており、**どの形にするかは未確定**(調査後に再判断)。
+原因の切り分け状況と外部への調査依頼は `docs/s6_coupled_convergence_consult_20261124.md`。
+
+- [ ] 5b.1 NS+SA 連成の MMS を設計・実装する(壁を含まない Dirichlet 囲い、既知の製造源を与える)。3 格子系列で空間次数を測定する
+  - 5 章 5.1 からの移設(2026-11-24)。実装済みは**速度場を凍結した段階 1**のみで、32/64/128 格子の `p_obs` L2 = 2.0007427 / L∞ = 2.0048131(承認値 `tol_p = 0.05` に対し偏差 0.00074 / 0.00481、クリップ全 0、`verdict = pass`)。$\mu_t$ のフィードバックを含む連成系の空間次数は未測定(`docs/s6_implementation.md` 5.15.1・5.15.2)
+- [ ] 5b.2 ZPG 平板で $u^+$–$y^+$ 分布と $\tilde\nu$ 分布を取得し、対数則適合と壁第一点 $y^+ \le 1$ を記録する(参照は knowledge 001/002 の図表、定性一致まで)
+  - 5 章 5.3 からの移設(2026-11-24)。分布の取得と壁第一点 y+ = 0.293〜0.777(全実行 ≤1)の記録、`u_tau = sqrt(tau_t/rho)` の裏取り(1 次壁面勾配比 0.999〜1.000)は完了した。しかし壁則は**定性不一致(pass ではない)**で対数領域が無く、連成も未収束(`converged=false`・残差比 0.60〜0.97)。独立した論点として ν̂ が境界層で平衡値に育たない(ν̂/ν 峰 3.30/6.47/5.26・y+ 18〜35、μ_t/μ ≤ 1e-3)。収束解での検証には製品変更が必要(`docs/s6_implementation.md` 5.15.4)
 
 ## 6. k-ω SST 実装(C1)
 
@@ -122,8 +135,8 @@
 - [x] criteria `turbulence_2d.toml` の人間承認(閾値・必須合否条件の確定、承認メタデータと本文ハッシュの記入)を取得する
   - 完了 2026-11-21(第 1 回・部分承認): 承認値と判断は上文の 1.3 と `docs/s6_implementation.md` の承認記録に転記。`criteria_lint` は `criteria:turbulence_2d` で **pass**
 - [x] criteria `turbulence_2d.toml` の**第 4 回承認**を取得した(2026-11-22 JST 13:34・mindist 判定 3 キー)。第 1〜3 回(2026-11-21 / 2026-11-21 / 2026-11-22)で確定済み: 数値入りの項目、曲壁 `max_err_vs_mesh_wall_over_cell_width = 0.25`、`max_rel_err_analytic_structured = 1.0e-12`(Gate が合否判定済)。**mindist 判定は第 3 回承認の式が無効と判明して空欄へ戻した**(参照側が壁面上節点に床値を入れるため壁接/非接を分ける必要がある)。確定値は 1.0e-12(壁接は床値 Δ 基準)/ 1.0e-9 / 1.0e-6(非接)。割合条項と判定帯は廃止。`docs/s6_implementation.md` 2026-11-22 節に実測表。判定実行済みで `verdict=pass`
-- [ ] criteria の**残る空欄 2 キー**(後方段差の同一モデル参照差 `reattach_vs_same_model_ref_abs_tol`、MMS `tol_p`)も、実測値から案を作って第 4 回以降に承認を取る。承認されるまで該当比較は skip
-- 承認済みの閾値で 2D 検証を実行 → `acceptance.json` の合格化(第 2 回承認前の空欄 5 キーは skip のまま) → S6 判定を人間へ提出(段階 close は人間の宣言)
+- [ ] criteria の**残る空欄 1 キー**(後方段差の同一モデル参照差 `reattach_vs_same_model_ref_abs_tol`)を、実測値から案を作って承認を取る。承認されるまで該当比較は skip。**MMS `tol_p` は 2026-11-24 第 5 回承認で 0.05 が確定**し、段階 1 の SA 輸送 MMS は `verdict = pass`(`docs/s6_implementation.md` 5.15.7・5.15.9)。不使用のまま残した mindist 旧キー 3 は判定に使わない
+- 承認済みの閾値で 2D 検証を実行 → `acceptance.json` の合格化(空欄 4 キーは skip のまま) → S6 判定を人間へ提出(段階 close は人間の宣言)
 - 3D 段(`s6b-3d-preconditioning`)の OpenSpec change を起案する。内容は 3D 前処理と無言フォールバックの禁止、matvec 軽量化(fp32 複素歩幅・限制子 active set 凍結)、分離連成の Anderson 加速、TMR bump3d の格子系列と criteria 比較
 - [x] 可視化基盤（visualization Tasks 1–9: 解場ダンプ `--field-out` → `field_io.py`/`field_derived.py` 導出 → `case_violations.py` 判定/超過度場 → `plot_case.py` 7 場+超過度マップ+診断図+一覧 → `validation_runner` ケースマニフェストモード）を実データ 2 系組（`flatplate_laminar` flow / `jet2d_mesh`）で実測し、`docs/s6_implementation.md` の「可視化・超過度（2026-11-22）」に実測記録（セル数・サイズ・時間・枚数・発散実行）を完了（2026-11-22）
 - [x] `--field-out` 契約を第 3 章以降の載せ台として固定

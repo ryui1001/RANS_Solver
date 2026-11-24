@@ -62,7 +62,7 @@
 
 ---
 
-## S6 の現在状態（`in_progress` — 5 章の段階 1 まで完了、criteria は部分承認済、次は段階 2 と収束解の壁則検証）
+## S6 の現在状態（`in_progress` — 5 章は 2026-11-24 close、未達は新章 5b へ移設、criteria は部分承認済、次は 5b と 6 章）
 
 ### 分割（2026-11-21）
 - S6 = **2D 乱流閉包（SA 1 式 + k-ω SST 1994 版・TMR 命名 SSTm）と 2D 検証**。3D TMR bump3d との数値比較・3D 前処理と高速化は **S6b** へ分離し、`nasa_tmr_bump3d.toml` は S6b が持つ（`docs/roadmap.md` の S6 / S6b）。
@@ -117,7 +117,7 @@
 - **driver 配線**: `flat_plate_main --turb sa` で WallDistance → TurbField（ν̂=3ν∞）→ SaModel → ScalarTransport → CoupledSolver。層流では WallDistance の遅延計算を維持し、`--field-out` 書式も不変（ν̂ 列なし）。実機スモーク（48×24・100 steps）は exit 0、外側 20 反復（上限到達）、輸送残差 1.356904e-03、converged=false、平均流 final_res 1244.6983、全計算列有限（`k` / `omega` は SST 未実装の既存 NaN）。ログは `results/S6/flat_plate_sa_smoke.log`（Git 登録外）。
 - 診断アクセサ `residual_cells` / `net_boundary_flux_sum` を追加し、保存則収支 `ΣR = 境界正味流束 + ΣV(Λφ−s)` を Gate が機械精度（誤差 0）で検査。`residual_l2` の数式・既存挙動は不変。負 ν̂ 許容形（SA-neg）は f_v1 の符号・陰係数・D4 の観点から不採用（理由は `docs/s6_implementation.md` 4.8 節）。
 
-### 5 章 空間次数と乱流検証の確定（2026-11-24・tasks 5.1 前半〜5.4）
+### 5 章 空間次数と乱流検証（2026-11-24 **close 済み**・段階 1 と層流極限を完了範囲とする）
 - **段階 1（速度場固定 SA 輸送 MMS）完了**: 32/64/128 格子・Newton–GMRES で残差 10 桁以上低下・クリップ 0。E_L2 = 9.2180841e-07 / 2.2920102e-07 / 5.7553736e-08、
   **`p_obs` L2 = 2.0007427 / L∞ = 2.0048131**（連続ペア L2 2.0079/1.9936、L∞ 2.0150/1.9947）。**`verdict = pass`**（第 5 回承認の `tol_p = 0.05` に対し偏差 0.00074/0.00481）。
 - **経緯と帰属**: 0.9067/0.8979（Task 6）→ 0.8997/0.8917（6c・誤差 28 % 減どまり）→ 2.0007/2.0048（6d）。
@@ -133,14 +133,15 @@
   criteria へ反映し `content_sha256` を再生成、ハーネスは既定 variant・格子 3 段階以上・全格子収束のときだけ判定し
   `--quick`（2 格子・p=2.138 で偏差 0.138）は skip のまま exit 0。詳細は `docs/s6_implementation.md` 5.15.9。
 - 不成立手法（案 B 完全線形化・案 C ジェネリック化・Task 2 初版の 1 次等価・`mesh.faces` 添字統一・旧 LU-SGS 絶対値形・境界拡散 `0.5(φ_o+face_ext)`）と再現コマンドは `docs/s6_implementation.md` 5.15 節。
-  `tasks.md` は 5.1（連成 MMS）・5.3（定性一致）を未到達で未チェック、5.2・5.4 はチェック済み。
+  **5 章 close（2026-11-24 人間の承認）**: `tasks.md` の 5.2・5.4 はチェック済み。未達の 5.1（連成 MMS）・5.3（収束解の壁則）は**新章 5b（5b.1・5b.2）へ移設**した。
+- **5b の調査依頼**: 連成未収束（外側あたり残差比 0.95〜0.97）と ν̂ が平衡値に育たない件を、外部へ説明するための自己完結文書 `docs/s6_coupled_convergence_consult_20261124.md` を作成した（実測表・切り分け済み事項・質問 4 件を収録）。製品変更の**形**は未確定のまま調査に付す。
 
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol` と、不使用のまま残した mindist 旧キー 3 つ（`mindist_nearwall_p95_rel_err` / `mindist_nearwall_outlier_frac_max` / `mindist_outlier_band`）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。乱流 MMS の `tol_p` は第 5 回承認で 0.05 が入り空欄から外れた。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
 - **完了済みの経緯**: 2.6（2026-11-22）で `mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）を実測解消し、壁距離の遠方クランプ修正と Gate 化まで完了。3.1〜3.5・4.1〜4.5 と 5 章の段階 1 も完了（上記各章節）。
 - **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（2026-11-24 再測も 130 passed / 3 failed）。
-- 3 章・4 章・5 章（段階 1）は完了。**次は段階 2（NS+SA 連成 MMS）と収束解での壁則検証**で、後者は平均流ソルバ／収束判定の製品変更が必要（人間の判断対象）。壁距離の合否判定は曲壁 0.25・構造格子 1.0e-12・mindist 3 キー（verdict=pass）を実施済み。
+- 3 章・4 章・5 章（段階 1）は完了し、5 章は 2026-11-24 に close。**次は新章 5b（NS+SA 連成 MMS と収束解での壁則検証）**で、平均流ソルバ／収束判定の製品変更が必要（変更自体は承認済み、形は未確定）。壁距離の合否判定は曲壁 0.25・構造格子 1.0e-12・mindist 3 キー（verdict=pass）を実施済み。
 
 ---
 
