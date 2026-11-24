@@ -1475,3 +1475,96 @@ JSON の `criteria.verdict` は `skip`、`mms.tol_p` は空欄のまま
 - 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更 4 ファイル>`: 指摘 0 件
 - 層流既定出力 `./build/flat_plate_main --nx 48 --ny 24 --steps 100` は
   `diff /tmp/opencode/s6acq/fp_laminar_before_ch5.txt <new>` が終了コード 0・差分 0 行
+
+---
+
+## 2026-11-24: 5 章 Task 7 — Couette / Poiseuille の層流極限（SA を付けても層流解に乗る）
+
+### 5.13.1 ケース定義と収束条件
+
+新規検証ドライバ `programs/tests/verification/sa_laminar_limit_verification.cpp`
+（CMake 登録・`ctest` の `sa_laminar_limit_verification_quick`）で、平均流のみの層流実行と
+SA を注入した実行を同じ格子・同じ初期条件で走らせた。共通条件は
+`H = 0.01 m`、`T_wall = 300 K`、`μ = 1.8e-5`、`κ = μ c_p / Pr`、`CFL = 50`
+（局所時間 LUSGS）、最大 5000 step、100 step ごとに状態をサンプリングするチャンク実行である。
+
+| ケース | 格子 | 駆動・境界 | 解析解 | ν̂ 条件 |
+|---|---|---|---|---|
+| Couette | `nx=1, ny=16/24/32, nz=1`、x/z 周期 | 下壁静止・上壁 `U=2 m/s`、両壁等温 | `u(y)=U y/H`（μ 一定なら発熱しても線形） | 壁 ν̂=0、初期 ν̂/ν=0.01 |
+| Poiseuille | `nx=24, ny=32/64/128, nz=1`、z 周期 | 両壁等温 no-slip、x 両端に解析状態を Dirichlet（圧力勾配 `G=8μu_max/(ρH²)=2.4477`） | `u(y)=4u_max(y/H)(1−y/H)`、`u_max=GH²/(8μ)=2 m/s` | 壁 ν̂=0、入口 ν̂/ν=0.01、出口 preserve |
+
+Couette の上壁移動は既存 `navier_cases_verification.cpp` と同じ
+`NoSlipWallBc(..., {U,0,0})` で実現した。Poiseuille は「体積力＋周期 x」と
+「SubsonicInflow/Outflow」を先に試したが、前者は残差が 20000 step でも
+6.5e-5 のフロアに張り付き、後者は入口プロファイルを一様にしか指定できず
+壁近くとの不連続で密度が負になった。このため検証側に解析 Dirichlet BC
+（`AnalyticChannelBc`）を実装し、圧力勾配を両端の圧力差として課す方式へ変更した。
+製品コード・criteria は変更していない。
+
+収束条件は `turbulence_2d.toml [comparison_protocol].convergence` をそのまま検査した。
+すなわち (a) 平均流残差 L2 が初期値の 1e-3 以下（3 桁低下）、
+(b) 直近 100 step（1 チャンク）の中心速度の相対増減 < 1e-5 の両方を満たす実行だけを
+比較対象とし、満たさなければ `skip`＋理由を JSON に残す。SA の輸送残差は診断のみとし、
+層流極限では χ と μ_t/μ の実測値で「ν̂ が寄与しない」ことを別途示した。
+
+### 5.13.2 実測表（残差低下桁数／直近 100 step 増減／最大誤差）
+
+`results/S6/laminar_limit_sa.json`（Git 登録外、criteria SHA-256 =
+`20f67636c4e142321d3740ecab3b89090a0f3586dc20553a845549099efdfd0f`）。
+速度誤差はセル平均（4 点 Gauss）の解析解に対する最大絶対誤差である。
+
+| ケース | ny | step | 層流: 低下桁数 / 100step増減 / 最大誤差 | SA: 低下桁数 / 100step増減 / 最大誤差 | SA−層流 最大差 |
+|---|---|---|---|---|---|
+| Couette | 16 | 2300 | 3.438 / 1.48e-12 / 1.865e-09 | 3.480 / 1.48e-12 / 1.865e-09 | 4.39e-14 |
+| Couette | 24 | 1500 | 3.451 / 8.40e-13 / 9.136e-10 | 3.520 / 8.39e-13 / 9.136e-10 | 5.24e-14 |
+| Couette | 32 | 1100 | 3.047 / 5.32e-13 / 5.563e-10 | 3.006 / 5.25e-13 / 5.563e-10 | 2.61e-14 |
+| Poiseuille | 32 | 700 | 3.250 / 7.79e-07 / 6.943e-04 | 3.250 / 7.79e-07 / 6.943e-04 | 6.08e-14 |
+| Poiseuille | 64 | 1100 | 3.307 / 6.55e-07 / 2.667e-04 | 3.307 / 6.55e-07 / 2.667e-04 | 7.46e-14 |
+| Poiseuille | 128 | 1600 | 3.030 / 3.19e-07 / 1.279e-04 | 3.030 / 3.19e-07 / 1.279e-04 | 9.96e-14 |
+
+全 6 実行とも収束条件を充足し、各ケースの `verdict = pass`。
+SA あり/なしの速度差は最大 1e-13 m/s（相対 5e-14）で、SA 導入が層流解を壊していない。
+Poiseuille の最大誤差は格子を倍にするごとに 6.94e-4 → 2.67e-4 → 1.28e-4 と
+単調に低減する（壁近くの G3 勾配とセル平均の O(h²) 差が主因）。
+
+| ケース | ny | χ=ν̂/ν 最大 | μ_t/μ 最大 | clip_cells_total | clip_steps |
+|---|---|---|---|---|---|
+| Couette | 16 / 24 / 32 | 1.45e-12 / 1.65e-05 / 8.21e-04 | 1.25e-50 / 2.09e-22 / 1.27e-15 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Poiseuille | 32 / 64 / 128 | 9.99e-03 / 9.99e-03 / 9.99e-03 | 2.78e-11 / 2.79e-11 / 2.79e-11 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+壁 ν̂=0 と入口 ν̂/ν=0.01 の条件で ν̂ は減衰し、μ_t/μ は最大 2.8e-11 に留まった。
+`clip_cells_last_step` も全実行で 0（D4 のクリップは発動せず）。
+
+### 5.13.3 圧縮性の扱いと不成立だった設定の記録
+
+- 両ケースとも `Ma = 0.00576`、`Br = 9.56e-6`。不可圧解析解との比較だが、
+  Poiseuille の圧力差は `Δp/p = 4.83e-6`、発熱に伴う温度変化も同オーダーで、
+  密度変化は O(1e-5) である。最細格子の相対誤差 6.4e-5 より小さく、
+  圧縮性補正は離散化誤差に埋もれると判定した。温度初期値には発熱込みの
+  解析プロファイル（Couette: 二次、Poiseuille: 四次）を入れ、
+  遅い熱緩和モードが収束判定を妨げないようにした。
+- Ma を 0.002 へ下げる試みも行ったが、残差の絶対値が下がる一方で離散化フロアは
+  ほぼ不変となり Couette で 3 桁低下に到達しなかった（skip）。Ma=0.006 を採用した。
+- Couette の `ny >= 48` では残差が初期値の 1e-3 まで下がらず
+  （低下 1.36〜1.84 桁、中心速度は 1e-14 オーダーで定常）、criteria に従い
+  skip 相当となる。そこで Couette は到達可能な 16/24/32 の 3 段階を採用した。
+  `ny=48/64/128` を走らせた生データは `/tmp/opencode` 配下の実験ログに記録し、
+  本ドライバの既定格子系列には含めていない。
+- 体積力駆動（周期 x）では 20000 step 後も平均流残差が 6.5e-5 に留まり
+  （エネルギー成分が支配）、壁から 2 セル目に 0.005 m/s の局所誤差が残った。
+  skip として採用せず、解析 Dirichlet 方式へ切り替えた経緯をここに残す。
+
+### 5.13.4 実行時間と検査結果
+
+- 1 実行（`--quick`・1 格子 2 ケース・SA あり/なし計 4 実行）: 約 1.0 s。
+- 全格子（Couette 3 段＋Poiseuille 3 段・計 12 実行・`results/S6/laminar_limit_sa.json`）: 約 15 s。
+  30 分枠に対して十分小さく、コスト上の懸念なし。
+- `bash programs/tools/scripts/build.sh`: 成功。
+- `ctest --test-dir build --output-on-failure`: **16/16 PASS**
+  （新規 `sa_laminar_limit_verification_quick` が verification ラベルで登録）。
+- Gate: `s6_scalar_recon_gate` **20/20**、`s6_turb_transport_gate` **22/22**、
+  `s6_sa_gate` **16/16**、いずれも ALL PASS（不変）。
+- `bash programs/tools/scripts/test_python.sh -q`: 130 passed / 3 failed
+  （既知の `programs/tools/test_checksums_format.py` のみ）。
+- 新規 `.cpp` の `uvx clang-tidy -p build`: 新規指摘 0 件。
+- 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更ファイル>`: 0 件。
