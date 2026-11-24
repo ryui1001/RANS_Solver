@@ -62,7 +62,7 @@
 
 ---
 
-## S6 の現在状態（`in_progress` — 1〜4 章完了、criteria は部分承認済、次は 5 章）
+## S6 の現在状態（`in_progress` — 5 章の段階 1 まで完了、criteria は部分承認済、次は段階 2 と収束解の壁則検証）
 
 ### 分割（2026-11-21）
 - S6 = **2D 乱流閉包（SA 1 式 + k-ω SST 1994 版・TMR 命名 SSTm）と 2D 検証**。3D TMR bump3d との数値比較・3D 前処理と高速化は **S6b** へ分離し、`nasa_tmr_bump3d.toml` は S6b が持つ（`docs/roadmap.md` の S6 / S6b）。
