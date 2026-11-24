@@ -761,6 +761,65 @@ int main(int argc, char** argv) {
       report("deferred_correction_implicit_matrix_unchanged");
     }
 
+    // 16. 補正符号の反転検出: 均一格子・均一速度の「線形場」では内部面の ΔF が
+    //     発散で打消し合い符号反転を検出できない（既存ケース 13 の限界）。
+    //     ここでは凸な二次場 ν̂ = 0.5 + x² を使い、内部セルで ΔF ≠ 0 にする。
+    //     u>0 の単調増加場では 2 次再構成面値 φ_L = φ(x_f) + O(h²) > φ_o なので
+    //       ΔF = mdot·(φ_L − φ_o) > 0、
+    //       セル残差差 R2 − R1 = ΣσΔF = mdot·Δx² > 0 （内部セルで一定）。
+    //     したがって R2[c] − R1[c] > 0 が正符号の期待値。ΔF を一貫反転すると
+    //     R_inv − R1 = −ΣσΔF < 0 となりこの検査が FAIL する（絶対値ではなく符号を見る）。
+    //     さらに step 更新量の差 f2 − f1 = −P·(R2−R1) も反符号になることを併せて検査する。
+    {
+      const Mesh mesh = BoxMeshGenerator({.nx = 21, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(mesh.n_cells);
+      const auto nc = static_cast<std::size_t>(mesh.n_cells);
+      const auto prim = uniform_prim(mesh.n_cells, 1.0, 1.0, 0.0);  // u = +1
+      const std::vector<double> mu_mol(nc, 0.0);
+      const ScalarTransportSpec spec;
+
+      TurbField field;
+      field.resize(static_cast<int>(nc), 1);
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double x = mesh.cell_centroid[3 * c];
+        field.scalar(0)[c] = 0.5 + x * x;  // 凸・単調増加（境界を除き ΔF > 0）
+      }
+
+      ScalarTransport transport1(mesh, gas, dist,
+                                  std::make_unique<FirstOrderScalarReconstructor>());
+      ScalarTransport transport2(mesh, gas, dist, make_muscl_recon());
+      const std::vector<double> r1 = transport1.residual_cells(field, prim, mu_mol);
+      const std::vector<double> r2 = transport2.residual_cells(field, prim, mu_mol);
+
+      TurbField f1 = field;
+      transport1.step(f1, prim, mu_mol, spec);
+      TurbField f2 = field;
+      transport2.step(f2, prim, mu_mol, spec);
+
+      // 境界影響の無い内部セル（両端から 3 セル以上離れた領域）だけを見る。
+      double min_resid_diff = std::numeric_limits<double>::max();
+      double max_step_diff = -std::numeric_limits<double>::max();
+      std::size_t n_checked = 0;
+      const double dx = 1.0 / 21.0;
+      for (std::size_t c = 3; c + 3 < nc; ++c) {
+        min_resid_diff = std::min(min_resid_diff, r2[c] - r1[c]);
+        // f2 − f1 は R2 − R1 と反符号（更新は残差を引く向き）。
+        max_step_diff = std::max(max_step_diff, f2.scalar(0)[c] - f1.scalar(0)[c]);
+        ++n_checked;
+      }
+      GATE_CHECK(n_checked > 0);
+      std::cout << std::setprecision(17)
+                << "  correction sign: min(R2-R1)=" << min_resid_diff
+                << " max(f2-f1)=" << max_step_diff
+                << " expected mdot*dx^2=" << dx * dx << '\n';
+      // 正符号: R2−R1 = +mdot·Δx² > 0、f2−f1 < 0。符号が反転すれば両方とも反転する。
+      GATE_CHECK(min_resid_diff > 0.5 * dx * dx);
+      GATE_CHECK(max_step_diff < 0.0);
+      report("deferred_correction_sign_detected_on_quadratic_field");
+    }
+
     if (!json_path.empty()) write_json(json_path);
   } catch (const SolverError& error) {
     std::cerr << "FAIL: SolverError code=" << static_cast<int>(error.code)
