@@ -65,6 +65,11 @@ class SaModel final : public TurbulenceModel, public TransportSource {
                 double& d_implicit_out) const override;
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
+  // 診断専用。evaluate() と同じ式で生成・f_t2・勾配・破壊・Ŝ・r・f_* を返す。
+  // evaluate() はこの結果から s_out / d_implicit を組み立てる（二重実装にしない）。
+  void evaluate_terms(const TransportCellContext& ctx,
+                      TransportSourceTerms& out) const override;
+
   static double f_v1(double chi);
   static double f_v2(double chi);
   static double f_w(double r);

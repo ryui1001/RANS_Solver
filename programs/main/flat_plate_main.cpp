@@ -16,6 +16,9 @@
 //      接線成分から構成した粘性応力 τ_w とセル密度 ρ から算出し、
 //      y+ = d u_τ ρ/μ、u+ = u/u_τ を各セル中心で評価する（d は壁面重心距離）。
 //      ν̂ は TurbField のスカラー 0 をそのまま出力する。
+//    - --sa-balance-out 指定時は SA 経路のみ、離散収支を項別（対流・拡散・生成・
+//      f_t2・勾配・破壊）に並べた CSV を保存する。--sa-balance-steps N で
+//      平均流を凍結したまま SA だけ N ステップ進めた状態を出力する（診断専用）。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §1, §4.3, §8
 //    - docs/refactoring_implementation_plan.md Task 4
@@ -77,6 +80,8 @@ int main(int argc, char** argv) {
   int max_outer = 20;
   int transport_steps_per_outer = 20;
   bool residual_probe = false;
+  std::string sa_balance_out;
+  int sa_balance_steps = 0;
   int nx = 32;
   int ny = 24;
 
@@ -104,6 +109,10 @@ int main(int argc, char** argv) {
       transport_steps_per_outer = std::stoi(next("--transport-steps"));
     }
     else if (arg == "--residual-probe") residual_probe = true;
+    else if (arg == "--sa-balance-out") sa_balance_out = next("--sa-balance-out");
+    else if (arg == "--sa-balance-steps") {
+      sa_balance_steps = std::stoi(next("--sa-balance-steps"));
+    }
     else if (arg == "--turb") turb_mode = next("--turb");
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
@@ -111,7 +120,8 @@ int main(int argc, char** argv) {
                    "[--turb laminar|sa] [--cfl 8.0] [--steps 200] "
                    "[--outer-iters 20] [--transport-steps 20] [--residual-probe] "
                    "[--nx 32] [--ny 24] [--out path] [--field-out stem] "
-                   "[--wall-law-out path]\n";
+                   "[--wall-law-out path] [--sa-balance-out path] "
+                   "[--sa-balance-steps 0]\n";
       return 0;
     } else {
       std::cerr << "unknown option: " << arg << "\n";
@@ -426,6 +436,48 @@ int main(int argc, char** argv) {
         }
       } catch (const SolverError& e) {
         std::cerr << "flat_plate_main: 壁則CSV出力に失敗しました: " << e.what() << "\n";
+      }
+    }
+
+    // SA 離散収支の項別ダンプ（外部照合 2026-11-25 §6）。平均流は解き直さず、
+    // transport.step() だけを追加で N 回進めてから cell_balance() を読む
+    // （= 凍結平均流での SA 単独更新）。N=0 なら連成終了時の状態で出力する。
+    if (!sa_balance_out.empty()) {
+      try {
+        const ViscousTerm* viscous = sa_solver.equation().viscous();
+        if (viscous == nullptr) {
+          throw SolverError(ErrCode::InvalidParameter, "SA 収支出力には粘性項が必要");
+        }
+        std::vector<Primitive> prim(static_cast<std::size_t>(mesh.n_cells));
+        gas.to_primitive_batch(states, prim);
+        const std::vector<double>& mu_mol = viscous->mu_mol();
+        const ScalarTransportSpec balance_spec;  // 連成ループと同じ既定 spec
+        for (int k = 0; k < sa_balance_steps; ++k) {
+          transport.step(turb, prim, mu_mol, balance_spec);
+        }
+        const ScalarTransport::CellBalance bal = transport.cell_balance(turb, prim, mu_mol);
+        std::ofstream os(sa_balance_out);
+        os << std::setprecision(17)
+           << "cell_id,x,y,d,d_over_y,u,v,rho,nu_hat,chi,omega,s_tilde,r,f_v1,f_v2,f_t2,f_w,"
+              "production,ft2_source,grad_source,destruction,lambda,source_explicit,"
+              "source_implicit,convection,diffusion,residual,mu_t_ratio\n";
+        for (long long c = 0; c < mesh.n_cells; ++c) {
+          const auto idx = static_cast<std::size_t>(c);
+          const TransportSourceTerms& t = bal.terms[idx];
+          const double y = mesh.cell_centroid[3 * idx + 1];
+          const double d = wf.distance[idx];
+          os << c << ',' << mesh.cell_centroid[3 * idx] << ',' << y << ',' << d << ','
+             << d / y << ',' << prim[idx].u << ',' << prim[idx].v << ',' << prim[idx].rho
+             << ',' << turb.scalar(0)[idx] << ',' << t.chi << ',' << bal.omega[idx] << ','
+             << t.s_tilde << ',' << t.r << ',' << t.f_v1 << ',' << t.f_v2 << ',' << t.f_t2
+             << ',' << t.f_w << ',' << t.production << ',' << t.ft2 << ',' << t.grad << ','
+             << t.destruction << ',' << t.lambda << ',' << bal.source_explicit[idx] << ','
+             << bal.source_implicit[idx] << ',' << bal.convection[idx] << ','
+             << bal.diffusion[idx] << ',' << bal.residual[idx] << ','
+             << t.chi * t.f_v1 << '\n';
+        }
+      } catch (const SolverError& e) {
+        std::cerr << "flat_plate_main: SA収支出力に失敗しました: " << e.what() << "\n";
       }
     }
 

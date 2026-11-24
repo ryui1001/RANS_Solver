@@ -98,9 +98,8 @@ void SaModel::compute_eddy_viscosity(
   }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): TransportSource 固定の署名
-void SaModel::evaluate(const TransportCellContext& ctx, double& s_out,
-                       double& d_implicit_out) const {
+void SaModel::evaluate_terms(const TransportCellContext& ctx,
+                             TransportSourceTerms& out) const {
   const double d = std::max(ctx.d_wall, kTiny);
   const double d2 = d * d;
   const double nh = std::max(0.0, ctx.nu_hat);  // ν̂_old（step 入口で凍結）
@@ -108,7 +107,8 @@ void SaModel::evaluate(const TransportCellContext& ctx, double& s_out,
   const double ft2 = kCt3 * std::exp(-kCt4 * chi * chi);        // Eq.(9)
   const double kappa2_d2 = kKappa * kKappa * d2;
   // temp1.tex Eq.(4),(5): Ŝ = Ω + ν̂f_v2/(κ²d²)。Ω は ctx.omega で供給済み。
-  const double s_hat_raw = ctx.omega + nh * f_v2(chi) / kappa2_d2;
+  const double fv2 = f_v2(chi);
+  const double s_hat_raw = ctx.omega + nh * fv2 / kappa2_d2;
 
   // temp1.tex Eq.(8): r = min[ν̂/(Ŝκ²d²), 10]。
   // Ŝ ≤ 0 のとき r = 0 とする（tmr_pages noteonrunning の趣旨:
@@ -118,7 +118,8 @@ void SaModel::evaluate(const TransportCellContext& ctx, double& s_out,
   const double active = std::min(1.0, std::max(0.0, s_hat_raw / kTiny));
   const double r = std::min(10.0, nh / (s_hat * kappa2_d2)) * active;
 
-  const double cw1_fw = kCw1 * f_w(r);  // Eq.(6),(7),(16)
+  const double fw = f_w(r);
+  const double cw1_fw = kCw1 * fw;  // Eq.(6),(7),(16)
   // temp1.tex Eq.(1): 生成 c_b1(1−f_t2)Ŝν̂、破壊括弧（= D）
   // [c_w1 f_w − c_b1/κ²·f_t2](ν̂/d)²、勾配項 c_b2/σ·|∇ν̂|²。
   // D は括弧全体を指す（一次資料の定義）。陰化するのは破壊の主項 c_w1 f_w q のみで、
@@ -126,17 +127,36 @@ void SaModel::evaluate(const TransportCellContext& ctx, double& s_out,
   // 不動点（ν̂_new = ν̂_old）で有効源 s − Λν̂ が Eq.(1) と一致する。
   // s_out へ破壊の主項と対角 +Λφ を併用すると二重計上になる（2026-11-24 裁定）。
   // f_t2 寄与は符号上プラス（生成側）なので明示・ν̂_old 凍結で s_out へ残す。
-  const double production = kCb1 * (1.0 - ft2) * s_hat_raw * nh;
+  out.production = kCb1 * (1.0 - ft2) * s_hat_raw * nh;
   const double nu_hat_over_d = nh / d;
   const double q = nu_hat_over_d * nu_hat_over_d;
-  const double ft2_contribution = (kCb1 / (kKappa * kKappa)) * ft2 * q;
-  s_out = production + ft2_contribution +
-          (kCb2 / kSigma) * ctx.grad_nu_hat2;
+  out.ft2 = (kCb1 / (kKappa * kKappa)) * ft2 * q;
+  out.grad = (kCb2 / kSigma) * ctx.grad_nu_hat2;
+  out.destruction = cw1_fw * q;
 
   // 破壊項は陰項 −Λ·ν̂_new で全権表現。Λ = c_w1 f_w ν̂_old/d² は不変で、
   // f_w と ν̂_old は step 入口の 1 回評価で凍結する。
   // +c_b1/κ²·f_t2(ν̂_old/d)² は正寄与なので対角へ入れず（不安定化防止）、s_out 側に残す。
-  d_implicit_out = cw1_fw * nh / d2;
+  out.lambda = cw1_fw * nh / d2;
+
+  out.s_tilde = s_hat_raw;
+  out.s_tilde_clipped = s_hat;
+  out.r = r;
+  out.chi = chi;
+  out.f_v1 = f_v1(chi);
+  out.f_v2 = fv2;
+  out.f_t2 = ft2;
+  out.f_w = fw;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): TransportSource 固定の署名
+void SaModel::evaluate(const TransportCellContext& ctx, double& s_out,
+                       double& d_implicit_out) const {
+  // evaluate_terms() の 1 実装から組み立てる（式・丸め順は元の evaluate と同一）。
+  TransportSourceTerms t;
+  evaluate_terms(ctx, t);
+  s_out = t.production + t.ft2 + t.grad;
+  d_implicit_out = t.lambda;
 }
 
 }  // namespace rans
