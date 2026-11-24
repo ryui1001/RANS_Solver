@@ -20,10 +20,14 @@
 //      残差零と一致しない（実測は docs/s6_implementation.md に記録）。
 //    - 診断: 残差低下桁数、E_L2 / E_L∞、p_obs、クリップ発動数
 //      （clip_cells_total / clip_steps と製品 step() のカウンタ）を格子ごとに記録する。
+//    - 判定: 承認済み tol_p = 0.05（2026-11-24 第 5 回承認）で |p_obs - 2| <= tol_p を
+//      L2・L∞ の両方へ適用する。variant 指定・格子 3 段階未満（--quick）・未収束は
+//      criteria の適用範囲外なので skip とし exit 0（pass にしない）。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/specs/2026-11-24-s6-ch5-mms-second-order-design.md §7.1
 //    - docs/superpowers/plans/s6-ch5-second-order-mms.md Task 6
 //    - openspec/changes/s6-turbulence-2d/design.md D4
+//    - programs/tests/criteria/turbulence_2d.toml [thresholds.mms].tol_p（承認の正本）
 // ============================================================================
 #include <algorithm>
 #include <chrono>
@@ -63,6 +67,13 @@ double kGamma = 0.01;
 double kU0 = 2.0, kV0 = 0.5, kShear = 1.0;
 constexpr double kRho = 1.0, kNu = 0.004;
 constexpr double kSigma = SaModel::kSigma;
+
+// 空間収束次数の合否判定。tol_p は 2026-11-24 第 5 回承認で確定した承認値で、
+// 正本は programs/tests/criteria/turbulence_2d.toml [thresholds.mms].tol_p。
+// 判定式は承認された案どおり |p_obs - p_design| <= tol_p を L2・L∞ の両方へ適用する。
+// p_design = 2 は SA スカラー対流の設計次数（本検証の目標次数と同じ）。
+constexpr double kPDesign = 2.0;
+constexpr double kTolP = 0.05;
 
 // 分離実験の設定（Task 6d）。製品コードへ診断フックを増やさず、すべて検証側で切替える。
 // 各フラグは独立に効き、支配要因の切り分けのため 2 格子以上で測る。
@@ -774,6 +785,30 @@ int main(int argc, char** argv) {
   const bool finite = std::all_of(levels.begin(), levels.end(),
                                   [](const LevelResult& r) { return r.finite; });
 
+  // 合否判定は承認済み criteria（[thresholds.mms] と [comparison_protocol].grid）の適用範囲だけで行う。
+  //  1) variant が既定。--variant の分離実験は支配要因の切り分け専用で criteria の対象外。
+  //  2) 格子 3 段階以上。--quick は 2 格子（16/32）で、p_obs の分散が大きく判定しない。
+  //  3) 全格子が残差収束し、誤差が有限。
+  // 条件を満たさない場合は skip とし、pass にしない（criteria/README.md・AGENTS.md の検証規則）。
+  const bool judged = (cfg.name == "default") && (ns.size() >= 3) && all_converged && finite;
+  const double dev_l2 = std::abs(p_l2 - kPDesign);
+  const double dev_linf = std::abs(p_linf - kPDesign);
+  const bool order_ok = judged && (dev_l2 <= kTolP) && (dev_linf <= kTolP);
+  std::string reason;
+  if (!judged) {
+    if (cfg.name != "default") {
+      reason = "--variant の分離実験は診断専用で criteria の対象外。実測値の報告のみ行う";
+    } else if (ns.size() < 3) {
+      reason = "格子が 3 段階未満（--quick）。criteria の比較手順は 3 段階以上を要求するため skip";
+    } else {
+      reason = "全格子の残差収束または有限性が未達成のため skip";
+    }
+  } else {
+    reason = order_ok
+        ? "承認値 tol_p = 0.05 を L2・L∞ へ適用し、両方が |p_obs - 2| <= tol_p を満たす"
+        : "承認値 tol_p = 0.05 に対して偏差が超過（次数 2 を未達成）";
+  }
+
   std::ostringstream js;
   js << std::setprecision(17);
   js << "{\"stage\":\"S6-SA-MMS\",\"fixed_mean_flow\":true,\"variant\":\"" << cfg.name << "\","
@@ -825,13 +860,20 @@ int main(int argc, char** argv) {
   js << ",\"all_zero\":" << (all_clip_zero ? "true" : "false") << "},"
      << "\"checks\":{\"all_converged\":" << (all_converged ? "true" : "false")
      << ",\"all_finite\":" << (finite ? "true" : "false") << "},"
-     << "\"criteria\":{\"tol_p\":null,\"verdict\":\"skip\","
-     << "\"reason\":\"mms.tol_p は未承認。実測値の報告のみ行い合否判定しない\"}}";
+     << "\"criteria\":{\"tol_p\":" << kTolP << ",\"p_design\":" << kPDesign
+     << ",\"dev_L2\":" << dev_l2 << ",\"dev_Linf\":" << dev_linf
+     << ",\"judged\":" << (judged ? "true" : "false")
+     << ",\"verdict\":" << (judged ? (order_ok ? "\"pass\"" : "\"fail\"") : "\"skip\"")
+     << ",\"source\":\"programs/tests/criteria/turbulence_2d.toml [thresholds.mms].tol_p"
+        "(2026-11-24 第 5 回承認)\""
+     << ",\"reason\":\"" << reason << "\"}}";
 
   if (!out_path.empty()) {
     std::ofstream os(out_path);
     os << js.str() << "\n";
   }
   std::cout << js.str() << "\n";
-  return finite ? 0 : 1;
+  if (!finite) return 1;
+  // 判定対象（承認済み criteria の適用範囲）で次数 2 を未達成なら fail。skip は exit 0 のまま。
+  return (judged && !order_ok) ? 1 : 0;
 }

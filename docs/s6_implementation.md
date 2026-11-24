@@ -1832,12 +1832,12 @@ steps 200→20000＝17.9 分）を掃引したが全て未収束だった。
 | Poiseuille の体積力駆動＋周期 x / SubsonicInflow-Outflow | 不採用 | 前者は 20000 step でも残余 6.5e-5、後者は入口プロファイル制約で密度が負。解析 Dirichlet 方式へ変更（5.13.1） |
 | Ma=0.002 への低減 | 不採用 | 離散化フロアはほぼ不変で Couette が 3 桁低下に到達せず skip。Ma=0.006 を採用 |
 
-### 5.15.7 `mms.tol_p` の承認依頼（**未承認・承認待ち**）
+### 5.15.7 `mms.tol_p` の承認（**2026-11-24 第 5 回承認で確定**）
 
-判定式の案は `|p_obs − p_design| <= tol_p`、`p_design = 2` である。
-**提案値 `tol_p = 0.05`（L2・L∞ の両方へ適用）**。
-`programs/tests/criteria/turbulence_2d.toml` の `tol_p` は空欄のままで、
-本タスクでは書き込まない。AI による基準の自己承認・恣意的な緩和は行わない。
+判定式は承認された案どおり `|p_obs − p_design| <= tol_p`、`p_design = 2`（SA 対流の設計次数）、
+**承認値 `tol_p = 0.05`（L2・L∞ の両方へ適用）**。承認は human chat 2026-11-24T12:00:03Z。
+`programs/tests/criteria/turbulence_2d.toml` の `[thresholds.mms].tol_p = 0.05` と
+`[approval].basis`【第 5 回承認】が正本で、`content_sha256` は反映後に再生成している。
 
 実測の全部を添える。確定 p_obs は L2 2.0007427 / L∞ 2.0048131、
 連続ペアは L2 2.0079 / 1.9936、L∞ 2.0150 / 1.9947（5.15.1）。
@@ -1847,9 +1847,12 @@ steps 200→20000＝17.9 分）を掃引したが全て未収束だった。
 不成立だった 1 次由来の p≈0.90（偏差 ≈1.10）や寄与分離の p≈1.23（偏差 ≈0.77）は確実に棄却できる。
 Task 6 / 6c の 0.9067 / 0.8997 は是正前の境界データの仮定・設定に由来する値なので
 許容値の導出には使わず、是正後の 3 格子実測のみを根拠とした。
-承認を得た時点で criteria へ反映し、それまでは `verdict = skip` を維持する。
 
-### 5.15.8 確定時の検査（変更は文書のみ）
+承認の適用範囲も criteria に明記したとおり、本キーの実測根拠は**速度場固定の段階 1**である。
+NS+SA 連成 MMS（`tasks.md` 5.1）は未実施のままなので、5.1 を走らせる場合は同じ tol_p を
+そのまま適用し、結果をこの節へ追記する（基準の追加承認が要るかは実施後に判断を求める）。
+
+### 5.15.8 承認反映前の検査（変更は文書のみ）
 
 - `uvx --from cmake ctest --test-dir build --output-on-failure`: **16/16 PASS**。
 - Gate: `s6_scalar_recon_gate` **20/20**、`s6_turb_transport_gate` **22/22**、
@@ -1858,3 +1861,47 @@ Task 6 / 6c の 0.9067 / 0.8997 は是正前の境界データの仮定・設定
   （既知の `programs/tools/test_checksums_format.py` のみ）。
 - 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更ファイル>`: 0 件。
 - `git diff` に `turbulence_2d.toml`・製品コード・テスト・CMake は出現しない。
+
+### 5.15.9 第 5 回承認の反映（2026-11-24）
+
+承認された `tol_p = 0.05` を criteria と検証ハーネスへ適用した。変更は 5 ファイル。
+
+| ファイル | 変更 |
+|---|---|
+| `programs/tests/criteria/turbulence_2d.toml` | `[thresholds.mms].tol_p = 0.05`、`[approval].fifth_round_utc`、basis へ【第 5 回承認】、`approval_scope` と `pending_second_approval` の空欄キー一覧から `tol_p` を外す。`content_sha256` を `104b2bca…` へ再生成 |
+| `programs/tests/verification/sa_mms_verification.cpp` | `kPDesign = 2.0` / `kTolP = 0.05` を追加し、`criteria` ブロックに `tol_p`・`p_design`・`dev_L2`・`dev_Linf`・`judged`・`verdict`・`source` を出力。判定は既定 variant かつ格子 3 段階以上かつ全格子収束のときだけ行い、それ以外は skip |
+| `programs/tests/verification/sa_laminar_limit_verification.cpp` | `kCriteriaSha` を承認反映後のファイル sha256 `ea4d760f…` へ更新（収束条件の本文がどの承認状態を指すかの記録） |
+| `programs/tests/verification/test_case_violations.py` | 未承認キー数の回帰ガードを 5 → 4 の数値合わせにせず、**残る 4 キー名を集合で固定**（今後の承認で意図的に更新しないと通らない形） |
+| `docs/s6_implementation.md` / `STATUS.md` | 承認記録を「第 5 回承認済み」へ更新 |
+
+**判定対象外を skip にした理由**: `--quick` は 2 格子（16/32）で `p_obs = 2.1380551`（偏差 0.138 > 0.05）。
+criteria `[comparison_protocol].grid` は 3 段階以上を要求するため、2 格子で合否を出すと
+**格子不足で悪化した値を fail にしてしまう**。ctest の `sa_mms_verification_quick` は
+`judged = false` / `verdict = skip` / exit 0 のまま緑で、判定は 3 格子の実行だけが行う。
+
+確定 3 格子の実測（`results/S6/mms_sa_tolp_approved.json`。再現: `./build/sa_mms_verification --out <path>`）:
+
+| 量 | 値 |
+|---|---|
+| `p_obs` L2 / L∞ | 2.0007427250475307 / 2.004813127840092 |
+| 偏差（`tol_p = 0.05` に対し） | 0.00074273 / 0.00481313 |
+| `clip_cells_total` / `clip_steps` | 全格子 0 / 0 |
+| `all_converged` / `all_finite` | true / true |
+| **`verdict`** | **pass**（exit 0） |
+
+`p_obs` は承認前の実測（5.15.1）とビット一致で、判定追加による数値変化はない。
+
+検査（HEAD `77b66f5` からの差分。実行系は 5.15.8 と同じ）:
+
+- `bash programs/tools/scripts/build.sh`: 成功。
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **16/16 PASS**。
+- Gate: `s6_scalar_recon_gate` **20/20**、`s6_turb_transport_gate` **22/22**、`s6_sa_gate` **16/16**、いずれも ALL PASS。
+- `bash programs/tools/scripts/test_python.sh -q`: **130 passed / 3 failed**（既知の `programs/tools/test_checksums_format.py` のみ）。
+  変更直後は `test_registry_covers_every_criteria_key` が 1 件増えたが、これは空欄キー 5 → 4 を
+  正しく検知したもので、上記のとおり集合固定へ更新して解消（基準の緩和はしていない）。
+- `criteria_lint`（`validation_runner.criteria_lint`）: `turbulence_2d` **pass**（`content_sha256` 一致）。
+- `./build/sa_laminar_limit_verification`: `all_criteria_met = true`、exit 0。
+- `uvx clang-tidy -p build <変更 2 ファイル>`: 変更行の新規指摘 **0 件**。
+  `sa_laminar_limit_verification.cpp` の `bugprone-easily-swappable-parameters` 5 件は
+  未変更の関数シグネチャ（91 / 122 / 145 / 191 / 251 行）に残る既存指摘で、本変更では増やしていない。
+- 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更 5 ファイル>`: **0 件**。

@@ -69,8 +69,10 @@ constexpr double kSampleX = 0.15;   // 比較する x 位置（入口から 15H�
 double g_cfl = 50.0;  // 局所時間 LUSGS の CFL（実測で収束条件を満たす既定値）
 constexpr int kChunkSteps = 100;    // 基準量の増減はこの 1 チャンク = 直近 100 step で測る
 constexpr int kTransportPerChunk = 10;
+// criteria ファイル全体の sha256（収束条件の本文がどの承認状態のものを指すかの記録）。
+// 2026-11-24 第 5 回承認（mms.tol_p = 0.05 の追加）へ更新。
 constexpr const char* kCriteriaSha =
-    "20f67636c4e142321d3740ecab3b89090a0f3586dc20553a845549099efdfd0f";
+    "ea4d760f83b32633f2786c6865400a3ab81200237ceea3837ba30f7dea1fccf2";
 
 enum class CaseKind : std::uint8_t { Couette, Poiseuille };
 

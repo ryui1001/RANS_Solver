@@ -50,7 +50,16 @@ def test_registry_covers_every_criteria_key() -> None:
     assert set(cv.REGISTRY) == keys
     assert all(key == spec.key for key, spec in cv.REGISTRY.items())
     assert "approval" not in sections and "comparison_protocol" not in sections
-    assert sum(value is None for value in cv.load_thresholds(CRITERIA).values()) == 5
+    # 未承認（空欄）キーは 2026-11-24 第 5 回承認で mms.tol_p = 0.05 が入り 5 → 4 になった。
+    # 残る 4 キーは後方段差の同一モデル参照差 1 と、不使用のまま残した mindist 旧キー 3。
+    # キー名で固定しているので、承認で空欄が増減したらこの集合を意図的に更新する必要がある。
+    unapproved = {k for k, v in cv.load_thresholds(CRITERIA).items() if v is None}
+    assert unapproved == {
+        "backstep2d.reattach_vs_same_model_ref_abs_tol",
+        "wall_distance.mindist_nearwall_p95_rel_err",
+        "wall_distance.mindist_nearwall_outlier_frac_max",
+        "wall_distance.mindist_outlier_band",
+    }
 
 
 def test_registry_keeps_scalars_diagnostic_and_unused_keys_off_maps() -> None:

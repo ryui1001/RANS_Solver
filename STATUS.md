@@ -101,7 +101,7 @@
 - **実証**: `validation_runner.py --cases programs/tools/cases/s6_visualization.toml --results-dir results/S6` を実際に走らせた(run directory `results/S6/20261122T181920Z`)。`figures_flatplate_laminar` / `figures_jet2d_mesh` は **pass**(実 PNG: `flatplate_laminar/fig/` 28 枚、`jet2d_mesh/fig/` 11 枚。詳細実測は `docs/s6_implementation.md`「可視化・超過度（2026-11-22）」)。
 - **発散実測**: `./build/flat_plate_main --nx 48 --ny 24 --steps 200 --field-out results/S6/diverge_check/field` → exit=0、**`final_res (21963.188) > init_res (1076.598)`**、図 28 枚生成(`results/S6/diverge_check/fig/`)。
 - **登録済み限界（未実施のまま）**: 実格子 flow driver 不在のため bump2d 級の図は未生成（未実施）。`--cfl` は local time LU-SGS 経路で実効ゼロ（1e4〜1e8 でビット一致）。
-- **criteria 空欄キーは本タスクでも変わっていない**: `backstep2d.reattach_vs_same_model_ref_abs_tol`、`mms.tol_p`、`mindist_nearwall_p95_rel_err`、`mindist_nearwall_outlier_frac_max`、`mindist_outlier_band`(不使用キーを含む mindist 旧キー 3 つ) — 承認待ちのまま skip。
+- **criteria 空欄キーは本タスクでも変わっていない**（現行の空欄一覧は「未達・次の判断」参照）。
 
 ### 3 章 乱流輸送系骨格の完了（2026-11-23・tasks 3.1〜3.5）
 - **3 章完了・次は 4 章**。新規 6 部品（`TurbField`／スカラー LS 勾配／`ScalarTransport`／`ScalarLineSgs`／`turb_bc`／`CoupledSolver`）を追加し、平均流 5×5 と既定の層流パスは変更していない。統合 Gate `s6_turb_transport_gate` は **20 ケース ALL PASS**、`ctest` は **12/12**、`test_python.sh` は既知 3 件のみ fail。本タスクではコード・テストを変更していない。
@@ -119,7 +119,7 @@
 
 ### 5 章 空間次数と乱流検証の確定（2026-11-24・tasks 5.1 前半〜5.4）
 - **段階 1（速度場固定 SA 輸送 MMS）完了**: 32/64/128 格子・Newton–GMRES で残差 10 桁以上低下・クリップ 0。E_L2 = 9.2180841e-07 / 2.2920102e-07 / 5.7553736e-08、
-  **`p_obs` L2 = 2.0007427 / L∞ = 2.0048131**（連続ペア L2 2.0079/1.9936、L∞ 2.0150/1.9947）。`verdict = skip`（`tol_p` 未承認）。
+  **`p_obs` L2 = 2.0007427 / L∞ = 2.0048131**（連続ペア L2 2.0079/1.9936、L∞ 2.0150/1.9947）。**`verdict = pass`**（第 5 回承認の `tol_p = 0.05` に対し偏差 0.00074/0.00481）。
 - **経緯と帰属**: 0.9067/0.8979（Task 6）→ 0.8997/0.8917（6c・誤差 28 % 減どまり）→ 2.0007/2.0048（6d）。
   **主因はハーネスの流入 Dirichlet を解析面上値へ是正**（p 1.246→2.204）で、製品の流出 3 点二次補外は 16/32 で p −0.066 の低下寄与（`MusclScalarReconstructor` へ移し着脱可能化）。VK 固定 φ=1 でも p=0.9433 で主因でない。A〜J 分離実験は `73d53db` 基底。
 - **層流極限**: Couette 5.56e-10（ny=16/24/32、ny≥48 は skip）、Poiseuille 1.28e-4（32/64/128 単調低減）、SA あり/なし差 ≤ 1e-13・クリップ 0。
@@ -128,13 +128,15 @@
   **壁則は定性不一致（pass ではない）・対数領域なし**。連成は未収束（残差比 0.60〜0.97）で、CFL 8→32・輸送 20→200・外側 1/2/20・steps 20000（17.9 分）の掃引も未収束。
   主因は平均流 LU-SGS の遅さと外側ごとの `initial_residual_l2` 再基準化（比 0.95→0.0188）。ν̂ が育たない（峰 3.30/6.47/5.26・遠方 3）のは独立論点で、収束解の壁則検証は製品変更が必要（人間の判断対象）。
 - **クリップ**: 旧 LU-SGS は累計 91136 回（大半が桁落ち級）。増分量形（Task 6b）以降はスモーク・MMS・層流極限で 0、ZPG 長時間実行は初期 ν̂ 由来の 1 step 96 セルのみ。
-- **`mms.tol_p` 承認依頼（未承認・承認待ち）**: 案 `|p_obs − 2| <= tol_p`、**`tol_p = 0.05`**（L2・L∞ 両方）。
-  実測偏差は最大 0.0150（連続ペア L∞）、p_obs で 0.00074/0.00481。最大偏差の約 3.3 倍の余裕で p≈0.90 と p≈1.23 を棄却。criteria 空欄は維持（AI は埋めない）。
+- **`mms.tol_p = 0.05` を第 5 回承認で確定・反映（2026-11-24）**: 判定式 `|p_obs − 2| <= tol_p`（L2・L∞ 両方）。
+  実測偏差は最大 0.0150（連続ペア L∞）、p_obs で 0.00074/0.00481。最大偏差の約 3.3 倍の余裕で p≈0.90 と p≈1.23 を棄却。
+  criteria へ反映し `content_sha256` を再生成、ハーネスは既定 variant・格子 3 段階以上・全格子収束のときだけ判定し
+  `--quick`（2 格子・p=2.138 で偏差 0.138）は skip のまま exit 0。詳細は `docs/s6_implementation.md` 5.15.9。
 - 不成立手法（案 B 完全線形化・案 C ジェネリック化・Task 2 初版の 1 次等価・`mesh.faces` 添字統一・旧 LU-SGS 絶対値形・境界拡散 `0.5(φ_o+face_ext)`）と再現コマンドは `docs/s6_implementation.md` 5.15 節。
   `tasks.md` は 5.1（連成 MMS）・5.3（定性一致）を未到達で未チェック、5.2・5.4 はチェック済み。
 
 ### 未達・次の判断
-- **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol`、乱流 MMS の `tol_p`（＋ 不使用のまま残した mindist 旧キー 3 つと判定帯 1 つ）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。
+- **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol` と、不使用のまま残した mindist 旧キー 3 つ（`mindist_nearwall_p95_rel_err` / `mindist_nearwall_outlier_frac_max` / `mindist_outlier_band`）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。乱流 MMS の `tol_p` は第 5 回承認で 0.05 が入り空欄から外れた。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
 - **完了済みの経緯**: 2.6（2026-11-22）で `mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）を実測解消し、壁距離の遠方クランプ修正と Gate 化まで完了。3.1〜3.5・4.1〜4.5 と 5 章の段階 1 も完了（上記各章節）。
 - **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（2026-11-24 再測も 130 passed / 3 failed）。
