@@ -24,8 +24,14 @@
 - 数値誤差・非収束を隠さず、出力に合わせた補正をしない。失敗原因を記録する。
 - 検証コマンドと結果を保存する。skip/pending は pass にしない。変更を diff でレビューしてからコミットする。
   新規テストもレビューし、基準・既存テストの書換えで合格させない。
-- GitHub push は段階完了時だけでなく開発途中でも許可（2026-11-19改訂）。
-  検証済みコードを適宜コミットして `git push` してよい。ただし `datasets/`・`results/`・原本PDF・実験データ・GPPSデータの Git 登録、および `force push` は禁止。
+- **作業ブランチは `Qwen`（`origin/Qwen`）に固定（2026-11-25改訂）**。作業開始前に `git pull --ff-only origin Qwen`、
+  検証済みコードを適宜コミットして `git push origin Qwen` する。段階完了を待たず開発途中でも push してよい
+  （2026-11-19改訂の趣旨は維持）。旧 `s6-qwen` は使わないが削除しない（履歴の一部として残す）。
+- **`main` へのマージは人間が行う**。段階境界では `Qwen` → `main` の PR を立てるだけとし、
+  `main`・`Gemini`・`Inking` を直接 push や force push で変更しない。`Qwen` は共有ブランチなので
+  履歴の書き換え（rebase・force push）も禁止。
+- `origin/main` が先行した場合は `Qwen` 側へ取り込んでよい（`git merge origin/main`）。逆方向（`Qwen` → `main`）は PR のみ。
+  ただし `datasets/`・`results/`・原本PDF・実験データ・GPPSデータの Git 登録は引き続き禁止。
 - `sudo`、外部公開、広範囲の削除は禁止。S10 前で停止し、GPPS は S1〜S9 の工程から不可視（読取専用・隔離）とする。
 
 ## 4. システム構成・コーディング・テスト規約（2026-11-18制定、正本: `docs/architecture_design.md`）
