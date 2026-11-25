@@ -7,7 +7,7 @@
 //      LaminarModel / SaModel, InviscidTerm, ViscousTerm, BoundarySet,
 //      SteadyLocalTimeTerm, TimeIntegrator（make_time_integrator で選択）, Solver を
 //      部品として組み立てて実行
-//    - --turb sa: WallDistanceField → TurbField（ν̂ 初期 3ν∞）→ SaModel →
+//    - --turb sa: WallDistanceField → TurbField（ν̂ 初期 --turb-inlet-ratio ν∞）→ SaModel →
 //      ScalarTransport → CoupledSolver。壁距離は dump_field と共有する。
 //      SA の標準出力には ν̂ クリップ発動数と μ_t 範囲を診断として添える（5 章）。
 //    - --field-out 指定時は通常終了・異常終了の解場を write_field_dump で保存
@@ -82,6 +82,10 @@ int main(int argc, char** argv) {
   std::string mean_solver = kDefaultMeanSolver;
   // newton 選択時の LUSGS 予備進行 step 数（0 で無効・S5 Blasius 検証の既定は 200）。
   long long nk_warm = 200;
+  // 入口の ν̂/ν。既定 3.0 は従来のケース定義そのまま。SA は自然遷移を予測しないため、
+  // 細格子ではこの値が低すぎると「ν̂ が育たず平均流も層流のまま」の不動点に落ちる
+  // （2026-11-25 実測: 96×480・Newton で χ は y+>10 の全域で入口値 3 に張り付き μ_t/μ ≤ 0.59）。
+  double turb_inlet_ratio = 3.0;
   std::string out_path;
   std::string field_out;
   std::string wall_law_out;
@@ -108,6 +112,7 @@ int main(int argc, char** argv) {
     else if (arg == "--flux") flux_mode = next("--flux");
     else if (arg == "--mean-solver") mean_solver = next("--mean-solver");
     else if (arg == "--nk-warm") nk_warm = std::stoll(next("--nk-warm"));
+    else if (arg == "--turb-inlet-ratio") turb_inlet_ratio = std::stod(next("--turb-inlet-ratio"));
     else if (arg == "--recon") recon_mode = next("--recon");
     else if (arg == "--cfl") cfl = std::stod(next("--cfl"));
     else if (arg == "--steps") steps = std::stoll(next("--steps"));
@@ -129,7 +134,7 @@ int main(int argc, char** argv) {
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
                    "[--flux roe|rusanov|ausm|shus|slau] [--recon upwind4|muscl2|first] "
-                   "[--turb laminar|sa] [--mean-solver lusgs|newton] [--nk-warm 200] [--cfl 8.0] [--steps 200] "
+                   "[--turb laminar|sa] [--mean-solver lusgs|newton] [--nk-warm 200] [--turb-inlet-ratio 3.0] [--cfl 8.0] [--steps 200] "
                    "[--outer-iters 20] [--transport-steps 20] [--residual-probe] "
                    "[--nx 32] [--ny 24] [--out path] [--field-out stem] "
                    "[--wall-law-out path] [--sa-balance-out path] "
@@ -255,14 +260,15 @@ int main(int argc, char** argv) {
 
     TurbBcSet turb_bcs;
     turb_bcs.add("plate", std::make_unique<TurbWallZeroBc>());
-    turb_bcs.add("inflow", std::make_unique<TurbInletRatioBc>(3.0));
+    turb_bcs.add("inflow", std::make_unique<TurbInletRatioBc>(turb_inlet_ratio));
     turb_bcs.add("farfield", std::make_unique<TurbPreserveBc>());
     turb_bcs.add("outflow", std::make_unique<TurbPreserveBc>());
     // "symmetry" は未登録（既定の preserve）。
 
     TurbField turb;
     turb.resize(static_cast<std::size_t>(mesh.n_cells), 1);
-    std::fill(turb.scalar(0).begin(), turb.scalar(0).end(), 3.0 * nu_inf);
+    // 初期場と入口境界は同じ比に保つ（違うと初期過渡が入口条件と矛盾する）。
+    std::fill(turb.scalar(0).begin(), turb.scalar(0).end(), turb_inlet_ratio * nu_inf);
 
     EquationSystem eq(
         std::make_unique<InviscidTerm>(make_recon(), make_flux()),
