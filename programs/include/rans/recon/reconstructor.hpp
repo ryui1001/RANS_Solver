@@ -54,6 +54,10 @@ class FirstOrderReconstructor final : public Reconstructor {
                          std::vector<Primitive>& wR_out) override;
 };
 
+// 4 次片側風上（等間隔 4 点 Lagrange 増分式 + 接触不連続センサ）。
+// 不変条件: メッシュの structured == false のとき reconstruct_faces は
+// SolverError(ErrCode::InvalidParameter) を投げる（fail-fast。静黙フォールバックなし。
+// docs/superpowers/specs/2026-11-26-unstructured-mesh-support-design.md §7.2）。
 class Upwind4Reconstructor final : public Reconstructor {
  public:
   void reconstruct_faces(const Mesh& mesh, const IdealGas& gas,

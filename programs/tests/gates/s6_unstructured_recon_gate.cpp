@@ -90,6 +90,20 @@ rans::Mesh make_hex_grid(int nx, int ny, double shear, double bend) {
   return b.build();
 }
 
+// 一様状態（rho=1.225, u=100, v=w=0, p=101325）から StateField と prim を作る。
+struct UniformField {
+  rans::StateField states;
+  std::vector<rans::Primitive> prim;
+};
+UniformField make_uniform_field(const rans::Mesh& mesh, const rans::IdealGas& gas) {
+  const rans::Primitive w{1.225, 100.0, 0.0, 0.0, 101325.0, 0.0, 0.0};
+  UniformField out;
+  out.states = rans::make_uniform_field(mesh.n_cells, gas.to_conservative(w));
+  out.prim.resize(static_cast<std::size_t>(mesh.n_cells));
+  gas.to_primitive_batch(out.states, out.prim);
+  return out;
+}
+
 void write_json(const std::string& path) {
   std::ofstream os(path);
   GATE_CHECK(os.good());
@@ -125,6 +139,44 @@ int main(int argc, char** argv) {
       GATE_CHECK(hex.n_cells == 4);
       GATE_CHECK(!hex.structured);
       report("mesh_flag_unstructured_false");
+    }
+
+    // 2. Upwind4 fail-fast: 非構造では例外（InvalidParameter）、構造では従来どおり動く。
+    {
+      const IdealGas gas(1.4, 287.05, 0.72);
+      const Mesh hex = make_hex_grid(2, 2, 0.3, 0.0);
+      const UniformField uf = make_uniform_field(hex, gas);
+      std::vector<Conservative> qL, qR;
+      std::vector<Primitive> wL, wR;
+      Upwind4Reconstructor recon;
+      GATE_CHECK(rejects([&] {
+        recon.reconstruct_faces(hex, gas, uf.states, uf.prim, qL, qR, wL, wR);
+      }));
+      report("upwind4_rejects_unstructured");
+
+      const Mesh box = BoxMeshGenerator({.nx = 4, .ny = 4, .nz = 1,
+                                         .lx = 4.0, .ly = 4.0, .lz = 1.0}).build();
+      const UniformField bf = make_uniform_field(box, gas);
+      std::vector<Conservative> bqL, bqR;
+      std::vector<Primitive> bwL, bwR;
+      Upwind4Reconstructor box_recon;
+      box_recon.reconstruct_faces(box, gas, bf.states, bf.prim, bqL, bqR, bwL, bwR);
+      GATE_CHECK(static_cast<long long>(bqL.size()) == static_cast<long long>(box.faces.size()));
+      for (long long fi = 0; fi < box.n_interior_faces; ++fi) {
+        const std::size_t idx = static_cast<std::size_t>(fi);
+        const Conservative* qs[2] = {&bqL[idx], &bqR[idx]};
+        const Primitive* ws[2] = {&bwL[idx], &bwR[idx]};
+        for (const Conservative* q : qs) {
+          GATE_CHECK(std::isfinite(q->rho) && std::isfinite(q->rho_u) &&
+                     std::isfinite(q->rho_v) && std::isfinite(q->rho_w) &&
+                     std::isfinite(q->rho_E));
+        }
+        for (const Primitive* w : ws) {
+          GATE_CHECK(std::isfinite(w->rho) && std::isfinite(w->u) && std::isfinite(w->p));
+          GATE_CHECK(w->rho > 0.0 && w->p > 0.0);
+        }
+      }
+      report("upwind4_structured_ok");
     }
 
     if (!json_path.empty()) write_json(json_path);

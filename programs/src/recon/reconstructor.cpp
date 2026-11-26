@@ -153,6 +153,14 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
                                              std::vector<Conservative>& qR_out,
                                              std::vector<Primitive>& wL_out,
                                              std::vector<Primitive>& wR_out) {
+  // fail-fast（設計 §7.2 案 A）: 等間隔 4 点 Lagrange 重みは非構造配置では成立しない。
+  // 入口 1 回のガードで全経路・全ドライバに同じ保証を与える（ループ内分岐は作らない）。
+  if (!mesh.structured) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "Upwind4 requires a structured mesh (4th-order Lagrange weights assume "
+                      "equispaced layout)",
+                      "Upwind4Reconstructor");
+  }
   if (static_cast<long long>(states.size()) != mesh.n_cells) {
     throw SolverError(ErrCode::CountMismatch, "state count mismatch in Upwind4Reconstructor");
   }
