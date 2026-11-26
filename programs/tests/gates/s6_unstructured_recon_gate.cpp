@@ -105,6 +105,58 @@ UniformField make_uniform_field(const rans::Mesh& mesh, const rans::IdealGas& ga
   return out;
 }
 
+// 線形分布（rho = 1.225 + 0.05x、u = 100 + 5x、p = 101325 + 500x、v = w = 0）。
+// 非一様状態での再構成 finite 性検査に使う。
+UniformField make_ramp_field(const rans::Mesh& mesh, const rans::IdealGas& gas) {
+  UniformField out;
+  out.states.resize(static_cast<std::size_t>(mesh.n_cells));
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    const std::size_t ci = static_cast<std::size_t>(c);
+    const double x = mesh.cell_centroid[3 * ci];
+    const rans::Primitive w{1.225 + 0.05 * x, 100.0 + 5.0 * x, 0.0, 0.0, 101325.0 + 500.0 * x,
+                            0.0, 0.0};
+    out.states[ci] = gas.to_conservative(w);
+  }
+  out.prim.resize(static_cast<std::size_t>(mesh.n_cells));
+  gas.to_primitive_batch(out.states, out.prim);
+  return out;
+}
+
+// 再構成結果の健全性検査: 全内面の qL/qR 5 成分 finite、wL/wR finite かつ rho>0・p>0、
+// 全セル体積正。条件を満たしたら report(name) する。
+void run_recon_finite(rans::Reconstructor& recon, const rans::Mesh& mesh, const rans::IdealGas& gas,
+                      const char* name) {
+  const UniformField uf = make_ramp_field(mesh, gas);
+  std::vector<rans::Conservative> qL, qR;
+  std::vector<rans::Primitive> wL, wR;
+  recon.reconstruct_faces(mesh, gas, uf.states, uf.prim, qL, qR, wL, wR);
+  GATE_CHECK(static_cast<long long>(qL.size()) == static_cast<long long>(mesh.faces.size()));
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const std::size_t idx = static_cast<std::size_t>(fi);
+    const rans::Conservative* qs[2] = {&qL[idx], &qR[idx]};
+    const rans::Primitive* ws[2] = {&wL[idx], &wR[idx]};
+    for (const rans::Conservative* q : qs) {
+      GATE_CHECK(std::isfinite(q->rho) && std::isfinite(q->rho_u) &&
+                 std::isfinite(q->rho_v) && std::isfinite(q->rho_w) &&
+                 std::isfinite(q->rho_E));
+    }
+    for (const rans::Primitive* w : ws) {
+      GATE_CHECK(std::isfinite(w->rho) && std::isfinite(w->u) && std::isfinite(w->v) &&
+                 std::isfinite(w->w) && std::isfinite(w->p));
+      GATE_CHECK(w->rho > 0.0 && w->p > 0.0);
+    }
+  }
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    GATE_CHECK(mesh.cell_volume[static_cast<std::size_t>(c)] > 0.0);
+  }
+  report(name);
+}
+
+std::unique_ptr<rans::Reconstructor> make_muscl() {
+  return std::make_unique<rans::MusclReconstructor>(
+      std::make_unique<rans::VenkatakrishnanLimiter>(1.0));
+}
+
 void write_json(const std::string& path) {
   std::ofstream os(path);
   GATE_CHECK(os.good());
@@ -194,6 +246,49 @@ int main(int argc, char** argv) {
       GATE_CHECK(dynamic_cast<MusclReconstructor*>(urecon.get()) != nullptr);
       GATE_CHECK(recon_auto_name(hex) == "muscl2");
       report("default_recon_unstructured_muscl");
+    }
+
+    // 4. 非構造 HEXA_8 での再構成部品検査（設計 §7.4）。
+    {
+      const IdealGas gas(1.4, 287.05, 0.72);
+      {
+        const Mesh m = make_hex_grid(4, 4, 0.0, 0.0);
+        FirstOrderReconstructor first;
+        run_recon_finite(first, m, gas, "first_order_unstructured_finite");
+        auto muscl = make_muscl();
+        run_recon_finite(*muscl, m, gas, "muscl_ortho4x4_finite");
+      }
+      {
+        const Mesh m = make_hex_grid(2, 2, 0.3, 0.0);
+        auto muscl = make_muscl();
+        run_recon_finite(*muscl, m, gas, "muscl_sheared2x2_finite");
+      }
+      {
+        const Mesh m = make_hex_grid(3, 3, 0.2, 0.1);
+        auto muscl = make_muscl();
+        run_recon_finite(*muscl, m, gas, "muscl_bent3x3_finite");
+
+        // 均一流不動点: 一様状態では面値が隣接セル値と一致（qL=owner、qR=neighbour）。
+        const UniformField uf = make_uniform_field(m, gas);
+        std::vector<Conservative> qL, qR;
+        std::vector<Primitive> wL, wR;
+        muscl->reconstruct_faces(m, gas, uf.states, uf.prim, qL, qR, wL, wR);
+        for (long long fi = 0; fi < m.n_interior_faces; ++fi) {
+          const std::size_t idx = static_cast<std::size_t>(fi);
+          const FaceGeom& fg = m.faces[static_cast<std::size_t>(fi)];
+          const Primitive& wl_cell = uf.prim[static_cast<std::size_t>(fg.owner)];
+          const Primitive& wr_cell = uf.prim[static_cast<std::size_t>(fg.neighbour)];
+          const double ref_l[5] = {wl_cell.rho, wl_cell.u, wl_cell.v, wl_cell.w, wl_cell.p};
+          const double got_l[5] = {wL[idx].rho, wL[idx].u, wL[idx].v, wL[idx].w, wL[idx].p};
+          const double ref_r[5] = {wr_cell.rho, wr_cell.u, wr_cell.v, wr_cell.w, wr_cell.p};
+          const double got_r[5] = {wR[idx].rho, wR[idx].u, wR[idx].v, wR[idx].w, wR[idx].p};
+          for (int k = 0; k < 5; ++k) {
+            GATE_CHECK(std::abs(got_l[k] - ref_l[k]) <= 1.0e-12);
+            GATE_CHECK(std::abs(got_r[k] - ref_r[k]) <= 1.0e-12);
+          }
+        }
+        report("muscl_uniform_face_exact");
+      }
     }
 
     if (!json_path.empty()) write_json(json_path);
