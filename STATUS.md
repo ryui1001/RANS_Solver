@@ -140,6 +140,18 @@
   **5 章 close（2026-11-24 人間の承認）**: `tasks.md` の 5.2・5.4 はチェック済み。未達の 5.1（連成 MMS）・5.3（収束解の壁則）は**新章 5b（5b.1・5b.2）へ移設**した。
 - **5b の調査依頼**: 連成未収束（外側あたり残差比 0.95〜0.97）と ν̂ が平衡値に育たない件を、外部へ説明するための自己完結文書 `docs/s6_coupled_convergence_consult_20261124.md` を作成した（実測表・切り分け済み事項・質問 4 件を収録）。製品変更の**形**は未確定のまま調査に付す。
 
+### 非構造格子対応 v1（2026-11-27・設計 §7.1〜§7.4 実装済み）
+- 承認済み設計 `docs/superpowers/specs/2026-11-26-unstructured-mesh-support-design.md` の v1 を実装:
+  `Mesh::structured` フラグ（ビルダが明示設定、Box/FlatPlate=true・UnstructuredMeshBuilder=false）、
+  `Upwind4Reconstructor` の非構造 fail-fast（`SolverError(InvalidParameter)`・静黙フォールバックなし）、
+  `recon_factory`（構造→upwind4 / 非構造→MUSCL VK1.0 κ=0 の自動既定。`flat_plate_main --recon` 既定を
+  自動選択へ変更、明示指定は従来どおり）。統合 Gate `s6_unstructured_recon_gate` **11/11 ALL PASS**
+  （`ctest` **17/17**、`results/S6/unstructured_recon.json`）。MUSCL は既存実装のまま直交・せん断・曲がり
+  HEXA_8 で全成分有限・正圧力・均一流不動点（1e-12 以内）を確認。詳細は `docs/s6_implementation.md`
+  「2026-11-27: 非構造格子対応 v1」。
+- **v2（Line-SGS 線検出緩和・設計 §7.5）は未実装**: 壁法線方向の鎖ベース検出（col=0=最下流、
+  y_slot=0=壁最寄り、検出失敗は Block-Jacobi フォールバック維持）は別承認・別計画で着手する。
+
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol` と、不使用のまま残した mindist 旧キー 3 つ（`mindist_nearwall_p95_rel_err` / `mindist_nearwall_outlier_frac_max` / `mindist_outlier_band`）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。乱流 MMS の `tol_p` は第 5 回承認で 0.05 が入り空欄から外れた。
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。

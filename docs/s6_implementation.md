@@ -1905,3 +1905,69 @@ criteria `[comparison_protocol].grid` は 3 段階以上を要求するため、
   `sa_laminar_limit_verification.cpp` の `bugprone-easily-swappable-parameters` 5 件は
   未変更の関数シグネチャ（91 / 122 / 145 / 191 / 251 行）に残る既存指摘で、本変更では増やしていない。
 - 混入走査 `python3 /tmp/opencode/s6acq/check_jp3.py . <変更 5 ファイル>`: **0 件**。
+
+## 2026-11-27: 非構造格子対応 v1（Mesh::structured / Upwind4 fail-fast / recon 既定ヘルパ / MUSCL Gate）
+
+承認済み設計 `docs/superpowers/specs/2026-11-26-unstructured-mesh-support-design.md` の v1（§7.1〜§7.4）を
+実装した。計画は `docs/superpowers/plans/s6-unstructured-mesh-v1.md`。v2（Line-SGS 検出緩和・§7.5）は
+別ラウンドで未実装。
+
+### 実装内容
+
+1. **`Mesh::structured` フラグ**（`851459b`）: `programs/include/rans/mesh/mesh.hpp` の `Mesh` に
+   `bool structured = true;` を追加。設計 §6.1 の案 A（ビルダが真実を持つ）。Box/FlatPlate 経由は既定
+   true のまま、`UnstructuredMeshBuilder::build()` 末尾で `mesh.structured = false` を明示する。
+   ヒューリスティック検出は不採用（誤検出で Upwind4 が黙って無効化される経路を作らない）。
+2. **Upwind4 fail-fast**（`6d61210`）: `Upwind4Reconstructor::reconstruct_faces` 冒頭（count-mismatch
+   チェックより前・入口 1 回）で `!mesh.structured` なら
+   `SolverError(ErrCode::InvalidParameter, "Upwind4 requires a structured mesh …")` を投げる。
+   等間隔 4 点 Lagrange 重みは非構造配置では成立しないため、静黙フォールバックを置かず即座に失敗させる
+   （設計 §7.2 案 A。ユーザー決定）。ガードはメソッド入口に置くことで全ドライバ・全経路に同じ保証を
+   与え、面・セルループ内分岐ゼロ方針は維持する。
+3. **recon 既定ヘルパ**（`1511a7d`）: `programs/{include/rans/recon,src/recon}/recon_factory.*` に
+   `make_default_recon(mesh)`（構造 → `Upwind4Reconstructor` / 非構造 →
+   `MusclReconstructor(VenkatakrishnanLimiter(1.0))`、κ=0）と表示名ヘルパ `recon_auto_name(mesh)`
+   （`"upwind4"` / `"muscl2"`）を追加。`flat_plate_main` の `--recon` 既定を「空 = 自動選択」に変更し、
+   構造格子の既定 upwind4（S3/S4/S5 受入構成）は不変。明示 `--recon upwind4` は mesh.structured を
+   参照せず、非構造では Upwind4 側のガードで拒否される（ドライバでの黙った切替はしない）。
+4. **統合 Gate `s6_unstructured_recon_gate`**（`851459b` 追加、`4f150e0` 拡張）: 手組み HEXA_8 の
+   2D 相当格子 `make_hex_grid(nx, ny, shear, bend)`（節点位置 = i + shear·j + bend·j²、z 厚 1、
+   全境界面 `set_default_patch("wall")`）で 11 ケースを検査。
+
+### Gate 実測（11/11 PASS・`results/S6/unstructured_recon.json`）
+
+| ケース | 内容 | 結果 |
+| --- | --- | --- |
+| `mesh_flag_structured_true` | BoxMeshGenerator → `structured == true` | PASS |
+| `mesh_flag_unstructured_false` | 手組み HEXA_8 2×2 → `structured == false`（n_cells=4） | PASS |
+| `upwind4_rejects_unstructured` | 非構造 + Upwind4 → `SolverError(InvalidParameter)` | PASS |
+| `upwind4_structured_ok` | 構造 4×4 + Upwind4 → 全内面 5 成分 finite・rho>0・p>0 | PASS |
+| `default_recon_structured_upwind4` | `make_default_recon` 構造 → Upwind4 / 名 "upwind4" | PASS |
+| `default_recon_unstructured_muscl` | `make_default_recon` 非構造 → MUSCL / 名 "muscl2" | PASS |
+| `first_order_unstructured_finite` | 直交 4×4 + FirstOrder（線形 ramp 状態） | PASS |
+| `muscl_ortho4x4_finite` | 直交 4×4 + MUSCL（Venkatakrishnan 1.0、κ=0） | PASS |
+| `muscl_sheared2x2_finite` | 平行四辺形 2×2（shear=0.3）+ MUSCL | PASS |
+| `muscl_bent3x3_finite` | 曲がった 3×3（shear=0.2、bend=0.1）+ MUSCL | PASS |
+| `muscl_uniform_face_exact` | 一様状態 + MUSCL → 全内面 wL/wR が隣接セル値と 1e-12 以内 | PASS |
+
+MUSCL（LS 勾配 + 実幾何 r ベクトル）は既存実装のまま非構造 HEXA_8（直交・せん断・曲がり）で
+全成分有限・正圧力を満たし、均一流不動点も機械精度で成立した。製品側の MUSCL 変更は不要だった。
+finite 系は線形 ramp 状態（rho = 1.225 + 0.05x、u = 100 + 5x、p = 101325 + 500x）で検査し、
+全セル体積正も同時に確認している。
+
+### 検証（HEAD `4f150e0`）
+
+- `bash programs/tools/scripts/build.sh`: 成功。
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **17/17 PASS**（Gate 12 + verification 5。
+  `s6_unstructured_recon_gate` を追加し 16 → 17）。
+- `./build/flat_plate_main --steps 5 --nx 8 --ny 6`: `recon=upwind4`（構造メッシュの自動既定が従来どおり）。
+  `--recon muscl2` / `--recon bogus`（invalid 表示）の明示指定も従来どおり動作。
+- `bash programs/tools/scripts/test_python.sh -q`: **130 passed / 3 failed**。3 件は既知の
+  `programs/tools/test_checksums_format.py`（`datasets/CHECKSUMS.sha256` がリンク先に存在しないための
+  失敗で、本変更・Git 管理対象外データの欠損。5.15.x 記録時点でも同じ既知失敗）。
+- 混入走査（変更ファイル対象の grep）: 0 件。
+
+### 次（v2・未実装）
+
+Line-SGS の線検出緩和（設計 §7.5: 壁法線方向の鎖ベース検出、col=0=最下流、y_slot=0=壁最寄り、
+検出失敗時の Block-Jacobi フォールバック維持）は v1 完了後に別承認・別計画で着手する。
