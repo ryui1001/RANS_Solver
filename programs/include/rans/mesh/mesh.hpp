@@ -5,7 +5,8 @@
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - struct rans::FaceGeom (owner, neighbour, ΔS, n, |ΔS|, centroid, d_owner, d_neighbour)
 //    - struct rans::BoundaryPatch, struct rans::PeriodicPair
-//    - struct rans::Mesh, class rans::MeshBuilder
+//    - struct rans::Mesh（bool structured: ビルダが明示設定する種別フラグ。既定 true）、
+//      class rans::MeshBuilder
 //    - Mesh::validate(): 体積正値性・閉合条件 ||Σ±ΔS_f|| <= 1e-12 Σ|ΔS_f|・境界完全被覆
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §2, §6.1, §7.1
@@ -55,6 +56,11 @@ struct Mesh {
   std::vector<FaceGeom> faces;        // [0..n_interior_faces-1] interior, rest boundary
   std::vector<BoundaryPatch> patches;
   std::vector<PeriodicPair> periodic_pairs;
+  // メッシュ種別。ビルダが真実を持って設定する（ヒューリスティック検出はしない。
+  // docs/superpowers/specs/2026-11-26-unstructured-mesh-support-design.md §6.1 案 A）。
+  // true = 構造格子（等間隔・行優先 id 前提の部品が使える）、false = 非構造。
+  // Box/FlatPlate 経由は既定 true のまま、UnstructuredMeshBuilder::build() が false を立てる。
+  bool structured = true;
 
   const BoundaryPatch* find_patch(std::string_view name) const;
   void validate() const;
