@@ -30,6 +30,7 @@
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/mesh/unstructured_builder.hpp"
+#include "rans/recon/recon_factory.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/recon/slope_limiter.hpp"
 
@@ -177,6 +178,22 @@ int main(int argc, char** argv) {
         }
       }
       report("upwind4_structured_ok");
+    }
+
+    // 3. recon 既定ヘルパ: 構造→Upwind4 / 非構造→MUSCL（表示名も一致）。
+    {
+      const Mesh box = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                         .lx = 3.0, .ly = 3.0, .lz = 1.0}).build();
+      const std::unique_ptr<Reconstructor> recon = make_default_recon(box);
+      GATE_CHECK(dynamic_cast<Upwind4Reconstructor*>(recon.get()) != nullptr);
+      GATE_CHECK(recon_auto_name(box) == "upwind4");
+      report("default_recon_structured_upwind4");
+
+      const Mesh hex = make_hex_grid(2, 2, 0.3, 0.0);
+      const std::unique_ptr<Reconstructor> urecon = make_default_recon(hex);
+      GATE_CHECK(dynamic_cast<MusclReconstructor*>(urecon.get()) != nullptr);
+      GATE_CHECK(recon_auto_name(hex) == "muscl2");
+      report("default_recon_unstructured_muscl");
     }
 
     if (!json_path.empty()) write_json(json_path);

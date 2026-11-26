@@ -46,6 +46,7 @@ add_library(rans_solver_lib STATIC
   src/flux/slau_flux.cpp
   src/recon/slope_limiter.cpp
   src/recon/reconstructor.cpp
+  src/recon/recon_factory.cpp
   src/bc/boundary_condition.cpp
   src/bc/wall_bc.cpp
   src/bc/farfield_bc.cpp

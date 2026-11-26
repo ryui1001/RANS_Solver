@@ -48,6 +48,7 @@
 #include "rans/mesh/wall_distance.hpp"
 #include "rans/model/molecular_viscosity.hpp"
 #include "rans/model/turbulence_model.hpp"
+#include "rans/recon/recon_factory.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/recon/slope_limiter.hpp"
 #include "rans/solver/coupled_solver.hpp"
@@ -67,7 +68,7 @@ int main(int argc, char** argv) {
 
   std::string visc_mode = "constant";
   std::string flux_mode = "roe";
-  std::string recon_mode = "upwind4";
+  std::string recon_mode;  // 空 = メッシュ種別で自動選択（構造=upwind4 / 非構造=muscl2）
   std::string turb_mode = "laminar";
   std::string out_path;
   std::string field_out;
@@ -106,6 +107,7 @@ int main(int argc, char** argv) {
     else if (arg == "--help") {
       std::cout << "Usage: flat_plate_main [--viscosity constant|sutherland] "
                    "[--flux roe|rusanov|ausm|shus|slau] [--recon upwind4|muscl2|first] "
+                   "(既定: メッシュ種別で自動 = 構造 upwind4 / 非構造 muscl2) "
                    "[--turb laminar|sa] [--cfl 8.0] [--steps 200] "
                    "[--outer-iters 20] [--transport-steps 20] "
                    "[--nx 32] [--ny 24] [--out path] [--field-out stem] "
@@ -141,8 +143,14 @@ int main(int argc, char** argv) {
   }
 
   // 3. Reconstructor & Riemann flux
+  // --recon 未指定はメッシュ種別で自動選択（設計 §7.3 案 A。構造格子は upwind4 既定維持）。
+  // 明示指定は mesh.structured を参照しない（非構造 + upwind4 は reconstructor 側の
+  // fail-fast ガードで拒否し、ここで黙って MUSCL へ切り替えない）。
   std::unique_ptr<Reconstructor> recon;
-  if (recon_mode == "upwind4") {
+  if (recon_mode.empty()) {
+    recon = make_default_recon(mesh);
+    recon_mode = recon_auto_name(mesh);
+  } else if (recon_mode == "upwind4") {
     recon = std::make_unique<Upwind4Reconstructor>();
   } else if (recon_mode == "muscl2") {
     recon = std::make_unique<MusclReconstructor>(
