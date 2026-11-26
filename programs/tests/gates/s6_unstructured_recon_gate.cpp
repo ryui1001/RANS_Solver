@@ -205,6 +205,8 @@ int main(int argc, char** argv) {
       GATE_CHECK(rejects([&] {
         recon.reconstruct_faces(hex, gas, uf.states, uf.prim, qL, qR, wL, wR);
       }));
+      // ガードは resize より前（関数冒頭）: 拒否後は face state が 1 つも書かれない。
+      GATE_CHECK(qL.empty() && qR.empty() && wL.empty() && wR.empty());
       report("upwind4_rejects_unstructured");
 
       const Mesh box = BoxMeshGenerator({.nx = 4, .ny = 4, .nz = 1,
@@ -225,7 +227,8 @@ int main(int argc, char** argv) {
                      std::isfinite(q->rho_E));
         }
         for (const Primitive* w : ws) {
-          GATE_CHECK(std::isfinite(w->rho) && std::isfinite(w->u) && std::isfinite(w->p));
+          GATE_CHECK(std::isfinite(w->rho) && std::isfinite(w->u) && std::isfinite(w->v) &&
+                     std::isfinite(w->w) && std::isfinite(w->p));
           GATE_CHECK(w->rho > 0.0 && w->p > 0.0);
         }
       }

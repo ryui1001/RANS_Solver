@@ -91,7 +91,14 @@ int main(int argc, char** argv) {
     };
     if (arg == "--viscosity") visc_mode = next("--viscosity");
     else if (arg == "--flux") flux_mode = next("--flux");
-    else if (arg == "--recon") recon_mode = next("--recon");
+    else if (arg == "--recon") {
+      recon_mode = next("--recon");
+      // 空文字の明示指定は自動選択と区別して従来どおり拒否（空 = 未指定の意味を保持）。
+      if (recon_mode.empty()) {
+        std::cerr << "invalid --recon: (empty)\n";
+        std::exit(2);
+      }
+    }
     else if (arg == "--cfl") cfl = std::stod(next("--cfl"));
     else if (arg == "--steps") steps = std::stoll(next("--steps"));
     else if (arg == "--nx") nx = std::stoi(next("--nx"));

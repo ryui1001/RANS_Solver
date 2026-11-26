@@ -1958,7 +1958,7 @@ finite 系は線形 ramp 状態（rho = 1.225 + 0.05x、u = 100 + 5x、p = 10132
 ### 検証（HEAD `4f150e0`）
 
 - `bash programs/tools/scripts/build.sh`: 成功。
-- `uvx --from cmake ctest --test-dir build --output-on-failure`: **17/17 PASS**（Gate 12 + verification 5。
+- `uvx --from cmake ctest --test-dir build --output-on-failure`: **17/17 PASS**（gate 11 + verification 5 + perf 1。
   `s6_unstructured_recon_gate` を追加し 16 → 17）。
 - `./build/flat_plate_main --steps 5 --nx 8 --ny 6`: `recon=upwind4`（構造メッシュの自動既定が従来どおり）。
   `--recon muscl2` / `--recon bogus`（invalid 表示）の明示指定も従来どおり動作。
