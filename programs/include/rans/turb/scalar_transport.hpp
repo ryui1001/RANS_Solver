@@ -29,6 +29,8 @@
 //      residual_cells[c] は prepare() 後の凍結係数で組み立てたセル別残差。
 //      net_boundary_flux_sum は境界面流束の符号付き合計（内部面は active=1 で寄与しない）。
 //      恒等式 Σ_c R_c = net_boundary_flux_sum + Σ_c V_c(Λ_c φ_c − s_c)。
+//    - cell_balance(): 診断・検証専用。1 セルの離散収支を対流／拡散／明示源／陰源へ
+//      分け、源項は TransportSourceTerms（生成・f_t2・勾配・破壊・Ŝ・f_v1…）で返す。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2 / Task 3
 //    - openspec/changes/s6-turbulence-2d/design.md D1 / D2
@@ -63,11 +65,31 @@ struct TransportCellContext {
   long long cell = -1;
 };
 
+// 診断専用: 源項の内訳。evaluate() と同じ式・同じ丸め順で作り、
+// 製品経路（evaluate）はここから s_out / d_implicit を組み立てるため二重実装にならない。
+struct TransportSourceTerms {
+  double production = 0.0;    // c_b1(1−f_t2)·Ŝ·ν̂
+  double ft2 = 0.0;           // c_b1/κ²·f_t2·(ν̂/d)²（符号上は生成側）
+  double grad = 0.0;          // c_b2/σ·|∇ν̂|²
+  double destruction = 0.0;   // c_w1·f_w·(ν̂/d)²（陰項 −Λ·ν̂_new の明示形）
+  double lambda = 0.0;        // Λ = c_w1·f_w·ν̂_old/d²（evaluate の d_implicit と同一）
+  double s_tilde = 0.0;       // Ŝ（raw。上限クリップ前の値）
+  double s_tilde_clipped = 0.0;  // r の分母に使った max(Ŝ, tiny)
+  double r = 0.0;             // min[ν̂/(Ŝκ²d²), 10]（active 適用後）
+  double chi = 0.0;
+  double f_v1 = 0.0;
+  double f_v2 = 0.0;
+  double f_t2 = 0.0;
+  double f_w = 0.0;
+};
+
 class TransportSource {
  public:
   virtual ~TransportSource() = default;
   virtual void evaluate(const TransportCellContext& ctx, double& s_out,
                         double& d_implicit_out) const = 0;
+  // 診断専用。既定は全 0（内訳を持たない源項）。製品経路は呼ばない。
+  virtual void evaluate_terms(const TransportCellContext&, TransportSourceTerms&) const {}
 };
 
 struct ScalarTransportSpec {
@@ -110,6 +132,23 @@ class ScalarTransport {
   double net_boundary_flux_sum(const TurbField& field, std::span<const Primitive> prim,
                                std::span<const double> mu_mol) const;
 
+  // 診断・検証専用（外部照合 2026-11-25 §6）: 1 セルの離散収支を項ごとに分けて返す。
+  // convection / diffusion は面流束の正味「流出」（owner + / neighbour −active）、
+  // source_explicit = V·s、source_implicit = V·Λ·φ。residual は accumulate_residual()
+  // と同じ総残差で、convection + diffusion + source_implicit − source_explicit と
+  // 浮動小数の結合法則の差（相対 1e-15 程度）で一致する。
+  struct CellBalance {
+    std::vector<double> convection;
+    std::vector<double> diffusion;
+    std::vector<double> source_explicit;
+    std::vector<double> source_implicit;
+    std::vector<double> omega;
+    std::vector<double> residual;
+    std::vector<TransportSourceTerms> terms;
+  };
+  CellBalance cell_balance(const TurbField& field, std::span<const Primitive> prim,
+                           std::span<const double> mu_mol) const;
+
  private:
   // 面 1 枚の接続情報。境界面は neighbour=owner・active=0 として配列外の
   // ダミースロットへ書き、ループ内の境界判定分岐をなくす。
@@ -131,6 +170,10 @@ class ScalarTransport {
   // step() と residual_cells() が同じ経路を通るため、LU-SGS へ渡す残差は
   // 診断アクセサの値とビット単位で一致する（prepare() の再呼び出しはしない）。
   void accumulate_residual(std::span<const double> phi, std::span<double> residual) const;
+  // prepare() の源項評価と cell_balance() が同じコンテキストを作るためのヘルパー。
+  // nu_ / omega_ / grad_nu_ は prepare() 済みであることが前提。
+  TransportCellContext make_context(std::size_t cell, std::span<const double> phi,
+                                    std::span<const Primitive> prim) const;
 
   std::size_t stencil_index(long long cell, long long other) const;
   void validate_inputs(const TurbField& field, std::span<const Primitive> prim,

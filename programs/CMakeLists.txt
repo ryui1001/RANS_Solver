@@ -66,6 +66,7 @@ add_library(rans_solver_lib STATIC
   src/time/line_sgs_preconditioner.cpp
   src/time/gmres_solver.cpp
   src/time/newton_krylov_integrator.cpp
+  src/time/integrator_factory.cpp
   src/solver/equation_system.cpp
   src/solver/solver.cpp
   src/solver/coupled_solver.cpp
@@ -102,7 +103,7 @@ target_link_libraries(rmesh_field_dump PRIVATE rans_solver_lib)
 # ---------------------------------------------------------------------------
 enable_testing()
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate s6_scalar_recon_gate s6_unstructured_recon_gate)
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate s6_scalar_recon_gate s6_unstructured_recon_gate s6_mean_solver_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})

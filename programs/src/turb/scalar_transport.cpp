@@ -373,13 +373,7 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   // 源項のモデル選択はループ外で 1 回だけ解決する（ループ内は evaluate のみ）。
   if (src_ != nullptr) {
     for (std::size_t c = 0; c < nc; ++c) {
-      TransportCellContext ctx{phi[c], dist_.at(static_cast<long long>(c)), nu_[c],
-                               prim[c].rho, omega_[c],
-                               grad_nu_[3 * c] * grad_nu_[3 * c] +
-                                   grad_nu_[3 * c + 1] * grad_nu_[3 * c + 1] +
-                                   grad_nu_[3 * c + 2] * grad_nu_[3 * c + 2]};
-      ctx.cell = static_cast<long long>(c);
-      src_->evaluate(ctx, s_src_[c], lam_src_[c]);
+      src_->evaluate(make_context(c, phi, prim), s_src_[c], lam_src_[c]);
     }
   } else {
     std::fill(s_src_.begin(), s_src_.end(), 0.0);
@@ -479,6 +473,75 @@ void ScalarTransport::accumulate_residual(std::span<const double> phi,
     const double vol = mesh_.cell_volume[c];
     residual[c] += vol * (lam_src_[c] * phi[c] - s_src_[c]);
   }
+}
+
+TransportCellContext ScalarTransport::make_context(std::size_t c, std::span<const double> phi,
+                                                   std::span<const Primitive> prim) const {
+  TransportCellContext ctx{phi[c], dist_.at(static_cast<long long>(c)), nu_[c], prim[c].rho,
+                           omega_[c],
+                           grad_nu_[3 * c] * grad_nu_[3 * c] +
+                               grad_nu_[3 * c + 1] * grad_nu_[3 * c + 1] +
+                               grad_nu_[3 * c + 2] * grad_nu_[3 * c + 2]};
+  ctx.cell = static_cast<long long>(c);
+  return ctx;
+}
+
+ScalarTransport::CellBalance ScalarTransport::cell_balance(
+    const TurbField& field, std::span<const Primitive> prim,
+    std::span<const double> mu_mol) const {
+  const ScalarTransportSpec default_spec;
+  prepare(field, prim, mu_mol, default_spec);
+  const std::span<const double> phi = field.scalar(0);
+  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
+
+  CellBalance out;
+  out.convection.assign(nc, 0.0);
+  out.diffusion.assign(nc, 0.0);
+  out.source_explicit.assign(nc, 0.0);
+  out.source_implicit.assign(nc, 0.0);
+  out.omega.assign(nc, 0.0);
+  out.residual.assign(nc, 0.0);
+  out.terms.assign(nc, TransportSourceTerms{});
+
+  // face_flux_at() の流束を対流と拡散へ分ける。face_flux_at() は
+  //   (conv_o+diff)·φ_o + (conv_e−diff)·other + ΔF
+  // なので、対流 = conv_o·φ_o + conv_e·other + ΔF、拡散 = diff·(φ_o − other)。
+  // 合計は face_flux_at() と数学的に同一（結合法則の違いのみ）。
+  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+    const FaceConn& f = faces_[fi];
+    const std::size_t o = static_cast<std::size_t>(f.owner);
+    const std::size_t n = static_cast<std::size_t>(f.neighbour);
+    const double mdot = face_mdot_[fi];
+    const double wpos = std::max(mdot, 0.0);
+    const double wneg = std::min(mdot, 0.0);
+    const double a = f.active;
+    const double h = face_bc_[fi];
+    const double active_bc = a + (1.0 - a) * h;
+    const double conv_o = wpos + (1.0 - a) * (1.0 - h) * wneg;
+    const double conv_e = active_bc * wneg;
+    const double diff_coef = active_bc * face_coef_[fi];
+    const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
+    const double conv_flux = conv_o * phi[o] + conv_e * other_phi + face_conv_corr_[fi];
+    const double diff_flux = diff_coef * (phi[o] - other_phi);
+
+    out.convection[o] += conv_flux;
+    out.convection[n] += -a * conv_flux;
+    out.diffusion[o] += diff_flux;
+    out.diffusion[n] += -a * diff_flux;
+  }
+
+  for (std::size_t c = 0; c < nc; ++c) {
+    const double vol = mesh_.cell_volume[c];
+    out.source_explicit[c] = vol * s_src_[c];
+    out.source_implicit[c] = vol * lam_src_[c] * phi[c];
+    out.omega[c] = omega_[c];
+    out.residual[c] = out.convection[c] + out.diffusion[c] + out.source_implicit[c] -
+                      out.source_explicit[c];
+    if (src_ != nullptr) {
+      src_->evaluate_terms(make_context(c, phi, prim), out.terms[c]);
+    }
+  }
+  return out;
 }
 
 std::vector<double> ScalarTransport::residual_cells(const TurbField& field,
