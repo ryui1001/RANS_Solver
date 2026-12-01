@@ -1,6 +1,6 @@
 # RANS_Solver
 
-3次元圧縮性 RANS ソルバー開発プロジェクト(有限体積法定式化に準拠したモジュラー C++20 実装）。
+3次元圧縮性 RANS ソルバー開発プロジェクト（有限体積法定式化に準拠したモジュラー C++20 実装）。
 
 ## ディレクトリ構成
 
@@ -25,7 +25,7 @@
 ## 開発前に読むもの
 
 1. `AGENTS.md`（開発規則・設計規約）と `STATUS.md`（現在状態）
-2. `docs/architecture_design.md`（システム構造・立石博論との対応）
+2. `docs/architecture_design.md`（システム構造）
 3. `openspec/` および対象ベンチマークの `datasets/benchmarks/<id>/README.md`
 
 ## ビルドとテスト
