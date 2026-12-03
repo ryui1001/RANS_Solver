@@ -24,13 +24,12 @@
 - 数値誤差・非収束を隠さず、出力に合わせた補正をしない。失敗原因を記録する。
 - 検証コマンドと結果を保存する。skip/pending は pass にしない。変更を diff でレビューしてからコミットする。
   新規テストもレビューし、基準・既存テストの書換えで合格させない。
-- **作業ブランチは `Qwen`（`origin/Qwen`）に固定（2026-11-25改訂）**。作業開始前に `git pull --ff-only origin Qwen`、
-  検証済みコードを適宜コミットして `git push origin Qwen` する。段階完了を待たず開発途中でも push してよい
-  （2026-11-19改訂の趣旨は維持）。旧 `s6-qwen` は使わないが削除しない（履歴の一部として残す）。
-- **`main` へのマージは人間が行う**。段階境界では `Qwen` → `main` の PR を立てるだけとし、
-  `main`・`Gemini`・`Inking` を直接 push や force push で変更しない。`Qwen` は共有ブランチなので
-  履歴の書き換え（rebase・force push）も禁止。
-- `origin/main` が先行した場合は `Qwen` 側へ取り込んでよい（`git merge origin/main`）。逆方向（`Qwen` → `main`）は PR のみ。
+- **作業ブランチは `main`（`origin/main`）とする（2026-12-03改訂）**。作業開始前に `git pull --ff-only origin main`、
+  検証済みコードを適宜コミットして `git push origin main` する。段階完了を待たず開発途中でも push してよい
+  （2026-11-19改訂の趣旨は維持）。旧 `Qwen`・`s6-qwen` は履歴の一部として残し、削除しない。
+- **`Gemini`・`Inking` 等の他ブランチへの直接 push や force push は禁止**。`main` も共有ブランチなので
+  履歴の書き換え（rebase・force push）は禁止する。他ブランチから `main` へのマージや段階完了の判断は人間が行う。
+- `origin/main` が先行した場合は `git pull --ff-only origin main` で取り込む。
   ただし `datasets/`・`results/`・原本PDF・実験データ・GPPSデータの Git 登録は引き続き禁止。
 - `sudo`、外部公開、広範囲の削除は禁止。S10 前で停止し、GPPS は S1〜S9 の工程から不可視（読取専用・隔離）とする。
 
