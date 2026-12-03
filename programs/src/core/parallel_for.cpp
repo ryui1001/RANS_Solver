@@ -107,7 +107,11 @@ void set_thread_env(int n_threads) {
   if (n_threads < 1) n_threads = 1;
   char buf[24];
   std::snprintf(buf, sizeof(buf), "%d", n_threads);
+#ifdef _WIN32
+  _putenv_s("RANS_THREADS", buf);  // MSVC CRT に setenv は無い
+#else
   setenv("RANS_THREADS", buf, 1);
+#endif
 #ifdef RANS_HAVE_OPENMP
   omp_set_num_threads(n_threads);
 #endif

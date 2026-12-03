@@ -266,7 +266,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "s6_field_dump_gate: 解場ダンプの統合 Gate\n";
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto dir = std::filesystem::path("/tmp/opencode") /
+    const auto dir = std::filesystem::temp_directory_path() /
                      ("field_dump_gate_" + std::to_string(stamp));
     GATE_CHECK(std::filesystem::create_directory(dir));
     const std::string stem = (dir / "plate").string();

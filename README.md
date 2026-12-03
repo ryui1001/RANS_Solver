@@ -35,3 +35,13 @@ cmake -B build -S programs -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+
+Windows（Visual Studio + Ninja）:
+
+```powershell
+uv tool install ninja   # 初回のみ
+powershell -NoProfile -ExecutionPolicy Bypass -File programs/tools/scripts/setup_cgns.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File programs/tools/scripts/build.ps1 -Test
+```
+
+詳細は `docs/windows_build.md`。

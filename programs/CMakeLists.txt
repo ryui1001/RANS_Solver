@@ -5,6 +5,18 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# コンパイラ / プラットフォーム固有の調整:
+#   /utf-8            … 日本語コメント・文字列を UTF-8 として解釈（MSVC）
+#   _USE_MATH_DEFINES … Windows CRT の <cmath> で M_PI を有効化
+#   NOMINMAX          … Windows ヘッダの min/max マクロ衝突回避
+if(MSVC)
+  add_compile_options(/utf-8)
+endif()
+if(WIN32)
+  # Windows の CRT（MSVC / clang 共通）では M_PI に _USE_MATH_DEFINES が必要。
+  add_compile_definitions(_USE_MATH_DEFINES NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # ---------------------------------------------------------------------------
 # CGNS 4.5.0 (ADF-only static library under <repo>/build)
 # ---------------------------------------------------------------------------
@@ -12,7 +24,10 @@ set(CGNS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../build/cgns-bld"
     CACHE PATH "CGNS build tree (contains src/libcgns.a)")
 set(CGNS_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../build/CGNS-4.5.0/src"
     CACHE PATH "CGNS source src/ (cgnslib.h etc.)")
-find_file(CGNS_LIB libcgns.a PATHS "${CGNS_DIR}/src" NO_DEFAULT_PATH REQUIRED)
+# Linux/MinGW は libcgns.a、MSVC は cgns.lib を出力する（CGNS 4.5.0 の
+# cgns_static はプラットフォーム既定の接頭辞・拡張子に従う）。
+find_file(CGNS_LIB NAMES libcgns.a cgns.lib libcgns.lib cgns.a
+          PATHS "${CGNS_DIR}/src" NO_DEFAULT_PATH REQUIRED)
 find_file(CGNS_HDR cgnslib.h PATHS "${CGNS_SRC_DIR}" NO_DEFAULT_PATH REQUIRED)
 get_filename_component(CGNS_INC "${CGNS_HDR}" DIRECTORY)
 find_file(CGNS_TYPES cgnstypes.h PATHS "${CGNS_DIR}/src" NO_DEFAULT_PATH REQUIRED)
@@ -80,7 +95,13 @@ add_library(rans_solver_lib STATIC
   src/turb/sa_model.cpp
   src/turb/turb_bc.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
+
+# libm は POSIX 系のみ。Windows の CRT には独立した数学ライブラリが無い。
+if(WIN32)
+  target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns)
+else()
+  target_link_libraries(rans_solver_lib PUBLIC CGNS::cgns m)
+endif()
 
 # OpenMP があれば parallel_for が使用する（無くても逐路で動作）。
 find_package(OpenMP)

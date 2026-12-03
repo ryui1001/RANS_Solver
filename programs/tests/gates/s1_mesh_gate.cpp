@@ -14,7 +14,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
+#include <string>
 
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
@@ -96,11 +98,12 @@ int main() {
   GATE_CHECK(plate.find_patch("symmetry") != nullptr && !plate.find_patch("symmetry")->face_ids.empty());
 
   // 4. CgnsMeshReader roundtrip on a temporary CGNS hex cell + missing file rejection
-  const char* cg_path = "/tmp/s1_mesh_gate_cube.cgns";
+  const std::filesystem::path temp_dir = std::filesystem::temp_directory_path();
+  const std::string cg_path = (temp_dir / "s1_mesh_gate_cube.cgns").string();
   {
     int fn = -1, B = 0, Z = 0, C = 0, S = 0;
     GATE_CHECK(cg_set_file_type(CG_FILE_ADF) == CG_OK);
-    GATE_CHECK(cg_open(cg_path, CG_MODE_WRITE, &fn) == CG_OK);
+    GATE_CHECK(cg_open(cg_path.c_str(), CG_MODE_WRITE, &fn) == CG_OK);
     GATE_CHECK(cg_base_write(fn, "Base", 3, 3, &B) == CG_OK);
     cgsize_t zsize[9] = {8, 1, 0};
     GATE_CHECK(cg_zone_write(fn, B, "Zone", zsize, Unstructured, &Z) == CG_OK);
@@ -115,14 +118,14 @@ int main() {
     GATE_CHECK(cg_close(fn) == CG_OK);
   }
   Mesh cg_cube = CgnsMeshReader(cg_path).build();
-  std::remove(cg_path);
+  std::remove(cg_path.c_str());
   GATE_CHECK(cg_cube.n_cells == 1);
   GATE_CHECK(cg_cube.n_boundary_faces == 6);
   GATE_CHECK(std::fabs(cg_cube.cell_volume[0] - 1.0) < 1e-14);
 
   bool caught_missing_cgns = false;
   try {
-    (void)CgnsMeshReader("/tmp/does_not_exist_rans_gate.cgns").build();
+    (void)CgnsMeshReader((temp_dir / "does_not_exist_rans_gate.cgns").string()).build();
   } catch (const SolverError& e) {
     caught_missing_cgns = (e.code == ErrCode::InvalidMesh);
   }
