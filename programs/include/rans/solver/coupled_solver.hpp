@@ -5,7 +5,7 @@
 //    収束判定と残差履歴を返す連成ソルバ部品。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - struct rans::OuterControl: max_outer, transport_rel_tol,
-//      transport_steps_per_outer, residual_probe
+//      transport_steps_per_outer, transport_spec, residual_probe
 //    - struct rans::OuterResidualProbe: 平均流生残差 ||R||_2 の 3 時点記録
 //    - struct rans::CoupledReport: mean_flow, transport_l2, outer_iterations,
 //      converged, residual_probes
@@ -33,6 +33,8 @@ struct OuterControl {
   int max_outer = 20;
   double transport_rel_tol = 1e-3;
   int transport_steps_per_outer = 20;
+  // 輸送 step に渡す設定（既定は ScalarTransportSpec 既定の cfl=5.0）。
+  ScalarTransportSpec transport_spec{};
   // true のとき各外側反復で平均流の生残差 ||R||_2 を 3 時点（平均流更新前／
   // 更新後・輸送更新前／輸送更新後）評価して CoupledReport に残す（診断専用）。
   // 状態を進めないため解は不変だが、残差評価 3 回ぶんの追加コストがかかる。

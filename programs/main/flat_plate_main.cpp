@@ -72,6 +72,188 @@
 #include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
 
+namespace {
+
+using namespace rans;
+
+struct FlatPlateFlowRef {
+  int nx = 32;
+  int ny = 24;
+  double p_inf = 0.0;
+  double T_inf = 0.0;
+  double rho_inf = 0.0;
+  double U_inf = 0.0;
+  double mu0 = 0.0;
+  double nu_inf = 0.0;
+  FreestreamState fs{};
+};
+
+void write_flat_plate_field_dump(const std::string& field_out, const FlatPlateFlowRef& ref,
+                                 const Mesh& mesh, const IdealGas& gas,
+                                 const StateField& states, const Solver& solver,
+                                 const WallDistanceField* wall_override,
+                                 const FieldDumpRun& run) {
+  if (field_out.empty()) return;
+  const ViscousTerm* viscous = solver.equation().viscous();
+  if (!viscous) {
+    std::cerr << "flat_plate_main: 粘性項がないため解場を出力できません\n";
+    return;
+  }
+  try {
+    std::unique_ptr<WallDistance> lazy_wd;
+    const WallDistanceField* wf = wall_override;
+    if (wf == nullptr) {
+      lazy_wd = std::make_unique<WallDistance>(
+          WallDistanceSpec{.wall_patch_names = {"plate"}, .n_candidate_faces = 4});
+      wf = &lazy_wd->compute(mesh);
+    }
+    const FieldDumpSpec spec{
+        .case_name = "flat_plate",
+        .mesh_name = "flat_plate_" + std::to_string(ref.nx) + "x" + std::to_string(ref.ny),
+        .wall_patch_names = {"plate"},
+        .fs = {.p_inf = ref.p_inf, .T_inf = ref.T_inf, .rho_inf = ref.rho_inf,
+               .q_inf = 0.5 * ref.rho_inf * ref.U_inf * ref.U_inf,
+               .gamma = gas.gamma(), .R = gas.R(), .mu_inf = ref.mu0, .nu_inf = ref.nu_inf,
+               .U_inf = {ref.fs.u, ref.fs.v, ref.fs.w}},
+        .run = run};
+    write_field_dump(field_out, spec,
+                     {.mesh = &mesh, .gas = &gas, .states = &states, .wall = wf,
+                      .mu_mol = viscous->mu_mol(), .mu_t = viscous->mu_t(),
+                      .residual = solver.workspace().residual,
+                      .wall_measures = viscous->wall_measures()});
+  } catch (const SolverError& e) {
+    // 出力失敗で計算側の終了コードや元の例外情報を覆い隠さない。
+    std::cerr << "flat_plate_main: 解場出力に失敗しました: " << e.what() << "\n";
+  }
+}
+
+void write_wall_law_csv(const std::string& wall_law_out, const FlatPlateFlowRef& ref,
+                        const Mesh& mesh, const IdealGas& gas, const StateField& states,
+                        const ViscousTerm* viscous, const TurbField& turb,
+                        const WallDistanceField& wf) {
+  try {
+    const BoundaryPatch* plate_patch = mesh.find_patch("plate");
+    std::vector<char> is_plate(mesh.faces.size(), 0);
+    if (plate_patch) {
+      for (long long face_id : plate_patch->face_ids) {
+        if (face_id >= 0 && static_cast<std::size_t>(face_id) < is_plate.size()) {
+          is_plate[static_cast<std::size_t>(face_id)] = 1;
+        }
+      }
+    }
+    std::vector<std::pair<double, double>> wall_x_utau;
+    if (viscous) {
+      for (const WallMeasure& measure : viscous->wall_measures()) {
+        const auto fi = static_cast<std::size_t>(measure.face);
+        if (fi >= is_plate.size() || is_plate[fi] == 0) continue;
+        const long long owner = mesh.faces[fi].owner;
+        if (owner < 0 || owner >= mesh.n_cells) continue;
+        const Primitive q = gas.to_primitive(states[static_cast<std::size_t>(owner)], owner);
+        if (q.rho > 0.0 && measure.tau_t >= 0.0) {
+          wall_x_utau.emplace_back(mesh.faces[fi].centroid[0],
+                                   std::sqrt(measure.tau_t / q.rho));
+        }
+      }
+    }
+    std::sort(wall_x_utau.begin(), wall_x_utau.end(),
+              [](const std::pair<double, double>& a, const std::pair<double, double>& b) {
+                return a.first < b.first;
+              });
+    // 時点同期の診断（外部照合 2026-11-25 対応）。mu_t は直前の平均流評価で
+    // ViscousTerm がキャッシュした値、nu_hat は最後の輸送更新後の値で、同じ行でも
+    // 評価時点が違う。同じ ν̂ から出力時点で再評価した mu_t_sync を併記する。
+    std::vector<double> mu_t_sync(static_cast<std::size_t>(mesh.n_cells), 0.0);
+    std::vector<double> kappa_t_sync(mu_t_sync.size(), 0.0);
+    std::vector<double> grad_zero(3 * mu_t_sync.size(), 0.0);
+    std::vector<Primitive> prim_sync(mu_t_sync.size());
+    if (viscous) {
+      gas.to_primitive_batch(states, prim_sync);
+      const SaModel probe(turb, wf);
+      probe.compute_eddy_viscosity(mesh, gas, prim_sync, grad_zero, grad_zero,
+                                   viscous->mu_mol(), mu_t_sync, kappa_t_sync);
+    }
+    std::ofstream os(wall_law_out);
+    os << std::setprecision(17)
+       << "cell_id,x,y,d,u,v,rho,mu_mol,mu_t,nu_hat,u_tau,y_plus,u_plus,cf,"
+          "chi,mu_t_sync\n";
+    if (!wall_x_utau.empty() && viscous &&
+        viscous->mu_mol().size() == static_cast<std::size_t>(mesh.n_cells)) {
+      const auto& mu_mol = viscous->mu_mol();
+      const auto& mu_t = viscous->mu_t();
+      for (long long c = 0; c < mesh.n_cells; ++c) {
+        const auto idx = static_cast<std::size_t>(c);
+        const double x = mesh.cell_centroid[3 * idx];
+        auto it = std::lower_bound(
+            wall_x_utau.begin(), wall_x_utau.end(), x,
+            [](const std::pair<double, double>& entry, double value) {
+              return entry.first < value;
+            });
+        if (it == wall_x_utau.end()) --it;
+        if (it != wall_x_utau.begin() &&
+            std::fabs((it - 1)->first - x) < std::fabs(it->first - x)) {
+          --it;
+        }
+        const double u_tau = it->second;
+        if (!(u_tau > 0.0)) continue;
+        const Primitive q = gas.to_primitive(states[idx], c);
+        const double d = wf.distance[idx];
+        const double nu_hat_c = turb.scalar(0)[idx];
+        os << c << ',' << x << ',' << mesh.cell_centroid[3 * idx + 1] << ',' << d << ','
+           << q.u << ',' << q.v << ',' << q.rho << ',' << mu_mol[idx] << ','
+           << mu_t[idx] << ',' << nu_hat_c << ',' << u_tau << ','
+           << d * u_tau * q.rho / mu_mol[idx] << ',' << q.u / u_tau << ','
+           << (u_tau * u_tau * q.rho / (0.5 * ref.rho_inf * ref.U_inf * ref.U_inf)) << ','
+           << q.rho * nu_hat_c / mu_mol[idx] << ',' << mu_t_sync[idx] << '\n';
+      }
+    }
+  } catch (const SolverError& e) {
+    std::cerr << "flat_plate_main: 壁則CSV出力に失敗しました: " << e.what() << "\n";
+  }
+}
+
+void write_sa_balance_csv(const std::string& sa_balance_out, int sa_balance_steps,
+                          const Mesh& mesh, const IdealGas& gas, const StateField& states,
+                          const ViscousTerm* viscous, TurbField& turb,
+                          const WallDistanceField& wf, ScalarTransport& transport) {
+  try {
+    if (viscous == nullptr) {
+      throw SolverError(ErrCode::InvalidParameter, "SA 収支出力には粘性項が必要");
+    }
+    std::vector<Primitive> prim(static_cast<std::size_t>(mesh.n_cells));
+    gas.to_primitive_batch(states, prim);
+    const std::vector<double>& mu_mol = viscous->mu_mol();
+    const ScalarTransportSpec balance_spec;  // 連成ループと同じ既定 spec
+    for (int k = 0; k < sa_balance_steps; ++k) {
+      transport.step(turb, prim, mu_mol, balance_spec);
+    }
+    const ScalarTransport::CellBalance bal = transport.cell_balance(turb, prim, mu_mol);
+    std::ofstream os(sa_balance_out);
+    os << std::setprecision(17)
+       << "cell_id,x,y,d,d_over_y,u,v,rho,nu_hat,chi,omega,s_tilde,r,f_v1,f_v2,f_t2,f_w,"
+          "production,ft2_source,grad_source,destruction,lambda,source_explicit,"
+          "source_implicit,convection,diffusion,residual,mu_t_ratio\n";
+    for (long long c = 0; c < mesh.n_cells; ++c) {
+      const auto idx = static_cast<std::size_t>(c);
+      const TransportSourceTerms& t = bal.terms[idx];
+      const double y = mesh.cell_centroid[3 * idx + 1];
+      const double d = wf.distance[idx];
+      os << c << ',' << mesh.cell_centroid[3 * idx] << ',' << y << ',' << d << ','
+         << d / y << ',' << prim[idx].u << ',' << prim[idx].v << ',' << prim[idx].rho
+         << ',' << turb.scalar(0)[idx] << ',' << t.chi << ',' << bal.omega[idx] << ','
+         << t.s_tilde << ',' << t.r << ',' << t.f_v1 << ',' << t.f_v2 << ',' << t.f_t2
+         << ',' << t.f_w << ',' << t.production << ',' << t.ft2 << ',' << t.grad << ','
+         << t.destruction << ',' << t.lambda << ',' << bal.source_explicit[idx] << ','
+         << bal.source_implicit[idx] << ',' << bal.convection[idx] << ','
+         << bal.diffusion[idx] << ',' << bal.residual[idx] << ','
+         << t.chi * t.f_v1 << '\n';
+    }
+  } catch (const SolverError& e) {
+    std::cerr << "flat_plate_main: SA収支出力に失敗しました: " << e.what() << "\n";
+  }
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
   using namespace rans;
 
@@ -224,6 +406,9 @@ int main(int argc, char** argv) {
   };
 
   const FreestreamState fs{p_inf, T_inf, U_inf, 0.0, 0.0};
+  const FlatPlateFlowRef flow_ref{
+      .nx = nx, .ny = ny, .p_inf = p_inf, .T_inf = T_inf, .rho_inf = rho_inf,
+      .U_inf = U_inf, .mu0 = mu0, .nu_inf = nu_inf, .fs = fs};
   auto make_bcs = [&]() {
     BoundarySet b;
     b.add("inflow", std::make_unique<SubsonicInflowBc>(fs));
@@ -309,30 +494,7 @@ int main(int argc, char** argv) {
 
     // 書式は層流経路の dump_field と同一（ν̂ 列は追加しない）。
     const auto sa_dump = [&](const FieldDumpRun& run) {
-      if (field_out.empty()) return;
-      const ViscousTerm* viscous = sa_solver.equation().viscous();
-      if (!viscous) {
-        std::cerr << "flat_plate_main: 粘性項がないため解場を出力できません\n";
-        return;
-      }
-      try {
-        const FieldDumpSpec spec{
-            .case_name = "flat_plate",
-            .mesh_name = "flat_plate_" + std::to_string(nx) + "x" + std::to_string(ny),
-            .wall_patch_names = {"plate"},
-            .fs = {.p_inf = p_inf, .T_inf = T_inf, .rho_inf = rho_inf,
-                   .q_inf = 0.5 * rho_inf * U_inf * U_inf,
-                   .gamma = gas.gamma(), .R = gas.R(), .mu_inf = mu0, .nu_inf = nu_inf,
-                   .U_inf = {fs.u, fs.v, fs.w}},
-            .run = run};
-        write_field_dump(field_out, spec,
-                         {.mesh = &mesh, .gas = &gas, .states = &states, .wall = &wf,
-                          .mu_mol = viscous->mu_mol(), .mu_t = viscous->mu_t(),
-                          .residual = sa_solver.workspace().residual,
-                          .wall_measures = viscous->wall_measures()});
-      } catch (const SolverError& e) {
-        std::cerr << "flat_plate_main: 解場出力に失敗しました: " << e.what() << "\n";
-      }
+      write_flat_plate_field_dump(field_out, flow_ref, mesh, gas, states, sa_solver, &wf, run);
     };
 
     CoupledReport creport;
@@ -434,132 +596,14 @@ int main(int argc, char** argv) {
     }
 
     // 壁則用の独立 CSV（--field-out の列・書式は一切変更しない）。
-    // u_τ は壁面粘性応力 τ_w の接線成分から sqrt(τ_w/ρ) で求める。τ_w は
-    // NoSlipWallBc の G2/G3 壁面法線微分（LS 勾配の法線成分は除去）で構成される。
-    // 同じ x 列の壁面 u_τ をその列の全セルへ対応付け、y+ = d u_τ ρ/μ、u+ = u/u_τ。
     if (!wall_law_out.empty()) {
-      try {
-        const BoundaryPatch* plate_patch = mesh.find_patch("plate");
-        std::vector<char> is_plate(mesh.faces.size(), 0);
-        if (plate_patch) {
-          for (long long face_id : plate_patch->face_ids) {
-            if (face_id >= 0 && static_cast<std::size_t>(face_id) < is_plate.size()) {
-              is_plate[static_cast<std::size_t>(face_id)] = 1;
-            }
-          }
-        }
-        std::vector<std::pair<double, double>> wall_x_utau;
-        if (viscous) {
-          for (const WallMeasure& measure : viscous->wall_measures()) {
-            const auto fi = static_cast<std::size_t>(measure.face);
-            if (fi >= is_plate.size() || is_plate[fi] == 0) continue;
-            const long long owner = mesh.faces[fi].owner;
-            if (owner < 0 || owner >= mesh.n_cells) continue;
-            const Primitive q = gas.to_primitive(states[static_cast<std::size_t>(owner)], owner);
-            if (q.rho > 0.0 && measure.tau_t >= 0.0) {
-              wall_x_utau.emplace_back(mesh.faces[fi].centroid[0],
-                                       std::sqrt(measure.tau_t / q.rho));
-            }
-          }
-        }
-        std::sort(wall_x_utau.begin(), wall_x_utau.end(),
-                  [](const std::pair<double, double>& a, const std::pair<double, double>& b) {
-                    return a.first < b.first;
-                  });
-        // 時点同期の診断（外部照合 2026-11-25 対応）。mu_t は直前の平均流評価で
-        // ViscousTerm がキャッシュした値、nu_hat は最後の輸送更新後の値で、同じ行でも
-        // 評価時点が違う。同じ ν̂ から出力時点で再評価した mu_t_sync を併記し、
-        // 恒等式 μ_t/μ = χ⁴/(χ³+c_v1³) がどちらの時点で成立するかを機械検証できるようにする。
-        // grad_u / grad_v は SaModel が μ_t 計算で参照しない（サイズ検査のみ）ため零埋めでよい。
-        std::vector<double> mu_t_sync(static_cast<std::size_t>(mesh.n_cells), 0.0);
-        std::vector<double> kappa_t_sync(mu_t_sync.size(), 0.0);
-        std::vector<double> grad_zero(3 * mu_t_sync.size(), 0.0);
-        std::vector<Primitive> prim_sync(mu_t_sync.size());
-        if (viscous) {
-          gas.to_primitive_batch(states, prim_sync);
-          const SaModel probe(turb, wf);
-          probe.compute_eddy_viscosity(mesh, gas, prim_sync, grad_zero, grad_zero,
-                                       viscous->mu_mol(), mu_t_sync, kappa_t_sync);
-        }
-        std::ofstream os(wall_law_out);
-        os << std::setprecision(17)
-           << "cell_id,x,y,d,u,v,rho,mu_mol,mu_t,nu_hat,u_tau,y_plus,u_plus,cf,"
-              "chi,mu_t_sync\n";
-        if (!wall_x_utau.empty() && viscous &&
-            viscous->mu_mol().size() == static_cast<std::size_t>(mesh.n_cells)) {
-          const auto& mu_mol = viscous->mu_mol();
-          const auto& mu_t = viscous->mu_t();
-          for (long long c = 0; c < mesh.n_cells; ++c) {
-            const auto idx = static_cast<std::size_t>(c);
-            const double x = mesh.cell_centroid[3 * idx];
-            auto it = std::lower_bound(
-                wall_x_utau.begin(), wall_x_utau.end(), x,
-                [](const std::pair<double, double>& entry, double value) {
-                  return entry.first < value;
-                });
-            if (it == wall_x_utau.end()) --it;
-            if (it != wall_x_utau.begin() &&
-                std::fabs((it - 1)->first - x) < std::fabs(it->first - x)) {
-              --it;
-            }
-            const double u_tau = it->second;
-            if (!(u_tau > 0.0)) continue;
-            const Primitive q = gas.to_primitive(states[idx], c);
-            const double d = wf.distance[idx];
-            const double nu_hat_c = turb.scalar(0)[idx];
-            os << c << ',' << x << ',' << mesh.cell_centroid[3 * idx + 1] << ',' << d << ','
-               << q.u << ',' << q.v << ',' << q.rho << ',' << mu_mol[idx] << ','
-               << mu_t[idx] << ',' << nu_hat_c << ',' << u_tau << ','
-               << d * u_tau * q.rho / mu_mol[idx] << ',' << q.u / u_tau << ','
-               << (u_tau * u_tau * q.rho / (0.5 * rho_inf * U_inf * U_inf)) << ','
-               << q.rho * nu_hat_c / mu_mol[idx] << ',' << mu_t_sync[idx] << '\n';
-          }
-        }
-      } catch (const SolverError& e) {
-        std::cerr << "flat_plate_main: 壁則CSV出力に失敗しました: " << e.what() << "\n";
-      }
+      write_wall_law_csv(wall_law_out, flow_ref, mesh, gas, states, viscous, turb, wf);
     }
 
-    // SA 離散収支の項別ダンプ（外部照合 2026-11-25 §6）。平均流は解き直さず、
-    // transport.step() だけを追加で N 回進めてから cell_balance() を読む
-    // （= 凍結平均流での SA 単独更新）。N=0 なら連成終了時の状態で出力する。
+    // SA 離散収支の項別ダンプ（外部照合 2026-11-25 §6）。
     if (!sa_balance_out.empty()) {
-      try {
-        const ViscousTerm* viscous = sa_solver.equation().viscous();
-        if (viscous == nullptr) {
-          throw SolverError(ErrCode::InvalidParameter, "SA 収支出力には粘性項が必要");
-        }
-        std::vector<Primitive> prim(static_cast<std::size_t>(mesh.n_cells));
-        gas.to_primitive_batch(states, prim);
-        const std::vector<double>& mu_mol = viscous->mu_mol();
-        const ScalarTransportSpec balance_spec;  // 連成ループと同じ既定 spec
-        for (int k = 0; k < sa_balance_steps; ++k) {
-          transport.step(turb, prim, mu_mol, balance_spec);
-        }
-        const ScalarTransport::CellBalance bal = transport.cell_balance(turb, prim, mu_mol);
-        std::ofstream os(sa_balance_out);
-        os << std::setprecision(17)
-           << "cell_id,x,y,d,d_over_y,u,v,rho,nu_hat,chi,omega,s_tilde,r,f_v1,f_v2,f_t2,f_w,"
-              "production,ft2_source,grad_source,destruction,lambda,source_explicit,"
-              "source_implicit,convection,diffusion,residual,mu_t_ratio\n";
-        for (long long c = 0; c < mesh.n_cells; ++c) {
-          const auto idx = static_cast<std::size_t>(c);
-          const TransportSourceTerms& t = bal.terms[idx];
-          const double y = mesh.cell_centroid[3 * idx + 1];
-          const double d = wf.distance[idx];
-          os << c << ',' << mesh.cell_centroid[3 * idx] << ',' << y << ',' << d << ','
-             << d / y << ',' << prim[idx].u << ',' << prim[idx].v << ',' << prim[idx].rho
-             << ',' << turb.scalar(0)[idx] << ',' << t.chi << ',' << bal.omega[idx] << ','
-             << t.s_tilde << ',' << t.r << ',' << t.f_v1 << ',' << t.f_v2 << ',' << t.f_t2
-             << ',' << t.f_w << ',' << t.production << ',' << t.ft2 << ',' << t.grad << ','
-             << t.destruction << ',' << t.lambda << ',' << bal.source_explicit[idx] << ','
-             << bal.source_implicit[idx] << ',' << bal.convection[idx] << ','
-             << bal.diffusion[idx] << ',' << bal.residual[idx] << ','
-             << t.chi * t.f_v1 << '\n';
-        }
-      } catch (const SolverError& e) {
-        std::cerr << "flat_plate_main: SA収支出力に失敗しました: " << e.what() << "\n";
-      }
+      write_sa_balance_csv(sa_balance_out, sa_balance_steps, mesh, gas, states,
+                           sa_solver.equation().viscous(), turb, wf, transport);
     }
 
     sa_dump({.steps = creport.mean_flow.steps,
@@ -593,33 +637,7 @@ int main(int argc, char** argv) {
   run_warm_up(states);
 
   const auto dump_field = [&](const FieldDumpRun& run) {
-    if (field_out.empty()) return;
-    const ViscousTerm* viscous = solver.equation().viscous();
-    if (!viscous) {
-      std::cerr << "flat_plate_main: 粘性項がないため解場を出力できません\n";
-      return;
-    }
-    try {
-      WallDistance wd({.wall_patch_names = {"plate"}, .n_candidate_faces = 4});
-      const WallDistanceField& wf = wd.compute(mesh);
-      const FieldDumpSpec spec{
-          .case_name = "flat_plate",
-          .mesh_name = "flat_plate_" + std::to_string(nx) + "x" + std::to_string(ny),
-          .wall_patch_names = {"plate"},
-          .fs = {.p_inf = p_inf, .T_inf = T_inf, .rho_inf = rho_inf,
-                 .q_inf = 0.5 * rho_inf * U_inf * U_inf,
-                 .gamma = gas.gamma(), .R = gas.R(), .mu_inf = mu0, .nu_inf = nu_inf,
-                 .U_inf = {fs.u, fs.v, fs.w}},
-          .run = run};
-      write_field_dump(field_out, spec,
-                       {.mesh = &mesh, .gas = &gas, .states = &states, .wall = &wf,
-                        .mu_mol = viscous->mu_mol(), .mu_t = viscous->mu_t(),
-                        .residual = solver.workspace().residual,
-                        .wall_measures = viscous->wall_measures()});
-    } catch (const SolverError& e) {
-      // 出力失敗で計算側の終了コードや元の例外情報を覆い隠さない。
-      std::cerr << "flat_plate_main: 解場出力に失敗しました: " << e.what() << "\n";
-    }
+    write_flat_plate_field_dump(field_out, flow_ref, mesh, gas, states, solver, nullptr, run);
   };
 
   StepReport report;

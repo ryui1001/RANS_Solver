@@ -924,6 +924,7 @@ int main(int argc, char** argv) {
         upper[c].assign(stencils[c].neighbours.size(), 0.0);
       }
       GATE_CHECK(rejects([&] { sgs.solve(diag, rhs, lower, upper, x, 0); }));
+      GATE_CHECK(rejects([&] { sgs.solve(diag, rhs, lower, upper, x, 2); }));
       const ScalarTransportSpec valid_spec;
       GATE_CHECK(!rejects([&] { transport.step(field, prim, mu_mol, valid_spec); }));
 

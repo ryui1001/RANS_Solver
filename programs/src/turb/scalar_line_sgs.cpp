@@ -12,7 +12,7 @@
 //        前進は star 値・後退は更新済み値を参照する順序。）
 //      residual = rhs − A·x なので residual = 0 なら Δ* = Δ = 0 となり x は不変。
 //      絶対値形 (D−L)x*=rhs → (D−U)x=Dx* の不動点に残る L D⁻¹ U 誤差を構造的に除去する。
-//      sweeps < 1 は SolverError。無言 return で「解いたふり」しないための入口検証。
+//      sweeps != 1 は SolverError。1 sweep 固定（増分量形で同一残差の多重加算を防ぐ）。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2
 //    - docs/superpowers/plans/s6-ch5-second-order-mms.md Task 6b
@@ -55,41 +55,34 @@ void ScalarLineSgs::solve(std::span<const double> diag, std::span<const double> 
                         "ScalarLineSgs::solve: 対角が正でない", std::to_string(c));
     }
   }
-  if (sweeps < 1) {
+  if (sweeps != 1) {
     throw SolverError(ErrCode::InvalidParameter,
-                      "ScalarLineSgs::solve: sweeps は 1 以上が必要",
+                      "ScalarLineSgs::solve: 増分量 LU-SGS は sweeps == 1 固定",
                       std::to_string(sweeps));
   }
-  // 呼び出し側は 1 sweep 固定。sweeps>1 は同じ残差から同じ増分を再加算するだけなので
-  // 収束はせず、意味のある反復には使わない（旧 absolute 形の no-op とは挙動が異なる）。
 
-  // 増分量は毎スイープ零から始める。1 sweep 固定なので再初期化のコストは無視できる。
-  std::vector<double> delta_star(nc);
-  std::vector<double> delta(nc);
-  for (int sweep = 0; sweep < sweeps; ++sweep) {
-    std::fill(delta_star.begin(), delta_star.end(), 0.0);
-    std::fill(delta.begin(), delta.end(), 0.0);
-    // 前進 (D−L)Δ* = residual。添字の小さい隣接は今スイープの star 値を参照する。
-    for (std::size_t c = 0; c < nc; ++c) {
-      const LsStencil& st = stencils_[c];
-      double value = residual[c];
-      for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
-        value += lower[c][k] * delta_star[static_cast<std::size_t>(st.neighbours[k])];
-      }
-      delta_star[c] = value / diag[c];
+  std::vector<double> delta_star(nc, 0.0);
+  std::vector<double> delta(nc, 0.0);
+  // 前進 (D−L)Δ* = residual。添字の小さい隣接は今スイープの star 値を参照する。
+  for (std::size_t c = 0; c < nc; ++c) {
+    const LsStencil& st = stencils_[c];
+    double value = residual[c];
+    for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
+      value += lower[c][k] * delta_star[static_cast<std::size_t>(st.neighbours[k])];
     }
-    // 後退 (D−U)Δ = DΔ*。添字の大きい隣接は今スイープの更新済み増分を参照する。
-    for (long long ci = n_cells_ - 1; ci >= 0; --ci) {
-      const std::size_t c = static_cast<std::size_t>(ci);
-      const LsStencil& st = stencils_[c];
-      double correction = 0.0;
-      for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
-        correction += upper[c][k] * delta[static_cast<std::size_t>(st.neighbours[k])];
-      }
-      // Δ* 自身は対角で割らない（割るのは補正項だけ）。
-      delta[c] = delta_star[c] + correction / diag[c];
-      x[c] += delta[c];  // 増分量形: residual 零ならここで 0 が足されるだけ
+    delta_star[c] = value / diag[c];
+  }
+  // 後退 (D−U)Δ = DΔ*。添字の大きい隣接は今スイープの更新済み増分を参照する。
+  for (long long ci = n_cells_ - 1; ci >= 0; --ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    const LsStencil& st = stencils_[c];
+    double correction = 0.0;
+    for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
+      correction += upper[c][k] * delta[static_cast<std::size_t>(st.neighbours[k])];
     }
+    // Δ* 自身は対角で割らない（割るのは補正項だけ）。
+    delta[c] = delta_star[c] + correction / diag[c];
+    x[c] += delta[c];  // 増分量形: residual 零ならここで 0 が足されるだけ
   }
 }
 

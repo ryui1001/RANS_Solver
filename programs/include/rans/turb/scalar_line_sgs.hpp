@@ -15,7 +15,7 @@
 //      nb は stencils_[c].neighbours[k]（内面昇順 → 周期ペア出現順）。
 //      residual = 0 なら Δ* = Δ = 0 なので x は不変。すなわち不動点は
 //      線形系残差零と構造的に一致する（絶対値形のラグ・因子分解誤差を除く）。
-//      sweeps < 1 は SolverError。1 sweep 固定（旧 sweeps>=2 は数学的 no-op）。
+//      sweeps != 1 は SolverError。1 sweep 固定（増分量形では sweeps>1 は同一残差の多重加算）。
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/superpowers/plans/s6-ch34-sa-transport.md Task 2
 //    - docs/superpowers/plans/s6-ch5-second-order-mms.md Task 6b

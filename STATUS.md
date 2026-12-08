@@ -76,8 +76,7 @@
 - 主要裁定（スカラー主レイアウト／2 点面差分拡散／`dt_c` の ρ なし／収束分母は初回残差 `L_1`／σ=2/3 ハードコード）と LU-SGS 発散の真因・実測（2.2e97 → 0.0266、再現ケース `convective_uniform_flow_bounded`）は `docs/s6_implementation.md`「3 章 乱流輸送系骨格」に記録。
 - **Blasius 回帰は一致（比較基準の訂正付き）**: 初回は s5-dev の旧 `Roe` / `max_steps=150` 実行（2026-11-18）を誤って基準にしたが、回帰基準を `STATUS.md` の S5 確定値（L2Roe・steps 300・2026-11-19 統合後）へ切り替えた。全誤差量（`e_max_u` / `e_max_cf`）と格子収束次数（`p_obs_u=1.9641` / `p_obs_cf=1.8450`）は確定値と一致し、64x48 の反復経路量も一致 → **回帰 PASS**。128x64 / 256x96 の反復経路量（steps・ratio・bc_max）の差は実行ゆらぎか 2026-11-19 測定時との条件差か未特定（決定性チェックは実行コストに見合わず中止）。平均流離散化無変更は `git log 8de67c2..HEAD` で裏取り済み。詳細は `docs/s6_implementation.md`。
 - 既知の留保:
-  - `ScalarLineSgs::solve` の `sweeps>=2` は数学的に no-op。5 章 MMS 前にトリアージする（`sweeps<1` は 2026-11-24 の final review 指摘で `SolverError` へ変更済み）。
-  - `coupled_solver.cpp:55` の `ScalarTransportSpec` ハードコード（5 章 MMS で cfl/sweeps を外から変える口が必要）。
+  - `ScalarLineSgs::solve` の `sweeps != 1` 拒否と `OuterControl::transport_spec` 外部指定は 2026-12-08 の整理で解消済み。
   - Ω の二重経路: `viscous_term.cpp:78` が `compute_eddy_viscosity` へ grad_u/grad_v を渡すが `SaModel` は未使用（Ω 実効は `scalar_transport.cpp` の `ctx.omega`）。`grad_v` 追加は計画が認めた唯一の既存閉包変更として残しており、将来撤回を検討してよい。
 
 ### 4 章 乱流 SA 閉包と源項の完了（2026-11-24・tasks 4.1〜4.5）

@@ -55,7 +55,7 @@ CoupledReport CoupledSolver::run(StateField& states, TurbField& field,
                       "CoupledSolver: 乱流連成には粘性項が必要");
   }
   const IdealGas& gas = mean_flow_.gas();
-  const ScalarTransportSpec transport_spec;
+  const ScalarTransportSpec& transport_spec = outer.transport_spec;
 
   double reference_l2 = 0.0;
   double previous_l2 = 0.0;
