@@ -10,7 +10,8 @@
 | S2 | approved | 2026-11-09 | PASS |
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
-| S5 | in_progress | — | **全必須基準 PASS（`s5_pass_claimable: True`, 0 failed）・`s5-dev` 高速化統合完了・S5.5 前処理強化完了（採用不成立＝既定維持）・人間の Stage close 承認待ち** |
+| S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
+| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）。1〜5 章完了（5 章 close）、残は 5b・6〜8 章・非構造 v2 |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -28,35 +29,13 @@
 
 ---
 
-## S5 の現在状態（`in_progress` — 全必須項目 PASS、`s5-dev` 高速化統合済み、承認待ち）
-
-### 実装・既定ソルバ
-- **既定 Blasius 検証構成**: `SlauFlux` + `Upwind4`（一様 $x$ 格子）+ `OutflowPressure` + `Riemann` + `Newton–Krylov GMRES + Line-SGS` + 格子連続法（`grid_seq=true`）+ `bc_max <= 5e-11` ポーリッシュ。（流束既定は 2026-11-20 人間決定で L2Roe から変更・従来既定は `--flux l2roe` で選択可）
-- **並列既定**: `max_threads()` 既定は `min(アフィニティ内物理コア数, 6)`（2026-11-20 変更・過剰並列対策。`RANS_THREADS`/`OMP_NUM_THREADS` の明示指定が優先。集約はスレッド数非依存で数値不変）。
-- **GMRES 既定 restart 120**（2026-11-21 スキャン採用・`GmresConfig`。事前宣言基準「3 格子合計収束 wall が 360 比 +15% 以内の最小 restart」の充足は 360/240/160/120 で最小 120。80 は 64×48 が 300 steps 内未収束）。新既定の本番受入は **①〜④ 全格子 PASS**（3 格子合計 wall 1679.5 s = 360 基準比 −22.6%・④ ×0.53/×0.77/×0.83 へ裕度拡大・e_max_cf は 360 受入とビット一致＝収束解不変）。② bc_max は低 restart で単調悪化するため polish を「bc 再評価つき最大 3 回×60 steps・tol 係数 0.1」へ強化して達成（基準 5e-11・発動条件 >5e-11 は不変・②達成済み実行には無作用）。効果: GMRES 基底 =(m+1)×5cell×8B が 14.4→4.8 kB/cell・600 万 cells 換算 ~118 GB（破綻）→ ~64 GB。実測表は `docs/s5_implementation.md` の 2026-11-21 restart スキャン節。
-- **S5.5 前処理強化（2026-11-21 完了・判定「不成立＝現既定維持」）**: 既存ノブ（omega/diag_mult/low_mach）に matvec/step の伸びなし、nsweeps 2/3 は apply 占比 17→53 % のみ、RedBlackGS は実時間 −11 %だが列結合で品質が劣る。採用候補 rb+lm0+nsweeps2+restart80 のフル受入で C1/C3 不成立（64×48 が 300 steps 内未収束・matvec 予算枯れ）。既定は restart 120・SymmetricLineGS・low_mach on・nsweeps 1。突破口はヤコビアン忠実度（解析的 J·v）。表・機序は `docs/s5_5_preconditioning.md`、機械判定 `programs/tools/judge_s55.py`。
-- **数値流束部品棚**: 本番既定は `SlauFlux`（2026-11-20 人間決定・採用テスト ①〜④ 全格子合格。cf 2.27/1.10/0.71 %・bc_max ≤ 2.38e-11・ratio ≤ 9.70e-9）。選択可能部品は `roe` / `l2roe`（従来の既定）/ `rusanov` / `ausm`（AUSM⁺ᵘᵖ・M=0.100 の本番構成で全格子 Newton 中止のため**不採用**）/ `shus`（③ が 128×64・256×96 で未達のため**不採用**）。SLAU の Δp 散逸係数は 2026-11-21 人間承認で開発者系 χ/2aF（½ 内側）へ切替済み（`cbf189d`）。裕度小: SHUS/SLAU の 64×48 ratio は上限 1e-8 の 92 %/97 %。係数論拠・実測表は `docs/s5_implementation.md` の 2026-11-20/21 節。
-- **不成立・非採用とした代替案**:
-  - `Roe` + `NoLimiter`（`64x48`）: `ratio=4.07e-5` で停滞・`cf_max=0.053`（低マッハ数散逸過大）。
-  - `L2Roe` + `MUSCL(κ=1/3)` + `Venkatakrishnan` / `VanAlbada`（`kRt=1.0, fmin` 含む）: `64x48`（`cf_max=0.0369`）は収束しても `128x64` で line-search 停滞・abort（非滑らか制限関数と Newton 法の不整合）。
-  - `L2Roe` + `MUSCL(κ=1/3)` + `NoLimiter`（一様格子、`mcut=0` / `0.3`）: 前縁特異点由来の $2\Delta x$ 振動が `x/L=0.1` に残り `p_obs_cf = -0.45`（`d1_cf < d2_cf`）。
-  - `L2Roe` + `MUSCL` + `x_cluster=2.0`（`mcut=0` / `0.3`）: `p_obs_cf = 1.252` / `0.996`（`1.5` 未達）。
-
-### 計算高速化統合（`s5-dev`・2026-11-19 完了）
-- GMRES 並列・Line-SGS 列並列は既定 ON（`RANS_GMRES_PARALLEL=0` / `RANS_LINE_PARALLEL=0` で無効化）。
-  Newton 128×96 で 1.369×、flux/recon/viscous の 2-pass 化でさらに 1.130×、GMRES ゼロ埋め削除で 1.013×。
-- `perf_bench`（RANS_THREADS=1 vs 6）で residual 256×96 が 1.39〜2.01×、lusgs 128×64 が 1.70×。
-  checksum/L2 は完全一致。Task 単位の採用・却下内訳は `docs/s5_implementation.md`。
-
-### 検証状況（統合後・最新確定値）
-- **CTest**: `uvx --from cmake ctest --test-dir build --output-on-failure` — **8/8 PASS**（Gate 4 + verification 3 + `perf_bench_smoke`）。※S5 承認時点の実測。S6 で Gate を増やし、直近実測は **17/17**（下記「平均流の定常収束」）。
-- **Blasius 3格子系列（`results/S5/blasius.json`）**:
-  - `64x48`: `steps=110`, `ratio=7.866e-9`, `bc_max=2.347e-11`, `e_max_u=0.004771`, `e_max_cf=0.021305`, `wall=381.9s`（統合前 `393.6s`）
-  - `128x64`: `steps=72`, `ratio=1.055e-10`, `bc_max=2.134e-11`, `e_max_u=0.002808`, `e_max_cf=0.010846`, `wall=951.6s`（統合前 `879.2s`）
-  - `256x96`: `steps=101`, `ratio=2.263e-10`, `bc_max=1.834e-11`, `e_max_u=0.003032`, `e_max_cf=0.006613`, `wall=3374.8s`（統合前 `3769.5s`）
-  - 格子収束次数: **`p_obs_u = 1.9641 >= 1.5`**, **`p_obs_cf = 1.8450 >= 1.5`**（`S5-C-06`・`S5-R-07` ともに **PASS**）。
-- **S5 受入判定（`results/S5/acceptance.json`）**: `python3 programs/tests/s5/acceptance.py --root .` — **`all_required_pass: True`**, **`s5_pass_claimable: True`**, **`failures: none`**（exit 0）。
-- **残課題**: S5 自体の技術的未達項目なし。S5.5 前処理強化は完了（採用基準 C1/C3 不成立→既定維持・機序記録済み）。人間の判断待ち: (i) Stage 5 close 承認、(ii) restart 80 挑戦へ次段（P4 ヤコビアン忠実度・解析的 J·v）へ進むかの可否。
+## S5 の確定状態（`approved` — 2026-12-08 人間承認で完了宣言）
+- **受入判定**: `results/S5/acceptance.json` — **`all_required_pass: True`**, **`s5_pass_claimable: True`**, **`failures: none`**。Blasius 3 格子（64×48 / 128×64 / 256×96）で **`p_obs_u = 1.9641 >= 1.5`**, **`p_obs_cf = 1.8450 >= 1.5`**。
+- **既定構成**: `SlauFlux`（Δp 散逸係数 χ/2aF）+ `Upwind4`（一様 $x$ 格子）+ `OutflowPressure` + `Riemann` + `Newton–Krylov GMRES (restart 120) + SymmetricLineGS (low_mach on, nsweeps 1)` + 格子連続法（`grid_seq=true`）+ `bc_max <= 5e-11` ポーリッシュ。並列既定は `min(物理コア数, 6)`（GMRES 並列・Line-SGS 列並列 ON）。
+- **詳細記録**: 高速化（`s5-dev`）・流束部品棚・不成立案・restart スキャンは `docs/s5_implementation.md`、S5.5 前処理強化（採用不成立＝既定維持）は `docs/s5_5_preconditioning.md` に記録済み。
+- **スコープ運用・保留事項（2026-12-08 人間決定）**:
+  - 今後 S5 に関する追加作業が発生しても `S5.x` とはラベリングせず、**別作業として S10 以降に登録する**。
+  - 高速化タスクから波及した **S5.5 の次段作業（解析的 $J\cdot v$ による前処理強化等）は一旦保留**とし、S6.5 等への割当も現時点では行わない。
 
 ---
 
