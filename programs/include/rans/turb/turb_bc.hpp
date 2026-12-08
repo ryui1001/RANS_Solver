@@ -28,6 +28,11 @@ class TurbBc {
  public:
   virtual ~TurbBc() = default;
   virtual double face_value(double interior, double nu) const = 0;
+  // 壁距離依存 BC（SST の ω_wall = 60ν/(β_1 d^2) 等）向け拡張。
+  // 既定は既存 2 引数版へ委譲するため既存 BC は無変更で動作する。
+  virtual double face_value(double interior, double nu, double /*d_wall*/) const {
+    return face_value(interior, nu);
+  }
 };
 
 class TurbBcSet {
@@ -60,6 +65,28 @@ class TurbInletRatioBc final : public TurbBc {
 class TurbPreserveBc final : public TurbBc {
  public:
   double face_value(double interior, double nu) const override;
+};
+
+// 固定 Dirichlet 値 BC（SST の遠方・入口 k_inf / ω_inf 向け）。
+class TurbInletFixedBc final : public TurbBc {
+ public:
+  using TurbBc::face_value;
+  explicit TurbInletFixedBc(double value);
+  double face_value(double interior, double nu) const override;
+
+ private:
+  double value_;
+};
+
+// Menter (1994) SST 壁面 ω 境界条件: ω_wall = 60 ν / (β_1 d_1^2)（temp1sst.tex Eq.(36)）。
+class TurbWallOmegaBc final : public TurbBc {
+ public:
+  explicit TurbWallOmegaBc(double beta1 = 0.075);
+  double face_value(double interior, double nu) const override;
+  double face_value(double interior, double nu, double d_wall) const override;
+
+ private:
+  double beta1_;
 };
 
 }  // namespace rans

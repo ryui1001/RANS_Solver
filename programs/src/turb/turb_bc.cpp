@@ -57,4 +57,36 @@ double TurbInletRatioBc::face_value(double, double nu) const { return ratio_ * n
 
 double TurbPreserveBc::face_value(double interior, double) const { return interior; }
 
+TurbInletFixedBc::TurbInletFixedBc(double value) : value_(value) {
+  if (!std::isfinite(value) || value < 0.0) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "TurbInletFixedBc: value は有限かつ非負でなければならない",
+                      std::to_string(value));
+  }
+}
+
+double TurbInletFixedBc::face_value(double, double) const { return value_; }
+
+TurbWallOmegaBc::TurbWallOmegaBc(double beta1) : beta1_(beta1) {
+  if (!std::isfinite(beta1) || !(beta1 > 0.0)) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "TurbWallOmegaBc: beta1 は有限かつ正でなければならない",
+                      std::to_string(beta1));
+  }
+}
+
+double TurbWallOmegaBc::face_value(double, double) const {
+  throw SolverError(ErrCode::InvalidParameter,
+                    "TurbWallOmegaBc: 壁距離 d_wall を渡す 3 引数版を呼ぶ必要がある");
+}
+
+double TurbWallOmegaBc::face_value(double, double nu, double d_wall) const {
+  if (!std::isfinite(d_wall) || !(d_wall > 0.0)) {
+    throw SolverError(ErrCode::InvalidParameter,
+                      "TurbWallOmegaBc: d_wall は有限かつ正でなければならない",
+                      std::to_string(d_wall));
+  }
+  return 60.0 * nu / (beta1_ * d_wall * d_wall);
+}
+
 }  // namespace rans

@@ -11,7 +11,7 @@
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
-| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）。1〜5 章完了（5 章 close）、残は 5b・6〜8 章・非構造 v2 |
+| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）。1〜5 章・5b.1・6 章・7.1 完了、残は 5b.2 壁則精査・7.2〜8 章・非構造 v2 |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -138,7 +138,10 @@
 - bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
 - **完了済みの経緯**: 2.6（2026-11-22）で `mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）を実測解消し、壁距離の遠方クランプ修正と Gate 化まで完了。3.1〜3.5・4.1〜4.5 と 5 章の段階 1 も完了（上記各章節）。
 - **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（2026-11-24 再測も 130 passed / 3 failed）。
-- 3 章・4 章・5 章（段階 1）は完了し、5 章は 2026-11-24 に close。**次は新章 5b**。連成の停滞は平均流ソルバ側と特定済みで、上記「平均流の定常収束」で `--mean-solver newton`（LUSGS 予備進行 200 step 付き）という着手可能な手段を得た。5b.1（連成 MMS）と 5b.2（収束解の壁則）はこれを平均流に使って進め、入口 ν̂ の扱い（S̃ の壁近挙動）は収束解を測ってから判断する。壁距離の合否判定は曲壁 0.25・構造格子 1.0e-12・mindist 3 キー（verdict=pass）を実施済み。
+- 3 章・4 章・5 章（段階 1）・**5b.1（NS+SA 連成 MMS 3 格子測定）**・**6 章（k-ω SST 1994 SSTm 実装＋2 変数輸送＋BC）**・**7.1（`s6_sst_gate` 7/7 PASS）** が完了（2026-12-08、`ctest` **20/20 PASS**）。
+  - **5b.1**: `sa_coupled_mms_verification` で 32²/64²/128² 全格子が残差 8〜12 桁低下・クリップ 0・`results/S6/mms_coupled.json`（`verdict = "report_only"`）。64→128 の $p_{\mathrm{obs}}(L_2)$ は $\rho=1.211, u=1.400, v=1.297, T=1.194, \tilde\nu=0.968$（$\mu_t=0$ 比較で $u$ 77 倍・$T$ 2740 倍の差を確認、境界セル中心評価の $O(h)$ 誤差を要因として記録）。
+  - **5b.2**: 48×240・Newton・`--turb-inlet-ratio 30`・`--outer-iters 15` での平板壁則実測を実施（既定入口比 3 vs 30 の扱いは人間判断事項）。
+  - **SST**: `SstModel` + `ScalarTransport` 2 変数拡張 + `TurbWallOmegaBc` / `TurbInletFixedBc` + `flat_plate_main --turb sst` を実装し、`s6_sst_gate` 7/7 PASS・平板スモーク通過。次は 7.2（SST 連成 MMS）・7.3（SST 平板壁則）・8 章（SA⇔SST 交差検証）。
 
 ---
 

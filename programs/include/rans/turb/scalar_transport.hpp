@@ -92,6 +92,37 @@ class TransportSource {
   virtual void evaluate_terms(const TransportCellContext&, TransportSourceTerms&) const {}
 };
 
+// 2 変数乱流モデル（k-ω SST 等）向けのセル単位コンテキストと源項・拡散係数インタフェース。
+struct MultiTransportCellContext {
+  double phi[2] = {0.0, 0.0};
+  double d_wall = 0.0;
+  double nu = 0.0;
+  double mu_mol = 0.0;
+  double rho = 0.0;
+  double du_dx = 0.0;
+  double du_dy = 0.0;
+  double dv_dx = 0.0;
+  double dv_dy = 0.0;
+  double omega_vort = 0.0;              // 2D 渦度大きさ |∂v/∂x − ∂u/∂y|
+  double grad_phi0_dot_grad_phi1 = 0.0; // ∇k·∇ω
+  long long cell = -1;
+};
+
+struct MultiTransportCellResult {
+  double diffusivity[2] = {0.0, 0.0};  // 動的拡散係数 μ + σ_k μ_t, μ + σ_ω μ_t
+  double s_explicit[2] = {0.0, 0.0};   // 明示源項（単位体積あたり）
+  double d_implicit[2] = {0.0, 0.0};   // 陰化対角係数 Λ ≥ 0（破壊項・負の交差拡散）
+};
+
+class MultiTransportSource {
+ public:
+  virtual ~MultiTransportSource() = default;
+  virtual int n_scalars() const = 0;
+  virtual void evaluate_cell(const MultiTransportCellContext& ctx,
+                             MultiTransportCellResult& out) const = 0;
+  virtual double clip_floor(int scalar_idx) const = 0;
+};
+
 struct ScalarTransportSpec {
   double cfl = 5.0;
   // line_sweeps は削除済み（1 sweep 固定）。根拠は docs/s6_implementation.md の
@@ -109,10 +140,15 @@ class ScalarTransport {
               std::make_unique<ScalarVenkatakrishnanLimiter>()));
 
   void set_source(const TransportSource* src) { src_ = src; }
-  void set_bc(const TurbBcSet* bc) { bc_ = bc; }
+  void set_multi_source(const MultiTransportSource* src) { multi_src_ = src; }
+  void set_bc(const TurbBcSet* bc) {
+    bc_ = bc;
+    bc_per_scalar_[0] = bc;
+  }
+  void set_bc(int scalar_idx, const TurbBcSet* bc);
 
-  // 診断専用: 直近 step / 全 step 累計で ν̂ が 0 へクリップされたセル数と、
-  // クリップが 1 回でも発動した step 数。収束判定や系数値は読まない。
+  // 診断専用: 直近 step / 全 step 累計で下限へクリップされたセル数と、
+  // クリップが 1 回でも発動した step 数。収束判定や係数値は読まない。
   std::size_t clip_cells_last_step() const { return clip_cells_last_step_; }
   std::size_t clip_cells_total() const { return clip_cells_total_; }
   std::size_t clip_steps() const { return clip_steps_; }
@@ -125,12 +161,15 @@ class ScalarTransport {
 
   // 以下 2 つは診断・検証専用。製品の収束判定は residual_l2 のみが読む。
   // セル別残差（面流束の owner/neighbour 打消し込み・源項 V(Λφ−s) 込み）。
+  // scalar_idx は 2 変数（SST）時に 0=k, 1=ω を選択する（既定 0 で SA と後方互換）。
   std::vector<double> residual_cells(const TurbField& field,
                                      std::span<const Primitive> prim,
-                                     std::span<const double> mu_mol) const;
+                                     std::span<const double> mu_mol,
+                                     int scalar_idx = 0) const;
   // 境界面流束の符号付き合計。内部面は active=1 で寄与しない。
   double net_boundary_flux_sum(const TurbField& field, std::span<const Primitive> prim,
-                               std::span<const double> mu_mol) const;
+                               std::span<const double> mu_mol,
+                               int scalar_idx = 0) const;
 
   // 診断・検証専用（外部照合 2026-11-25 §6）: 1 セルの離散収支を項ごとに分けて返す。
   // convection / diffusion は面流束の正味「流出」（owner + / neighbour −active）、
@@ -180,10 +219,16 @@ class ScalarTransport {
                        std::span<const double> mu_mol) const;
   void prepare(const TurbField& field, std::span<const Primitive> prim,
                std::span<const double> mu_mol, const ScalarTransportSpec& spec) const;
+  void prepare_multi_fields(const TurbField& field, std::span<const Primitive> prim,
+                            std::span<const double> mu_mol) const;
+  void prepare_multi_scalar(int scalar_idx, const TurbField& field,
+                            std::span<const Primitive> prim,
+                            const ScalarTransportSpec& spec) const;
   // 陰行列 A = D − lower − upper のみを組み立てる（右辺は残差アクセサから得る）。
   // NOLINTBEGIN(bugprone-easily-swappable-parameters): lower/upper は前進・後退で別役割
   void assemble_system(std::vector<double>& diag, std::vector<std::vector<double>>& lower,
-                       std::vector<std::vector<double>>& upper);
+                       std::vector<std::vector<double>>& upper,
+                       std::span<const double> rho_weight = {});
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
   const Mesh& mesh_;
@@ -192,7 +237,9 @@ class ScalarTransport {
   [[maybe_unused]] const IdealGas& gas_;
   const WallDistanceField& dist_;
   const TransportSource* src_ = nullptr;
+  const MultiTransportSource* multi_src_ = nullptr;
   const TurbBcSet* bc_ = nullptr;  // nullptr または未登録 patch は preserve。
+  const TurbBcSet* bc_per_scalar_[2] = {nullptr, nullptr};
 
   LeastSquaresGradient grad_;
   ScalarLineSgs sgs_;
@@ -221,10 +268,15 @@ class ScalarTransport {
   mutable std::vector<double> nu_;
   mutable std::vector<double> omega_;
   mutable std::vector<double> grad_nu_;
+  mutable std::vector<double> grad_phi1_;
   mutable std::vector<double> grad_u_;
   mutable std::vector<double> grad_v_;
   mutable std::vector<double> s_src_;
   mutable std::vector<double> lam_src_;
+  mutable std::vector<double> multi_diff_[2];
+  mutable std::vector<double> multi_s_[2];
+  mutable std::vector<double> multi_lam_[2];
+  mutable std::vector<double> rho_buf_;
   // 面ごとの deferred correction ΔF = F2_conv − F1_conv（prepare() で 1 回計算）。
   mutable std::vector<double> face_conv_corr_;
   mutable std::vector<double> phi_L_;

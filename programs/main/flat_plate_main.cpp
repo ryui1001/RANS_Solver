@@ -69,6 +69,7 @@
 #include "rans/time/integrator_factory.hpp"
 #include "rans/turb/sa_model.hpp"
 #include "rans/turb/scalar_transport.hpp"
+#include "rans/turb/sst_model.hpp"
 #include "rans/turb/turb_bc.hpp"
 #include "rans/turb/turb_field.hpp"
 
@@ -611,6 +612,86 @@ int main(int argc, char** argv) {
              .final_residual_l2 = creport.mean_flow.final_residual_l2,
              .converged = creport.converged, .aborted = creport.mean_flow.aborted,
              .abort_detail = creport.mean_flow.abort_detail});
+    return creport.mean_flow.aborted ? 1 : 0;
+  }
+  if (turb_mode == "sst") {
+    WallDistance wd({.wall_patch_names = {"plate"}, .n_candidate_faces = 4});
+    const WallDistanceField& wf = wd.compute(mesh);
+
+    // TMR (temp1sst.tex Eq.(23)-(24)) と SA 入口 ν̂/ν との対応:
+    // ω_∞ = 5 U_∞ / L、μ_{t,∞}/μ_∞ = χ_∞ f_{v1}(χ_∞) より k_∞ = (μ_{t,∞}/μ_∞) ν_∞ ω_∞。
+    const double omega_inf = 5.0 * U_inf / 0.3048;
+    const double mut_ratio_inf = turb_inlet_ratio * SaModel::f_v1(turb_inlet_ratio);
+    const double k_inf = mut_ratio_inf * nu_inf * omega_inf;
+
+    TurbBcSet bc_k, bc_w;
+    bc_k.add("plate", std::make_unique<TurbWallZeroBc>());
+    bc_k.add("inflow", std::make_unique<TurbInletFixedBc>(k_inf));
+    bc_k.add("farfield", std::make_unique<TurbPreserveBc>());
+    bc_k.add("outflow", std::make_unique<TurbPreserveBc>());
+
+    bc_w.add("plate", std::make_unique<TurbWallOmegaBc>(SstModel::kBeta1));
+    bc_w.add("inflow", std::make_unique<TurbInletFixedBc>(omega_inf));
+    bc_w.add("farfield", std::make_unique<TurbPreserveBc>());
+    bc_w.add("outflow", std::make_unique<TurbPreserveBc>());
+
+    TurbField turb;
+    turb.resize(static_cast<std::size_t>(mesh.n_cells), 2);
+    std::fill(turb.scalar(0).begin(), turb.scalar(0).end(), k_inf);
+    std::fill(turb.scalar(1).begin(), turb.scalar(1).end(), omega_inf);
+
+    const double omega_floor = std::max(SstModel::kMinOmega, 0.01 * omega_inf);
+    EquationSystem eq(
+        std::make_unique<InviscidTerm>(make_recon(), make_flux()),
+        std::make_unique<ViscousTerm>(
+            std::make_unique<LeastSquaresGradient>(mesh), make_mol_visc(),
+            std::make_unique<SstModel>(turb, wf, omega_floor)),
+        nullptr, make_bcs(), std::make_unique<SteadyLocalTimeTerm>(cfl));
+    Solver sst_solver(mesh, gas, std::move(eq), make_time_integrator(mean_solver));
+
+    ScalarTransport transport(mesh, gas, wf);
+    const SstModel source(turb, wf, omega_floor);
+    transport.set_multi_source(&source);
+    transport.set_bc(0, &bc_k);
+    transport.set_bc(1, &bc_w);
+    CoupledSolver coupled(sst_solver, transport);
+
+    StateField states = make_uniform_field(
+        mesh.n_cells,
+        gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
+    run_warm_up(states);
+
+    const CoupledReport creport = coupled.run(
+        states, turb, {.max_steps = steps, .residual_tol = 1e-8},
+        OuterControl{.max_outer = max_outer, .transport_rel_tol = 1e-3,
+                     .transport_steps_per_outer = transport_steps_per_outer,
+                     .residual_probe = residual_probe});
+    const double final_transport =
+        creport.transport_l2.empty() ? std::numeric_limits<double>::quiet_NaN()
+                                     : creport.transport_l2.back();
+    const ViscousTerm* viscous = sst_solver.equation().viscous();
+    double mu_t_ratio_max = 0.0;
+    if (viscous && !viscous->mu_t().empty()) {
+      for (std::size_t c = 0; c < viscous->mu_t().size(); ++c) {
+        if (viscous->mu_mol()[c] > 0.0) {
+          mu_t_ratio_max = std::max(mu_t_ratio_max, viscous->mu_t()[c] / viscous->mu_mol()[c]);
+        }
+      }
+    }
+    const auto k_mm = std::minmax_element(turb.scalar(0).begin(), turb.scalar(0).end());
+    const auto w_mm = std::minmax_element(turb.scalar(1).begin(), turb.scalar(1).end());
+    std::cout << std::setprecision(8)
+              << "flat_plate_main: nx=" << nx << " ny=" << ny
+              << " turb=sst mean_solver=" << mean_solver
+              << warm_tag() << " outer_iterations=" << creport.outer_iterations
+              << " transport_l2=" << final_transport
+              << " converged=" << (creport.converged ? "true" : "false")
+              << " mean_steps=" << creport.mean_flow.steps
+              << " mean_final_res=" << creport.mean_flow.final_residual_l2
+              << " clip_total=" << transport.clip_cells_total()
+              << " mu_t_ratio_max=" << mu_t_ratio_max
+              << " k=[" << *k_mm.first << "," << *k_mm.second << "]"
+              << " w=[" << *w_mm.first << "," << *w_mm.second << "]\n";
     return creport.mean_flow.aborted ? 1 : 0;
   }
   if (turb_mode != "laminar") {

@@ -2453,3 +2453,49 @@ done
 （`--field-out` の `.rsfld` を読む）と `walllaw_eval.py`（`--wall-law-out` の CSV を読む）で、
 参照式は δ_99 = 5.0√(νx/U)、cf = 0.664/√Re_x、対数則 u+ = ln(y+)/0.41 + 5。
 両スクリプトは作業用ディレクトリのものでリポジトリには入れていない。
+
+---
+
+## 5b.1 NS + SA 連成 MMS の実装と 3 格子実測（2026-12-08）
+
+### 実装概要
+- 設計 `docs/superpowers/specs/2026-11-25-s6-5b-coupled-mms-design.md` に従い、`programs/tests/verification/sa_coupled_mms_verification.cpp` を新設し、ctest に `sa_coupled_mms_verification_quick`（16²/32²）を登録した。
+- 多項式製造解（$[0,1]^2$、無次元ガス $\gamma=1.4, R=1.0, Pr=0.72, \mu_{\mathrm{mol}}=0.004$、$\psi = 0.15(x^3+y^3) + 0.12 x^2 y^2 - 0.25(x+y)$ により $\nabla\cdot\mathbf{u}=0$ かつ $u,v$ 符号反転、$\rho, T$ は 2 次多項式、$\tilde\nu$ は段階 1 同形）で $\mu_t/\mu_{\mathrm{mol}} \in [24, 50]$ とし、$\mu_t/\kappa_t$ のフィードバックを強く効かせた。
+- 解析源項は有限差分と照合し `analytic_source_fd_err = 2.99286e-10`（機械精度水準）を確認。境界はテスト局所 `MmsDirichletBc` と `ShiftDirichletBc`（製品コード不変）。進行は製品経路 `Solver` + `make_time_integrator("newton")` + `ScalarTransport` + `CoupledSolver`。
+
+### 3 格子実測（`results/S6/mms_coupled.json`・`verdict = "report_only"`）
+
+| 格子 | 外側 | mean_res（初→終） | turb_res（初→終） | clip | $E_{L2}(\rho)$ | $E_{L2}(u)$ | $E_{L2}(v)$ | $E_{L2}(T)$ | $E_{L2}(\tilde\nu)$ |
+|---|---|---|---|---|---|---|---|---|---|
+| 32² | 8 | 24.54 → 5.68e-10 | 5.85e-2 → 1.98e-11 | 0 | 1.926e-3 | 7.392e-4 | 3.076e-4 | 3.325e-5 | 1.740e-4 |
+| 64² | 10 | 67.12 → 1.24e-12 | 6.08e-2 → 3.88e-14 | 0 | 8.226e-4 | 2.629e-4 | 1.115e-4 | 1.141e-5 | 8.976e-5 |
+| 128² | 10 | 186.6 → 1.33e-08 | 6.53e-2 → 6.63e-10 | 0 | 3.553e-4 | 9.961e-5 | 4.537e-5 | 4.989e-6 | 4.590e-5 |
+
+- 観測収束次数 $p_{\mathrm{obs}}$（全セル $L_2$ / 内部 2 層除外 $L_{2,\mathrm{int}}$）:
+  - 32→64: $\rho = 1.227 / 0.972$, $u = 1.492 / 1.507$, $v = 1.464 / 1.405$, $T = 1.542 / 1.328$, $\tilde\nu = 0.955 / 0.749$
+  - 64→128: $\rho = 1.211 / 0.869$, $u = 1.400 / 1.415$, $v = 1.297 / 1.282$, $T = 1.194 / 1.112$, $\tilde\nu = 0.968 / 0.860$
+- 自己検証（$\mu_t = 0$ `LaminarModel` 比較・32²）: $E_{L2}(u) = 0.0568$（連成 $7.39\times10^{-4}$ の 77 倍）、$E_{L2}(T) = 0.0911$（連成 $3.32\times10^{-5}$ の 2740 倍）で $\mu_t/\kappa_t$ 経路の有効性を確認。反復感度（32² 2 倍反復）は `3.59e-9 <= 0.01`。
+- 次数低下の要因切り分け（設計 §7 に沿う記録）:
+  1. `ScalarTransport::prepare` は境界面で `neighbour = owner` のため、`rho_f, u_f, v_f` が面中心ではなくオーナーセル中心（境界から $h/2$ 内側）で評価される。段階 1 では $\rho$ 一定・$u=u(y)$・$v=v(x)$ で境界法線速度が面と一致していたため顕在化しなかったが、連成 MMS の空間変動 $(\rho, u, v)$ で $O(h)$ の境界質量流束誤差が現れ $p_{\mathrm{obs}}(\tilde\nu) \approx 0.97$ となる。
+  2. 平均流 `MmsDirichletBc::apply_inviscid` の左側状態がセル中心値 `states[own]` のため境界面リーマン散逸に $O(h)$ 誤差が生じ、平均流 4 変数の次数を 1.2〜1.5 へ引き下げている。
+
+---
+
+## 6 章・7.1 $k$-$\omega$ SST 実装と `s6_sst_gate`（2026-12-08）
+
+### 実装構成（Menter 1994 / TMR 命名 SSTm・`temp1sst.tex` Eq.(1)〜(39)）
+- **`SstModel`**（`programs/include/rans/turb/sst_model.hpp`, `programs/src/turb/sst_model.cpp`）: `TurbulenceModel` と `MultiTransportSource` の両方を実装。
+  - 定数: $\sigma_{k1}=0.85, \sigma_{\omega 1}=0.5, \beta_1=0.075, \sigma_{k2}=1.0, \sigma_{\omega 2}=0.856, \beta_2=0.0828, \beta^*=0.09, \kappa=0.41, a_1=0.31, Pr_t=0.90$、$\gamma_i = \beta_i/\beta^* - \sigma_{\omega i}\kappa^2/\sqrt{\beta^*}$、生成項リミッタ係数 20、$\mathrm{CD}_{k\omega}$ 下限 $10^{-20}$。
+  - 閉包: $\mu_t = \rho a_1 k / \max(a_1\omega, \Omega F_2)$、$\kappa_t = c_p \mu_t / Pr_t$。壁距離 `WallDistanceField` を構築時に全定義検査して $F_1/F_2$ へ接続。
+  - 生成項: TMR SSTm 規約に従い粘性せん断生成 $P = \mu_t[2 S_{ij}S_{ij} - \frac{2}{3}(\nabla\cdot\mathbf{u})^2]$ を 20 倍リミッタ $\tilde P_k = \min(P, 20\beta^*\rho\omega k)$ で制限し、$\omega$ 生成 $(\gamma/\nu_t)\tilde P_k = \gamma\rho\min(2 S_{ij}S_{ij}-\frac{2}{3}(\nabla\cdot\mathbf{u})^2,\; p_{\mathrm{cap}}/\mu_t)$ とすることで、圧縮域（$\nabla\cdot\mathbf{u}<0$）や微小 $\mu_t$ での $1/\mu_t$ 発散を防止。
+  - 陰線形化: $k$ 破壊 $\Lambda_k = \beta^*\rho\omega$、$\omega$ 破壊＋負の交差拡散 $\Lambda_\omega = \beta\rho\omega + \max(-\mathrm{CD}, 0)/\omega$。増分量 LU-SGS の対角へは $\omega$ 破壊の厳密ヤコビアン $\partial(\beta\rho\omega^2)/\partial\omega = 2\beta\rho\omega$ に合わせて $2V\Lambda$ を加え、不動点 $R=0$ を変えずに過渡負値オーバーシュートを抑制。
+  - 下限クリップ（1 種のみ）: $k \ge 0$、$\omega \ge \omega_{\mathrm{floor}}$（既定 `kMinOmega = 1e-10`、実スケール平板では $0.01\omega_\infty$ を指定して $1/\omega$ 交差拡散発散を防止）。
+- **2 変数輸送拡張**（`scalar_transport.{hpp,cpp}`, `turb_bc.{hpp,cpp}`, `coupled_solver.cpp`）:
+  - `MultiTransportSource` と `set_multi_source` / `set_bc(scalar_idx, bc)` を追加。既存の 1 変数 SA 経路は一切変更せずビット一致を維持。
+  - `TurbInletFixedBc(value)` と `TurbWallOmegaBc(beta1)`（$\omega_{\mathrm{wall}} = 60\nu/(\beta_1 d_1^2)$、`temp1sst.tex` Eq.(36)）を追加。
+  - `CoupledSolver` は 2 変数時に $k, \omega$ 残差のユークリッド合成を `transport_l2` に記録（1 変数 SA は `current[0]` とビット一致）。
+- **入口条件の SA との対応（Task 6.4）**:
+  - `flat_plate_main --turb sst` では TMR Eq.(23)-(24) に従い $\omega_\infty = 5 U_\infty / L$ とし、SA の入口渦粘性比 $\mu_{t,\infty}/\mu_\infty = \chi_\infty f_{v1}(\chi_\infty)$ に一致するよう $k_\infty = (\mu_{t,\infty}/\mu_\infty)\nu_\infty\omega_\infty$ と定義。
+- **統合 Gate `s6_sst_gate`**（`programs/tests/gates/s6_sst_gate.cpp`・ctest 登録済）:
+  - 7 ケース ALL PASS（Golden 定数・$F_1/F_2$/Bradshaw 制限、不正入力・未定義壁距離拒否、均一流適合性と閉包、生成項 20 倍リミッタと交差拡散符号別陰化、下限クリップと BC、$k\cdot\omega$ 両式の保存則収支の機械精度一致、NS+SST 連成スモーク）。
+  - `flat_plate_main --turb sst --nx 32 --ny 24 --steps 20 --outer-iters 5` 実機スモーク: exit 0、`transport_l2=96.29`、全場有限（$k\in[8.20\times10^{-7}, 2.66\times10^{-3}]$、$\omega\in[426.2, 2.93\times10^5]$、$\mu_t/\mu_{\max}=0.212$）。

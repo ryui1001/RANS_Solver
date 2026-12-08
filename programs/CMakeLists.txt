@@ -93,6 +93,7 @@ add_library(rans_solver_lib STATIC
   src/turb/scalar_reconstructor.cpp
   src/turb/scalar_transport.cpp
   src/turb/sa_model.cpp
+  src/turb/sst_model.cpp
   src/turb/turb_bc.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
@@ -124,7 +125,7 @@ target_link_libraries(rmesh_field_dump PRIVATE rans_solver_lib)
 # ---------------------------------------------------------------------------
 enable_testing()
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate s6_scalar_recon_gate s6_unstructured_recon_gate s6_mean_solver_gate)
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate s6_sst_gate s6_scalar_recon_gate s6_unstructured_recon_gate s6_mean_solver_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})
@@ -134,7 +135,7 @@ endforeach()
 # ---------------------------------------------------------------------------
 # Numerical Verification Drivers (tests/verification/)
 # ---------------------------------------------------------------------------
-foreach(verif_name euler_verification navier_mms_verification navier_identity_verification navier_cases_verification sa_mms_verification sa_laminar_limit_verification)
+foreach(verif_name euler_verification navier_mms_verification navier_identity_verification navier_cases_verification sa_mms_verification sa_laminar_limit_verification sa_coupled_mms_verification)
   add_executable(${verif_name} tests/verification/${verif_name}.cpp)
   target_link_libraries(${verif_name} PRIVATE rans_solver_lib)
 endforeach()
@@ -157,6 +158,8 @@ add_test(NAME sa_mms_verification_quick COMMAND sa_mms_verification --quick)
 set_tests_properties(sa_mms_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME sa_laminar_limit_verification_quick COMMAND sa_laminar_limit_verification --quick)
 set_tests_properties(sa_laminar_limit_verification_quick PROPERTIES LABELS "verification")
+add_test(NAME sa_coupled_mms_verification_quick COMMAND sa_coupled_mms_verification --quick)
+set_tests_properties(sa_coupled_mms_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME blasius_verification_quick COMMAND blasius_verification --quick)
 set_tests_properties(blasius_verification_quick PROPERTIES LABELS "verification")
 

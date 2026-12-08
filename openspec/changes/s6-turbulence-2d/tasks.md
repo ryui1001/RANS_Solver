@@ -120,22 +120,28 @@
 - 5b で使う平均流の進行部品は `flat_plate_main --mean-solver newton`(`--nk-warm` 既定 200 の LUSGS 予備進行が必須。
   予備進行なしは一様初期状態から線探索が全 step を却下して凍結する)。入口 ν̂ の壁面方向の扱いは収束解を測ってから判断する。
 
-- [ ] 5b.1 NS+SA 連成の MMS を設計・実装する(壁を含まない Dirichlet 囲い、既知の製造源を与える)。3 格子系列で空間次数を測定する
-  - 5 章 5.1 からの移設(2026-11-24)。実装済みは**速度場を凍結した段階 1**のみで、32/64/128 格子の `p_obs` L2 = 2.0007427 / L∞ = 2.0048131(承認値 `tol_p = 0.05` に対し偏差 0.00074 / 0.00481、クリップ全 0、`verdict = pass`)。$\mu_t$ のフィードバックを含む連成系の空間次数は未測定(`docs/s6_implementation.md` 5.15.1・5.15.2)
+- [x] 5b.1 NS+SA 連成の MMS を設計・実装する(壁を含まない Dirichlet 囲い、既知の製造源を与える)。3 格子系列で空間次数を測定する
+  - 完了 2026-12-08: `sa_coupled_mms_verification.cpp` を新設し ctest に `sa_coupled_mms_verification_quick` を登録。32²/64²/128² 全格子で残差 8〜12 桁低下・クリップ 0・`analytic_source_fd_err = 2.99e-10`。`results/S6/mms_coupled.json`（`verdict = "report_only"`）に記録。64→128 の $p_{\mathrm{obs}}(L_2)$ は $\rho=1.211, u=1.400, v=1.297, T=1.194, \tilde\nu=0.968$。$\mu_t=0$ 自己検証で $u$ 誤差 77 倍・$T$ 誤差 2740 倍の変化を確認。次数低下の要因（`ScalarTransport` 境界面 `mdot` と `MmsDirichletBc` のセル中心評価による $O(h)$ 境界誤差）を `docs/s6_implementation.md` 5b.1 節に記録。
 - [ ] 5b.2 ZPG 平板で $u^+$–$y^+$ 分布と $\tilde\nu$ 分布を取得し、対数則適合と壁第一点 $y^+ \le 1$ を記録する(参照は knowledge 001/002 の図表、定性一致まで)
   - 5 章 5.3 からの移設(2026-11-24)。分布の取得と壁第一点 y+ = 0.293〜0.777(全実行 ≤1)の記録、`u_tau = sqrt(tau_t/rho)` の裏取り(1 次壁面勾配比 0.999〜1.000)は完了した。しかし壁則は**定性不一致(pass ではない)**で対数領域が無く、連成も未収束(`converged=false`・残差比 0.60〜0.97)。ν̂ が境界層で平衡値に育たない件は 2026-11-25 の項別収支で機序を特定した(ν̂/(u_tau·d) が y+=0.5 の 0.393 から y+=1002 で 0.0030 に減り、χ は y+>30 で入口値 3 に張り付く)。**初版が根拠にした「μ_t/μ ≤ 1e-3」は次元付き Pa·s を比と誤読した 2 桁の誤記**で、実測は 0.32〜2.57(訂正は `docs/s6_implementation.md` 5.16 節)。収束解での検証には製品変更が必要(`docs/s6_implementation.md` 5.15.4)
 
 ## 6. k-ω SST 実装(C1)
 
-- [ ] 6.1 $k$ と $\omega$ の輸送 2 本 + 交差拡散項 + F1/F2 ブレンディングを実装する(出典は 1.4 で登録した文献。定数は 2003 訂正版に揃える)
-- [ ] 6.2 低 Reynolds 数修正と $\omega$ 壁境界($\omega = 60\nu/(\beta_0 d^2)$ 形)を実装する。壁関数は入れない
-- [ ] 6.3 $k$, $\omega$ の下限クランプを 1 種類だけ実装し、負値が解へ伝播しないことを確認する
-- [ ] 6.4 $k_\infty$, $\omega_\infty$ の入口条件の定義を決定し、SA の入口条件との対応関係を `docs/s6_implementation.md` に記録する(設計書 D6/D7 の未決事項の解消)
-- [ ] 6.5 SST の閉包 map($F_1$ 経由の渦粘性・乱流熱伝導率)を 2 章の壁距離と接続する
+- [x] 6.1 $k$ と $\omega$ の輸送 2 本 + 交差拡散項 + F1/F2 ブレンディングを実装する(出典は 1.4 で登録した文献。本番既定は承認済み Menter 1994 SSTm・`temp1sst.tex` Eq.(1)〜(39))
+  - 完了 2026-12-08: `SstModel`（`sst_model.{hpp,cpp}`）と `ScalarTransport` 2 変数輸送（`MultiTransportSource` / `set_multi_source` / `set_bc(scalar_idx)`）を実装。既存の 1 変数 SA 経路は不変。
+- [x] 6.2 低 Reynolds 数修正と $\omega$ 壁境界($\omega = 60\nu/(\beta_1 d^2)$ 形)を実装する。壁関数は入れない
+  - 完了 2026-12-08: `TurbWallOmegaBc(beta1=0.075)` と `TurbWallZeroBc`（$k_{\mathrm{wall}}=0$）を実装し、壁関数は未導入。
+- [x] 6.3 $k$, $\omega$ の下限クランプを 1 種類だけ実装し、負値が解へ伝播しないことを確認する
+  - 完了 2026-12-08: `TurbField::clip_min` 1 種のみ（$k\ge 0$, $\omega\ge \omega_{\mathrm{floor}}$）。`s6_sst_gate` の `sst_clip_and_bcs` で検査。
+- [x] 6.4 $k_\infty$, $\omega_\infty$ の入口条件の定義を決定し、SA の入口条件との対応関係を `docs/s6_implementation.md` に記録する(設計書 D6/D7 の未決事項の解消)
+  - 完了 2026-12-08: `TurbInletFixedBc` を追加し、`flat_plate_main --turb sst` で $\omega_\infty = 5 U_\infty / L$、$k_\infty = (\chi_\infty f_{v1}(\chi_\infty))\nu_\infty\omega_\infty$ として SA 入口渦粘性比との対応を `docs/s6_implementation.md` に記録。
+- [x] 6.5 SST の閉包 map($F_1/F_2$ 経由の渦粘性・乱流熱伝導率)を 2 章の壁距離と接続する
+  - 完了 2026-12-08: `SstModel::compute_eddy_viscosity` が `WallDistanceField`（構築時全定義検査）と 2D 渦度 $\Omega$ から $F_2 \to \mu_t \to \kappa_t = c_p\mu_t/Pr_t$ を計算。
 
 ## 7. k-ω SST の 2D 検証(C2)
 
-- [ ] 7.1 `s6_sst_gate` を 1 本追加する(conformability、有限性、異常値検知、保存則収支)
+- [x] 7.1 `s6_sst_gate` を 1 本追加する(conformability、有限性、異常値検知、保存則収支)
+  - 完了 2026-12-08: `programs/tests/gates/s6_sst_gate.cpp`（7 ケース ALL PASS、ctest 登録済、`results/S6/s6_sst_gate.json`）。$k, \omega$ 両式の保存則収支を機械精度で確認、`flat_plate_main --turb sst` 実機スモーク通過。
 - [ ] 7.2 NS+k+ω 連成の MMS を 3 格子系列で実施し、設計次数を測定する
 - [ ] 7.3 ZPG 平板で SST の $u^+$–$y^+$ 分布と壁則適合を測定する(SA と同一格子・同一条件)
 - [ ] 7.4 検証結果を `results/S6/` へ保存し、再現コマンドを記録する

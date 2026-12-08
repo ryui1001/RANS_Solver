@@ -85,7 +85,15 @@ CoupledReport CoupledSolver::run(StateField& states, TurbField& field,
     }
 
     const std::vector<double> current = transport_.residual_l2(field, prim_, mu_mol);
-    const double current_l2 = current.front();  // スカラー 0（ν̂）を収束指標とする。
+    // 1 スカラー（SA）は current[0] とビット一致、2 スカラー（SST）はユークリッド合成。
+    double current_l2 = 0.0;
+    if (current.size() == 1) {
+      current_l2 = current[0];
+    } else {
+      double sq = 0.0;
+      for (double v : current) sq += v * v;
+      current_l2 = std::sqrt(sq);
+    }
     report.transport_l2.push_back(current_l2);
     report.outer_iterations = iteration;
 
