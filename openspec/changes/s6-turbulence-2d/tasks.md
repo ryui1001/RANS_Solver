@@ -122,8 +122,8 @@
 
 - [x] 5b.1 NS+SA 連成の MMS を設計・実装する(壁を含まない Dirichlet 囲い、既知の製造源を与える)。3 格子系列で空間次数を測定する
   - 完了 2026-12-08: `sa_coupled_mms_verification.cpp` を新設し ctest に `sa_coupled_mms_verification_quick` を登録。32²/64²/128² 全格子で残差 8〜12 桁低下・クリップ 0・`analytic_source_fd_err = 2.99e-10`。`results/S6/mms_coupled.json`（`verdict = "report_only"`）に記録。64→128 の $p_{\mathrm{obs}}(L_2)$ は $\rho=1.211, u=1.400, v=1.297, T=1.194, \tilde\nu=0.968$。$\mu_t=0$ 自己検証で $u$ 誤差 77 倍・$T$ 誤差 2740 倍の変化を確認。次数低下の要因（`ScalarTransport` 境界面 `mdot` と `MmsDirichletBc` のセル中心評価による $O(h)$ 境界誤差）を `docs/s6_implementation.md` 5b.1 節に記録。
-- [ ] 5b.2 ZPG 平板で $u^+$–$y^+$ 分布と $\tilde\nu$ 分布を取得し、対数則適合と壁第一点 $y^+ \le 1$ を記録する(参照は knowledge 001/002 の図表、定性一致まで)
-  - 5 章 5.3 からの移設(2026-11-24)。分布の取得と壁第一点 y+ = 0.293〜0.777(全実行 ≤1)の記録、`u_tau = sqrt(tau_t/rho)` の裏取り(1 次壁面勾配比 0.999〜1.000)は完了した。しかし壁則は**定性不一致(pass ではない)**で対数領域が無く、連成も未収束(`converged=false`・残差比 0.60〜0.97)。ν̂ が境界層で平衡値に育たない件は 2026-11-25 の項別収支で機序を特定した(ν̂/(u_tau·d) が y+=0.5 の 0.393 から y+=1002 で 0.0030 に減り、χ は y+>30 で入口値 3 に張り付く)。**初版が根拠にした「μ_t/μ ≤ 1e-3」は次元付き Pa·s を比と誤読した 2 桁の誤記**で、実測は 0.32〜2.57(訂正は `docs/s6_implementation.md` 5.16 節)。収束解での検証には製品変更が必要(`docs/s6_implementation.md` 5.15.4)
+- [x] 5b.2 ZPG 平板で $u^+$–$y^+$ 分布と $\tilde\nu$ 分布を取得し、対数則適合と壁第一点 $y^+ \le 1$ を記録する(参照は knowledge 001/002 の図表、定性一致まで)
+  - 完了 2026-12-09: 48×240・Newton・`--outer-iters 15 --steps 80 --transport-steps 40 --turb-inlet-ratio 30` で実行（`results/S6/wall_law_5b2/sa48x240_r30_o15.{csv,json}`・`summary.json`）。平均流残差 46708→0.0487（約 6 桁低下）、全断面 $y^+_{\min} \in [0.665, 0.880] \le 1$。$x=0.2928$（$Re_x=7.57\times10^5$）で粘性底層 $|u^+/y^+-1|\le 0.0072$、内対数層（$30\le y^+\le 150$）は $y^+=30.1/59.5/119.6$ で対数則差 $+0.042/+0.168/+0.473$（見かけの $\kappa=0.353$、最大偏差 $0.715$）、$\tilde\nu/(u_\tau d)=0.409\to 0.389\approx \kappa=0.41$、$C_f=3.629\times10^{-3}$（Schlichting $3.950\times10^{-3}$ の約 8 % 差・層流の 4.8 倍）で定性一致を確認。$y^+>200$ は低 $Re_x$ の Coles 伴流により上昇（$30\le y^+\le 300$ で $\kappa=0.306$）。入口比既定 3.0 は不変とし、低 Re（$Re_L=7.88\times10^5$）の $f_{t2}$ 込み SA では比 30 が乱流枝トリガに必要である旨を `docs/s6_implementation.md` 5b.2 節に記録。
 
 ## 6. k-ω SST 実装(C1)
 
