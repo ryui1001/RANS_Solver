@@ -402,6 +402,8 @@ int main(int argc, char** argv) {
   outer.transport_rel_tol = 1e-3;
   outer.transport_steps_per_outer = transport_steps;
   outer.transport_spec.cfl = turb_cfl;
+  outer.transport_spec.line_implicit = true;
+  outer.transport_spec.line_implicit_sweeps = 2;
 
   const CoupledReport rep =
       coupled.run(states, turb, {.max_steps = steps, .residual_tol = 1e-8}, outer);

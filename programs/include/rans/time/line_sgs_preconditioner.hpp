@@ -6,11 +6,13 @@
 //    - class rans::LineSgsPreconditioner : BlockJacobiPreconditioner
 //    - (D_x + L_x) D_x^{-1} (D_x + U_x) x = rhs, D_x = 壁法線 5x5 ブロック三重対角行列
 //    - PrecondOptions.nsweeps > 1 で同スイープの対称 GS 反復へ一般化（既定 1＝従来動作）
-//    - 構造格子次元 (nx, ny) 時は Line-SGS 適用、非構造格子時は 5x5 Block Jacobi へフォールバック
+//    - 構造格子および壁法線鎖を抽出できる非構造格子（曲壁・段差マルチブロック等）で
+//      Line-SGS を適用、鎖検出不能時（O グリッド・任意非構造）は 5x5 Block Jacobi へフォールバック
 //    - set_parallel_columns(true)（既定 false・opt-in）: 列ごとの build 分解と
 //      非 streamwise apply を列単位並列化。列間独立なのでスレッド数非依存・ビット一致
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.2, §6.2, §7.1
+//    - docs/superpowers/specs/2026-11-26-unstructured-mesh-support-design.md §6.5, §7.5
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.5
 // ============================================================================
 #include <array>
@@ -76,6 +78,13 @@ class LineSgsPreconditioner final : public BlockJacobiPreconditioner {
   int nx_ = 0;
   int ny_ = 0;
   bool structured_ok_ = false;
+  bool uniform_x_fast_ = false;  // 構造 x-fast 矩形格子なら既存 stride 直接経路を使用
+
+  // 非構造 v2 壁法線鎖 CSR（列 i のセルは col_cells_[col_offsets_[i] .. col_offsets_[i+1])）
+  std::vector<int> col_offsets_;
+  std::vector<long long> col_cells_;
+  std::vector<int> cell_col_;
+  std::vector<int> cell_y_slot_;
 
   std::vector<LineEdge> y_minus_, y_plus_, x_minus_, x_plus_;
   std::vector<M5> line_K_, line_U_, line_Bp_inv_;

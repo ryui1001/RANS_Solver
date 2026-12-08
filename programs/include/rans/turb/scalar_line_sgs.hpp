@@ -40,9 +40,25 @@ class ScalarLineSgs {
              const std::vector<std::vector<double>>& upper,
              std::span<double> x, int sweeps) const;
 
+  // 壁法線ライン陰解法（増分量形スカラー三重対角 Thomas + 列対称 Gauss-Seidel）。
+  // 壁法線鎖を抽出できない格子では solve(..., 1) へフォールバック。
+  void solve_line(std::span<const double> diag, std::span<const double> residual,
+                  const std::vector<std::vector<double>>& lower,
+                  const std::vector<std::vector<double>>& upper,
+                  std::span<double> x, int sweeps = 2) const;
+
+  bool has_wall_normal_lines() const { return line_ok_; }
+  int num_lines() const { return n_cols_; }
+
  private:
   long long n_cells_ = 0;
   std::vector<LsStencil> stencils_;
+  bool line_ok_ = false;
+  int n_cols_ = 0;
+  std::vector<int> col_offsets_;
+  std::vector<long long> col_cells_;
+  std::vector<int> y_minus_k_;
+  std::vector<int> y_plus_k_;
 };
 
 }  // namespace rans

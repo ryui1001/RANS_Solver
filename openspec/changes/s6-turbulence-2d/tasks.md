@@ -161,6 +161,7 @@
   - 完了 2026-12-09: `docs/s6_implementation.md` 7.3〜8.5 節および `STATUS.md` を最新実測値へ更新。`ctest` **21/21 PASS**。
 - [x] 8.5 2D 検証の機械判定を `results/S6/acceptance.json` へ出力する(criteria 未承認の項目は skip とし、pass にしない)
   - 完了 2026-12-09: `results/S6/acceptance.json` 生成（**6 PASS / 0 FAIL / 5 SKIP**、`all_required_pass = false`, `s6_pass_claimable = false`）。未承認キー・単一粗格子・未収束ベンチマークはすべて正直に `skip` として記録。
+  - 追補 2026-12-09（非構造格子対応 v2 ＋ スカラー壁法線ライン陰解法による再測定完了）: `LineSgsPreconditioner` 壁法線鎖 CSR 化と `ScalarLineSgs::solve_line` を実装（`s6_unstructured_recon_gate` 13/13 PASS、`ctest` 21/21 PASS）。再測定により SST 48×240 平板は `transport_l2` 260 倍低下・$C_f=3.818\times 10^{-3}$（Schlichting 差 3.3%・SA 差 5.2%・対数層平均偏差 `+0.022`）へ到達、`bump2d` は $C_D$ 20〜28% 改善・SA⇔SST 差 2.6% へ収束、`backstep2d` は SA `x/H=2.652` / SST `x/H=2.684` で剥離再付着渦を初検出（詳細 `docs/s6_implementation.md` 8.6 節）。
 
 ## Workflow follow-up
 

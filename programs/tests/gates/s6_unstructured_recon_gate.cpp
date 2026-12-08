@@ -27,12 +27,15 @@
 
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/mesh/unstructured_builder.hpp"
 #include "rans/recon/recon_factory.hpp"
 #include "rans/recon/reconstructor.hpp"
 #include "rans/recon/slope_limiter.hpp"
+#include "rans/time/line_sgs_preconditioner.hpp"
+#include "rans/turb/scalar_line_sgs.hpp"
 
 namespace {
 std::vector<std::string> g_cases;
@@ -292,6 +295,73 @@ int main(int argc, char** argv) {
         }
         report("muscl_uniform_face_exact");
       }
+    }
+
+    // 5. 非構造 v2: 壁法線鎖 Line-SGS（平均流 + スカラー三重対角陰緩和）。
+    {
+      const IdealGas gas(1.4, 287.05, 0.72);
+      const Mesh curved = make_hex_grid(3, 3, 0.2, 0.1);
+      GATE_CHECK(!curved.structured);
+      const UniformField uf = make_uniform_field(curved, gas);
+      LineSgsPreconditioner pre;
+      pre.build(curved, gas, uf.states, uf.prim, nullptr, nullptr, 1.0);
+      GATE_CHECK(std::string(pre.scheme_name()) != "block_jacobi_fallback");
+      GATE_CHECK(pre.inferred_nx() == 3 && pre.inferred_ny() == 3);
+      std::vector<double> rhs(static_cast<std::size_t>(curved.n_cells) * 5, 1.0);
+      std::vector<double> out;
+      pre.apply_raw(rhs, out);
+      GATE_CHECK(out.size() == rhs.size());
+      double norm = 0.0;
+      for (double v : out) {
+        GATE_CHECK(std::isfinite(v));
+        norm += v * v;
+      }
+      GATE_CHECK(norm > 0.0);
+      report("line_sgs_v2_curved_unstructured");
+
+      // スカラー壁法線三重対角ライン陰解法（剛性 1e8 で 1 sweep 厳密解＋残差零不動点）。
+      ScalarLineSgs sline(curved);
+      GATE_CHECK(sline.has_wall_normal_lines() && sline.num_lines() == 3);
+      const std::size_t nc = static_cast<std::size_t>(curved.n_cells);
+      const std::vector<LsStencil> sts = build_ls_stencils(curved);
+      std::vector<double> diag(nc, 1.0e8);
+      std::vector<double> res(nc, 0.0);
+      std::vector<std::vector<double>> lower(nc), upper(nc);
+      for (std::size_t c = 0; c < nc; ++c) {
+        lower[c].assign(sts[c].neighbours.size(), 0.0);
+        upper[c].assign(sts[c].neighbours.size(), 0.0);
+        res[c] = 1.0 + 0.5 * static_cast<double>(c);
+        // 壁法線隣接のみ強い結合（1e7）を入れて 1D 三重対角厳密解を検査。
+        for (std::size_t k = 0; k < sts[c].neighbours.size(); ++k) {
+          const long long nb = sts[c].neighbours[k];
+          const double dx = std::fabs(curved.cell_centroid[3 * static_cast<std::size_t>(nb)] -
+                                      curved.cell_centroid[3 * c]);
+          const double dy = std::fabs(curved.cell_centroid[3 * static_cast<std::size_t>(nb) + 1] -
+                                      curved.cell_centroid[3 * c + 1]);
+          if (dy > dx) {
+            if (nb < static_cast<long long>(c)) lower[c][k] = 1.0e7;
+            else upper[c][k] = 1.0e7;
+          }
+        }
+      }
+      std::vector<double> x(nc, 0.0);
+      sline.solve_line(diag, res, lower, upper, x, 1);
+      double max_err = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) {
+        double ax = diag[c] * x[c];
+        for (std::size_t k = 0; k < sts[c].neighbours.size(); ++k) {
+          ax -= (lower[c][k] + upper[c][k]) * x[static_cast<std::size_t>(sts[c].neighbours[k])];
+        }
+        max_err = std::fmax(max_err, std::fabs(ax - res[c]) / std::fabs(res[c]));
+      }
+      GATE_CHECK(max_err < 1.0e-12);
+
+      // 残差零ならビット一致不動点。
+      const std::vector<double> x_before = x;
+      const std::vector<double> zero_res(nc, 0.0);
+      sline.solve_line(diag, zero_res, lower, upper, x, 2);
+      for (std::size_t c = 0; c < nc; ++c) GATE_CHECK(x[c] == x_before[c]);
+      report("scalar_line_sgs_stiff_tridiagonal_exact");
     }
 
     if (!json_path.empty()) write_json(json_path);

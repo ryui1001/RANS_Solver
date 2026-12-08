@@ -103,11 +103,14 @@ def main() -> None:
     cross: dict[str, Any] = {"cases": {}}
     checks: list[dict[str, Any]] = []
 
-    # 1. Flat plate SA (5b.2) vs SST (7.3)
+    # 1. Flat plate SA (5b.2) vs SST (7.3 v2 line-implicit 優先)
     sa_fp_csv = rdir / "wall_law_5b2/sa48x240_r30_o15.csv"
     sa_fp_js = rdir / "wall_law_5b2/sa48x240_r30_o15.json"
-    sst_fp_csv = rdir / "wall_law_7_3/sst48x240_r30_o15.csv"
-    sst_fp_js = rdir / "wall_law_7_3/sst48x240_r30_o15.json"
+    sst_fp_csv = rdir / "wall_law_7_3/sst48x240_r30_o15_v2.csv"
+    sst_fp_js = rdir / "wall_law_7_3/sst48x240_r30_o15_v2.json"
+    if not (sst_fp_csv.exists() and sst_fp_js.exists()):
+        sst_fp_csv = rdir / "wall_law_7_3/sst48x240_r30_o15.csv"
+        sst_fp_js = rdir / "wall_law_7_3/sst48x240_r30_o15.json"
     fp_block: dict[str, Any] = {}
     if sa_fp_csv.exists() and sa_fp_js.exists():
         fp_block["sa"] = analyze_flatplate_wall_law(sa_fp_csv, sa_fp_js)
@@ -117,9 +120,10 @@ def main() -> None:
         fp_block["sa_vs_sst_cf_rel_diff"] = rel_diff(fp_block["sst"]["cf"], fp_block["sa"]["cf"])
     cross["cases"]["flatplate2d"] = fp_block
 
-    # 2. bump2d SA vs SST
-    bump_sa_p = rdir / "cross_val/bump2d_sa.json"
-    bump_sst_p = rdir / "cross_val/bump2d_sst.json"
+    # 2. bump2d SA vs SST（非構造 v2 Line-SGS 優先）
+    cv_dir = rdir / "cross_val_v2" if (rdir / "cross_val_v2").exists() else rdir / "cross_val"
+    bump_sa_p = cv_dir / "bump2d_sa.json"
+    bump_sst_p = cv_dir / "bump2d_sst.json"
     bump_block: dict[str, Any] = {}
     if bump_sa_p.exists():
         d = json.loads(bump_sa_p.read_text(encoding="utf-8"))
@@ -141,8 +145,8 @@ def main() -> None:
     cross["cases"]["bump2d"] = bump_block
 
     # 3. backstep2d SA vs SST
-    bs_sa_p = rdir / "cross_val/backstep2d_sa.json"
-    bs_sst_p = rdir / "cross_val/backstep2d_sst.json"
+    bs_sa_p = cv_dir / "backstep2d_sa.json"
+    bs_sst_p = cv_dir / "backstep2d_sst.json"
     bs_block: dict[str, Any] = {
         "exp_reattach_x_over_H": 6.26,
         "exp_tol": 0.10,

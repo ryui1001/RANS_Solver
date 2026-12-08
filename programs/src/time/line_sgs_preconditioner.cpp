@@ -1,16 +1,24 @@
 // ============================================================================
 // ① 役割 (Role):
 //    壁法線 Block-Thomas + 主流方向対称 Line-SGS 前処理器の構築・LU 分解・前後進スイープ実装。
+//    非構造格子対応 v2 として、壁法線鎖ベース検出＋CSR 列格納により構造格子（ビット一致維持）と
+//    曲壁・段差マルチブロック非構造 .rmesh の両方で壁法線 Line-SGS を適用する。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - LineSgsPreconditioner::ensure_line_cache(): 壁法線面（|n_y| > |n_x|, |n_y| >= |n_z|、
+//      周期面除外）から単純鎖を抽出し、(cell_col, cell_y_slot) と CSR 列配列を構築。
+//      分岐・ループ・鎖長 < 2 時は structured_ok_ = false（block_jacobi_fallback）。
 //    - LineSgsPreconditioner::build(): 5x5 対角・オフ対角ブロック組立および列ごとの Block-Thomas LU 分解
 //    - LineSgsPreconditioner::apply_raw(): (D_x + L_x) D_x^{-1} (D_x + U_x) 前進・後退スイープ
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/architecture_design.md §4.2, §6.2, §7.1
+//    - docs/superpowers/specs/2026-11-26-unstructured-mesh-support-design.md §6.5, §7.5
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.5
 // ============================================================================
 #include "rans/time/line_sgs_preconditioner.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 
 #include "rans/core/parallel_for.hpp"
 
@@ -53,47 +61,181 @@ void LineSgsPreconditioner::ensure_line_cache(const Mesh& mesh) {
   if (line_cached_mesh_ == &mesh) return;
   line_cached_mesh_ = &mesh;
   structured_ok_ = false;
+  uniform_x_fast_ = false;
   nx_ = 0;
   ny_ = 0;
+  col_offsets_.clear();
+  col_cells_.clear();
+  cell_col_.clear();
+  cell_y_slot_.clear();
 
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   if (nc == 0) return;
 
-  double ymin = mesh.cell_centroid[1];
-  double ymax = ymin;
-  for (std::size_t c = 0; c < nc; ++c) {
-    ymin = std::fmin(ymin, mesh.cell_centroid[3 * c + 1]);
-    ymax = std::fmax(ymax, mesh.cell_centroid[3 * c + 1]);
+  // 1) 非周期内面から壁法線面（|n_y| > |n_x| かつ |n_y| >= |n_z|）の無向隣接を構築。
+  std::vector<std::array<long long, 2>> wn_nb(nc, {-1, -1});
+  std::vector<int> wn_deg(nc, 0);
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    const double ax = std::fabs(f.normal[0]);
+    const double ay = std::fabs(f.normal[1]);
+    const double az = std::fabs(f.normal[2]);
+    if (!(ay > ax && ay >= az)) continue;
+    const std::size_t a = static_cast<std::size_t>(f.owner);
+    const std::size_t b = static_cast<std::size_t>(f.neighbour);
+    if (wn_deg[a] >= 2 || wn_deg[b] >= 2) return;  // 分岐あり → fallback
+    wn_nb[a][static_cast<std::size_t>(wn_deg[a]++)] = f.neighbour;
+    wn_nb[b][static_cast<std::size_t>(wn_deg[b]++)] = f.owner;
   }
-  const double tol = 1e-9 * std::fmax(1.0, ymax - ymin);
-  int count = 0;
-  for (std::size_t c = 0; c < nc; ++c) {
-    if (std::fabs(mesh.cell_centroid[3 * c + 1] - ymin) <= tol) ++count;
-  }
-  if (count <= 1 || nc % static_cast<std::size_t>(count) != 0) return;
-  nx_ = count;
-  ny_ = static_cast<int>(nc / static_cast<std::size_t>(count));
-  if (ny_ <= 1) return;
 
+  // 2) 端点（次数 <= 1）から単純鎖を抽出。孤立ループ（O グリッド等）は未訪問で検出して fallback。
+  std::vector<unsigned char> visited(nc, 0);
+  std::vector<std::vector<long long>> chains;
+  chains.reserve(nc / 2);
+  for (std::size_t start = 0; start < nc; ++start) {
+    if (visited[start] || wn_deg[start] > 1) continue;
+    std::vector<long long> chain;
+    long long cur = static_cast<long long>(start);
+    long long prev = -1;
+    while (cur >= 0) {
+      const std::size_t uc = static_cast<std::size_t>(cur);
+      if (visited[uc]) return;
+      visited[uc] = 1;
+      chain.push_back(cur);
+      long long next = -1;
+      for (int k = 0; k < wn_deg[uc]; ++k) {
+        if (wn_nb[uc][static_cast<std::size_t>(k)] != prev) {
+          next = wn_nb[uc][static_cast<std::size_t>(k)];
+          break;
+        }
+      }
+      prev = cur;
+      cur = next;
+    }
+    if (chain.size() < 2) return;  // ny <= 1 相当 → fallback
+    // y 昇順（壁最寄り / 下端が y_slot = 0）に整列。
+    const double y_front = mesh.cell_centroid[3 * static_cast<std::size_t>(chain.front()) + 1];
+    const double y_back = mesh.cell_centroid[3 * static_cast<std::size_t>(chain.back()) + 1];
+    if (y_front > y_back) std::reverse(chain.begin(), chain.end());
+    chains.push_back(std::move(chain));
+  }
+  for (std::size_t c = 0; c < nc; ++c) {
+    if (!visited[c]) return;  // 周期ループ等の閉鎖鎖あり → fallback
+  }
+  if (chains.size() < 2) return;
+
+  // 3) 鎖を (z 層, 平均 x, 先頭セル ID) 昇順に並べ、構造格子の col = 0..nx-1 と一致させる。
+  struct ChainMeta {
+    std::size_t idx = 0;
+    double mean_x = 0.0;
+    double mean_z = 0.0;
+    long long first_cell = 0;
+  };
+  std::vector<ChainMeta> meta(chains.size());
+  double z_min = 0.0, z_max = 0.0, x_min = 0.0, x_max = 0.0;
+  for (std::size_t i = 0; i < chains.size(); ++i) {
+    double sx = 0.0, sz = 0.0;
+    for (long long c : chains[i]) {
+      sx += mesh.cell_centroid[3 * static_cast<std::size_t>(c)];
+      sz += mesh.cell_centroid[3 * static_cast<std::size_t>(c) + 2];
+    }
+    const double inv_n = 1.0 / static_cast<double>(chains[i].size());
+    meta[i] = ChainMeta{i, sx * inv_n, sz * inv_n, chains[i].front()};
+    if (i == 0) {
+      x_min = x_max = meta[i].mean_x;
+      z_min = z_max = meta[i].mean_z;
+    } else {
+      x_min = std::fmin(x_min, meta[i].mean_x);
+      x_max = std::fmax(x_max, meta[i].mean_x);
+      z_min = std::fmin(z_min, meta[i].mean_z);
+      z_max = std::fmax(z_max, meta[i].mean_z);
+    }
+  }
+  const double z_tol = 1e-9 * std::fmax(1.0, std::fmax(x_max - x_min, z_max - z_min));
+  const bool multi_z = (z_max - z_min) > z_tol;
+  std::sort(meta.begin(), meta.end(), [&](const ChainMeta& a, const ChainMeta& b) {
+    if (multi_z && std::fabs(a.mean_z - b.mean_z) > z_tol) return a.mean_z < b.mean_z;
+    if (std::fabs(a.mean_x - b.mean_x) > z_tol) return a.mean_x < b.mean_x;
+    return a.first_cell < b.first_cell;
+  });
+
+  // 4) CSR 列配列と (cell_col_, cell_y_slot_) を確定。
+  nx_ = static_cast<int>(chains.size());
+  col_offsets_.resize(static_cast<std::size_t>(nx_) + 1, 0);
+  col_cells_.resize(nc);
+  cell_col_.assign(nc, -1);
+  cell_y_slot_.assign(nc, -1);
+
+  int max_len = 0;
+  bool all_same_len = true;
+  const std::size_t first_len = chains[meta[0].idx].size();
+  int offset = 0;
+  for (int col = 0; col < nx_; ++col) {
+    const std::vector<long long>& ch = chains[meta[static_cast<std::size_t>(col)].idx];
+    const int len = static_cast<int>(ch.size());
+    if (ch.size() != first_len) all_same_len = false;
+    if (len > max_len) max_len = len;
+    col_offsets_[static_cast<std::size_t>(col)] = offset;
+    for (int j = 0; j < len; ++j) {
+      const long long c = ch[static_cast<std::size_t>(j)];
+      col_cells_[static_cast<std::size_t>(offset + j)] = c;
+      cell_col_[static_cast<std::size_t>(c)] = col;
+      cell_y_slot_[static_cast<std::size_t>(c)] = j;
+    }
+    offset += len;
+  }
+  col_offsets_[static_cast<std::size_t>(nx_)] = offset;
+  ny_ = max_len;
+
+  // 構造 x-fast 矩形格子か判定（!streamwise_sgs_ の stride 高速経路判定用）。
+  if (all_same_len) {
+    uniform_x_fast_ = true;
+    const std::size_t unx = static_cast<std::size_t>(nx_);
+    const std::size_t uny = static_cast<std::size_t>(ny_);
+    for (std::size_t i = 0; i < unx && uniform_x_fast_; ++i) {
+      for (std::size_t j = 0; j < uny; ++j) {
+        if (col_cells_[i * uny + j] != static_cast<long long>(i + unx * j)) {
+          uniform_x_fast_ = false;
+          break;
+        }
+      }
+    }
+  }
+
+  // 5) y_minus_/y_plus_/x_minus_/x_plus_ を鎖・列情報から構築（添字算術なし）。
   y_minus_.assign(nc, LineEdge{});
   y_plus_.assign(nc, LineEdge{});
   x_minus_.assign(nc, LineEdge{});
   x_plus_.assign(nc, LineEdge{});
 
-  const long long lnx = static_cast<long long>(nx_);
-  for (std::size_t c = 0; c < nc; ++c) {
-    const long long lc_id = static_cast<long long>(c);
-    for (const CellFace& e : cf_[c]) {
-      if (e.other < 0) continue;
-      const FaceGeom& f = mesh.faces[static_cast<std::size_t>(e.face)];
-      const double ax = std::fabs(f.normal[0]);
-      const double ay = std::fabs(f.normal[1]);
-      if (ay > ax) {
-        if (e.other == lc_id - lnx) y_minus_[c] = LineEdge{e.face, e.other, e.sign};
-        else if (e.other == lc_id + lnx) y_plus_[c] = LineEdge{e.face, e.other, e.sign};
-      } else if (ax > ay) {
-        if (e.other == lc_id - 1) x_minus_[c] = LineEdge{e.face, e.other, e.sign};
-        else if (e.other == lc_id + 1) x_plus_[c] = LineEdge{e.face, e.other, e.sign};
+  for (int col = 0; col < nx_; ++col) {
+    const int off = col_offsets_[static_cast<std::size_t>(col)];
+    const int len = col_offsets_[static_cast<std::size_t>(col + 1)] - off;
+    for (int j = 0; j < len; ++j) {
+      const std::size_t c = static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + j)]);
+      const long long prev_y =
+          (j > 0) ? col_cells_[static_cast<std::size_t>(off + j - 1)] : -1;
+      const long long next_y =
+          (j + 1 < len) ? col_cells_[static_cast<std::size_t>(off + j + 1)] : -1;
+      for (const CellFace& e : cf_[c]) {
+        if (e.other < 0) continue;
+        if (e.face >= mesh.n_interior_faces) continue;  // 周期面は鎖・x 掃引から除外
+        if (e.other == prev_y) {
+          y_minus_[c] = LineEdge{e.face, e.other, e.sign};
+        } else if (e.other == next_y) {
+          y_plus_[c] = LineEdge{e.face, e.other, e.sign};
+        } else {
+          const int nb_col = cell_col_[static_cast<std::size_t>(e.other)];
+          if (nb_col < col) {
+            if (x_minus_[c].face < 0 || nb_col == col - 1) {
+              x_minus_[c] = LineEdge{e.face, e.other, e.sign};
+            }
+          } else if (nb_col > col) {
+            if (x_plus_[c].face < 0 || nb_col == col + 1) {
+              x_plus_[c] = LineEdge{e.face, e.other, e.sign};
+            }
+          }
+        }
       }
     }
   }
@@ -107,7 +249,7 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
                                   double ptc_diag) {
   build_scalar_diags(mesh, gas, prim, mu_eff, kappa_eff, ptc_diag);
   ensure_line_cache(mesh);
-  // 構造格子で列分解に成功したセルは line_Bp_inv_ を使うため bdiag_inv_ の逆行列は
+  // 鎖検出に成功した列は line_Bp_inv_ を使うため bdiag_inv_ の逆行列は
   // 不要。blocks 組立と逆行列計算の分岐は列分解直後に line_ok_ で振り分ける。
   build_block_diags(mesh, gas, prim, ptc_diag, !structured_ok_);
 
@@ -118,16 +260,12 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
 
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   const std::size_t unx = static_cast<std::size_t>(nx_);
-  const std::size_t uny = static_cast<std::size_t>(ny_);
   line_K_.resize(nc);
   line_U_.resize(nc);
   line_Bp_inv_.resize(nc);
   if (streamwise_sgs_) {
     line_Lx_.resize(nc);
     line_Ux_.resize(nc);
-    // 残差評価（gs_col_full）は元の y 対下ブロックが必要（既存 SGS の既定 nsweeps=1 では
-    // 高速経路のみなのでメモリ確保しない）。対上是 line_U_ が factor 非変性の元ブロック
-    // なので流用可。
     const bool need_ly = scheme_ == StreamScheme::RedBlackGS || nsweeps_ > 1;
     if (need_ly) line_Ly_.resize(nc);
   } else {
@@ -147,20 +285,22 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
                            lc_[fi], lv_[fi], opt_.omega, gas, out_blk);
   };
 
-  // Task 9: 列 i が書くのは自列範囲（line_K_/U_/Bp_inv_/Lx_/Ux_ の col_off 領域と
-  // line_ok_[i]）だけ。組立・分解は thread_local（スレッド別）scratch を使い、
-  // 列内の演算順序も従来と同一 → 列並列でもビット一致・スレッド数非依存。
+  // Task 9: 列 i が書くのは自列範囲（col_offsets_[i]..col_offsets_[i+1] と line_ok_[i]）だけ。
+  // 組立・分解は thread_local scratch を使い、列内の演算順序も従来と同一 → ビット一致。
   auto build_col = [&](int i) {
+    const std::size_t col_off = static_cast<std::size_t>(col_offsets_[static_cast<std::size_t>(i)]);
+    const int len = col_offsets_[static_cast<std::size_t>(i + 1)] -
+                    col_offsets_[static_cast<std::size_t>(i)];
+    const std::size_t ulen = static_cast<std::size_t>(len);
     LineScratch& sc = line_scratch();
-    if (sc.b.size() < uny) {
-      sc.b.resize(uny);
-      sc.l.resize(uny);
-      sc.u.resize(uny);
+    if (sc.b.size() < ulen) {
+      sc.b.resize(ulen);
+      sc.l.resize(ulen);
+      sc.u.resize(ulen);
     }
-    const std::size_t col_off = static_cast<std::size_t>(i) * uny;
-    for (int j = 0; j < ny_; ++j) {
+    for (int j = 0; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
-      const std::size_t c = static_cast<std::size_t>(i) + unx * uj;
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
       sc.b[uj] = bdiag_[c];
       eval_edge(y_minus_[c], sc.l[uj]);
       eval_edge(y_plus_[c], sc.u[uj]);
@@ -173,7 +313,7 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
       }
     }
     line_ok_[static_cast<std::size_t>(i)] =
-        factor_block_tridiagonal(ny_, sc.b.data(), sc.l.data(), sc.u.data(), &line_K_[col_off],
+        factor_block_tridiagonal(len, sc.b.data(), sc.l.data(), sc.u.data(), &line_K_[col_off],
                                  &line_Bp_inv_[col_off])
             ? 1
             : 0;
@@ -185,12 +325,15 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
     for (int i = 0; i < nx_; ++i) build_col(i);
   }
 
-  // 列分解に失敗した列（line_ok_[i] == 0）のみ、フォールバック経路で使う bdiag_inv_ を
-  // 計算する（成功列は line_Bp_inv_ を使うため不要）。
+  // 列分解に失敗した列（line_ok_[i] == 0）のみ、フォールバック経路で使う bdiag_inv_ を計算する。
   for (int i = 0; i < nx_; ++i) {
     if (line_ok_[static_cast<std::size_t>(i)]) continue;
-    for (int j = 0; j < ny_; ++j) {
-      const std::size_t c = static_cast<std::size_t>(i) + unx * static_cast<std::size_t>(j);
+    const std::size_t col_off = static_cast<std::size_t>(col_offsets_[static_cast<std::size_t>(i)]);
+    const int len = col_offsets_[static_cast<std::size_t>(i + 1)] -
+                    col_offsets_[static_cast<std::size_t>(i)];
+    for (int j = 0; j < len; ++j) {
+      const std::size_t c =
+          static_cast<std::size_t>(col_cells_[col_off + static_cast<std::size_t>(j)]);
       if (!m5_inverse(bdiag_[c], bdiag_inv_[c])) {
         m5_zero(bdiag_inv_[c]);
         for (int r = 0; r < 5; ++r) {
@@ -204,19 +347,19 @@ void LineSgsPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
 void LineSgsPreconditioner::solve_col(int i, const double* col_rhs, double* col_out) const {
   constexpr int NV = 5;
   const std::size_t ui = static_cast<std::size_t>(i);
-  const std::size_t unx = static_cast<std::size_t>(nx_);
-  const std::size_t uny = static_cast<std::size_t>(ny_);
-  const std::size_t col_off = ui * uny;
+  const std::size_t col_off = static_cast<std::size_t>(col_offsets_[ui]);
+  const int len = col_offsets_[ui + 1] - col_offsets_[ui];
+  const std::size_t ulen = static_cast<std::size_t>(len);
   if (line_ok_[ui]) {
     LineScratch& sc = line_scratch();
-    if (sc.work.size() < uny) sc.work.resize(uny);
-    solve_block_tridiagonal(ny_, &line_K_[col_off], &line_U_[col_off],
+    if (sc.work.size() < ulen) sc.work.resize(ulen);
+    solve_block_tridiagonal(len, &line_K_[col_off], &line_U_[col_off],
                             &line_Bp_inv_[col_off], col_rhs, NV, col_out,
                             sc.work.data());
   } else {
-    for (int j = 0; j < ny_; ++j) {
+    for (int j = 0; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
-      const std::size_t c = ui + unx * uj;
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
       m5_vec(bdiag_inv_[c], &col_rhs[NV * uj], &col_out[NV * uj]);
     }
   }
@@ -234,22 +377,42 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
   const std::size_t uny = static_cast<std::size_t>(ny_);
 
   if (!streamwise_sgs_ || line_Lx_.size() != diag_.size() || line_Ux_.size() != diag_.size()) {
-    // Task 9: 壁法線列求解のみ（列間結合なし）→ 列単位で並列化できる。
-    // 列 i は out の自分専用の範囲だけ書き、列内 Block-Thomas の演算順も不変なので
-    // ON/OFF・スレッド数に関係なくビット一致。
     const std::size_t stride = static_cast<std::size_t>(NV) * unx;
     auto apply_col = [&](long long il) {
       const std::size_t ui = static_cast<std::size_t>(il);
-      if (line_ok_[ui]) {
+      const std::size_t col_off = static_cast<std::size_t>(col_offsets_[ui]);
+      const int len = col_offsets_[ui + 1] - col_offsets_[ui];
+      const std::size_t ulen = static_cast<std::size_t>(len);
+      if (uniform_x_fast_ && line_ok_[ui]) {
         LineScratch& sc = line_scratch();
-        if (sc.work.size() < uny) sc.work.resize(uny);
-        const std::size_t col_off = ui * uny;
-        solve_block_tridiagonal(ny_, &line_K_[col_off], &line_U_[col_off],
+        if (sc.work.size() < ulen) sc.work.resize(ulen);
+        solve_block_tridiagonal(len, &line_K_[col_off], &line_U_[col_off],
                                 &line_Bp_inv_[col_off], &rhs[NV * ui], stride,
                                 &out[NV * ui], sc.work.data());
+      } else if (line_ok_[ui]) {
+        LineScratch& sc = line_scratch();
+        if (sc.rhs.size() < ulen * NV) {
+          sc.rhs.resize(ulen * NV);
+          sc.sol.resize(ulen * NV);
+        }
+        if (sc.work.size() < ulen) sc.work.resize(ulen);
+        for (int j = 0; j < len; ++j) {
+          const std::size_t uj = static_cast<std::size_t>(j);
+          const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
+          for (int k = 0; k < NV; ++k) sc.rhs[NV * uj + k] = rhs[NV * c + k];
+        }
+        solve_block_tridiagonal(len, &line_K_[col_off], &line_U_[col_off],
+                                &line_Bp_inv_[col_off], sc.rhs.data(), NV,
+                                sc.sol.data(), sc.work.data());
+        for (int j = 0; j < len; ++j) {
+          const std::size_t uj = static_cast<std::size_t>(j);
+          const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
+          for (int k = 0; k < NV; ++k) out[NV * c + k] = sc.sol[NV * uj + k];
+        }
       } else {
-        for (int j = 0; j < ny_; ++j) {
-          const std::size_t c = ui + unx * static_cast<std::size_t>(j);
+        for (int j = 0; j < len; ++j) {
+          const std::size_t c =
+              static_cast<std::size_t>(col_cells_[col_off + static_cast<std::size_t>(j)]);
           m5_vec(bdiag_inv_[c], &rhs[NV * c], &out[NV * c]);
         }
       }
@@ -262,8 +425,6 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
     return;
   }
 
-  // S5.5 P3: RedBlackGS（x 列 2 色・同色列独立で列並列・TCPGS 系）。既存 SGS とは
-  // 選択式で併存（既定 SymmetricLineGS のみ既存コード経路）。
   if (scheme_ == StreamScheme::RedBlackGS) {
     out.assign(rhs.size(), 0.0);
     for (int s = 0; s < nsweeps_; ++s) rbgs_sweep(rhs.data(), out.data());
@@ -276,52 +437,58 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
     sc.sol.resize(uny * NV);
   }
 
-  // Forward sweep (i = 0 .. nx-1): solve (D_x + L_x) x^* = rhs
+  // Forward sweep (col = 0 .. nx-1): solve (D_x + L_x) x^* = rhs
   for (int i = 0; i < nx_; ++i) {
     const std::size_t ui = static_cast<std::size_t>(i);
-    const std::size_t col_off = ui * uny;
-    for (int j = 0; j < ny_; ++j) {
+    const std::size_t col_off = static_cast<std::size_t>(col_offsets_[ui]);
+    const int len = col_offsets_[ui + 1] - col_offsets_[ui];
+    for (int j = 0; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
-      const std::size_t c = ui + unx * uj;
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
       const double* rj = &rhs[NV * c];
       double* dst = &sc.rhs[NV * uj];
-      if (i > 0) {
+      const long long c_prev = x_minus_[c].other;
+      if (c_prev >= 0) {
         double tmp[5];
-        const std::size_t c_prev = (ui - 1) + unx * uj;
-        m5_vec(line_Lx_[col_off + uj], &out[NV * c_prev], tmp);
+        m5_vec(line_Lx_[col_off + uj], &out[NV * static_cast<std::size_t>(c_prev)], tmp);
         for (int k = 0; k < NV; ++k) dst[k] = rj[k] - tmp[k];
       } else {
         for (int k = 0; k < NV; ++k) dst[k] = rj[k];
       }
     }
     solve_col(i, sc.rhs.data(), sc.sol.data());
-    for (int j = 0; j < ny_; ++j) {
+    for (int j = 0; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
-      const std::size_t c = ui + unx * uj;
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
       for (int k = 0; k < NV; ++k) out[NV * c + k] = sc.sol[NV * uj + k];
     }
   }
 
-  // Backward sweep (i = nx-2 .. 0): x_i = x^*_i - D_{x,i}^{-1} (U_{x,i} x_{i+1})
+  // Backward sweep (col = nx-2 .. 0): x_i = x^*_i - D_{x,i}^{-1} (U_{x,i} x_{other})
   for (int i = nx_ - 2; i >= 0; --i) {
     const std::size_t ui = static_cast<std::size_t>(i);
-    const std::size_t col_off = ui * uny;
-    for (int j = 0; j < ny_; ++j) {
+    const std::size_t col_off = static_cast<std::size_t>(col_offsets_[ui]);
+    const int len = col_offsets_[ui + 1] - col_offsets_[ui];
+    for (int j = 0; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
-      const std::size_t c_next = (ui + 1) + unx * uj;
-      m5_vec(line_Ux_[col_off + uj], &out[NV * c_next], &sc.rhs[NV * uj]);
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
+      const long long c_next = x_plus_[c].other;
+      if (c_next >= 0) {
+        m5_vec(line_Ux_[col_off + uj], &out[NV * static_cast<std::size_t>(c_next)],
+               &sc.rhs[NV * uj]);
+      } else {
+        for (int k = 0; k < NV; ++k) sc.rhs[NV * uj + k] = 0.0;
+      }
     }
     solve_col(i, sc.rhs.data(), sc.sol.data());
-    for (int j = 0; j < ny_; ++j) {
+    for (int j = 0; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
-      const std::size_t c = ui + unx * uj;
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
       for (int k = 0; k < NV; ++k) out[NV * c + k] -= sc.sol[NV * uj + k];
     }
   }
 
   // S5.5 P2: 追加 SGS スイープ（nsweeps>1 のときのみ・既定 1 では既存コードと同一実行）。
-  // 各スイープは現在の x に対する完全残差の Gauss-Seidel 更新で、sweep 0（上の高速経路）と
-  // 同じ A x = rhs（A = 列の y 三重対角 + L_x/U_x 結合）への反復の続き。
   if (nsweeps_ > 1 && line_Ly_.size() == diag_.size()) {
     for (int s = 1; s < nsweeps_; ++s) {
       for (int i = 0; i < nx_; ++i) gs_col_full(i, rhs.data(), out.data());
@@ -333,51 +500,52 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
 void LineSgsPreconditioner::gs_col_full(int i, const double* rhs, double* out) const {
   constexpr int NV = 5;
   const std::size_t ui = static_cast<std::size_t>(i);
-  const std::size_t unx = static_cast<std::size_t>(nx_);
-  const std::size_t uny = static_cast<std::size_t>(ny_);
-  const std::size_t col_off = ui * uny;
+  const std::size_t col_off = static_cast<std::size_t>(col_offsets_[ui]);
+  const int len = col_offsets_[ui + 1] - col_offsets_[ui];
+  const std::size_t ulen = static_cast<std::size_t>(len);
   LineScratch& sc = line_scratch();
-  if (sc.rhs.size() < uny * NV) {
-    sc.rhs.resize(uny * NV);
-    sc.sol.resize(uny * NV);
+  if (sc.rhs.size() < ulen * NV) {
+    sc.rhs.resize(ulen * NV);
+    sc.sol.resize(ulen * NV);
   }
-  for (int j = 0; j < ny_; ++j) {
+  for (int j = 0; j < len; ++j) {
     const std::size_t uj = static_cast<std::size_t>(j);
-    const std::size_t c = ui + unx * uj;
+    const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
     double* dst = &sc.rhs[NV * uj];
     for (int k = 0; k < NV; ++k) dst[k] = rhs[NV * c + k];
     double tmp[NV];
-    if (i > 0) {
-      m5_vec(line_Lx_[col_off + uj], &out[NV * ((ui - 1) + unx * uj)], tmp);
+    const long long c_prev = x_minus_[c].other;
+    if (c_prev >= 0) {
+      m5_vec(line_Lx_[col_off + uj], &out[NV * static_cast<std::size_t>(c_prev)], tmp);
       for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
     }
-    if (i + 1 < nx_) {
-      m5_vec(line_Ux_[col_off + uj], &out[NV * ((ui + 1) + unx * uj)], tmp);
+    const long long c_next = x_plus_[c].other;
+    if (c_next >= 0) {
+      m5_vec(line_Ux_[col_off + uj], &out[NV * static_cast<std::size_t>(c_next)], tmp);
       for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
     }
     m5_vec(bdiag_[c], &out[NV * c], tmp);
     for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
     if (j > 0) {
-      m5_vec(line_Ly_[col_off + uj], &out[NV * (ui + unx * (uj - 1))], tmp);
+      const std::size_t c_ym = static_cast<std::size_t>(col_cells_[col_off + uj - 1]);
+      m5_vec(line_Ly_[col_off + uj], &out[NV * c_ym], tmp);
       for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
     }
-    if (j + 1 < ny_) {
-      m5_vec(line_U_[col_off + uj], &out[NV * (ui + unx * (uj + 1))], tmp);
+    if (j + 1 < len) {
+      const std::size_t c_yp = static_cast<std::size_t>(col_cells_[col_off + uj + 1]);
+      m5_vec(line_U_[col_off + uj], &out[NV * c_yp], tmp);
       for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
     }
   }
   solve_col(i, sc.rhs.data(), sc.sol.data());
-  for (int j = 0; j < ny_; ++j) {
+  for (int j = 0; j < len; ++j) {
     const std::size_t uj = static_cast<std::size_t>(j);
-    const std::size_t c = ui + unx * uj;
+    const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
     for (int k = 0; k < NV; ++k) out[NV * c + k] += sc.sol[NV * uj + k];
   }
 }
 
 void LineSgsPreconditioner::rbgs_sweep(const double* rhs, double* out) const {
-  // 列求解は SGS と同一の gs_col_full（完全残差の Gauss-Seidel 更新）。違いは走査順だけで、
-  // i ≡ color (mod 2) の列のみ更新するため隣接列（i±1）は同一 phase 中不変 → 同色列が
-  // 互いに独立 → phase 内を並列化しても決定論的・スレッド数非依存。
   for (int color = 0; color < 2; ++color) {
     const long long ncol = (static_cast<long long>(nx_) - color + 1) / 2;
     parallel_for_heavy(0, ncol, [&](long long il) {

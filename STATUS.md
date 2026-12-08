@@ -11,7 +11,7 @@
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
-| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）。tasks 1〜8 全項目実施完了・`ctest` 21/21 PASS、`acceptance.json` 6 pass / 0 fail / 5 skip（承認判断待ち）。次段は非構造 v2 → 高速化 → 3D(S6b) → S7 |
+| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS ＋スカラー壁法線陰緩和完了。`ctest` 21/21 PASS、`acceptance.json` 6 pass / 0 fail / 5 skip（S6 close 承認待ち） |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -130,8 +130,7 @@
   （`ctest` **17/17**、`results/S6/unstructured_recon.json`）。MUSCL は既存実装のまま直交・せん断・曲がり
   HEXA_8 で全成分有限・正圧力・均一流不動点（1e-12 以内）を確認。詳細は `docs/s6_implementation.md`
   「2026-11-27: 非構造格子対応 v1」。
-- **v2（Line-SGS 線検出緩和・設計 §7.5）は未実装**: 壁法線方向の鎖ベース検出（col=0=最下流、
-  y_slot=0=壁最寄り、検出失敗は Block-Jacobi フォールバック維持）は別承認・別計画で着手する。
+- **v2（Line-SGS 壁法線鎖検出＋スカラー壁法線三重対角陰緩和・2026-12-09 実装完了）**: `LineSgsPreconditioner` を壁法線鎖 CSR 化（可変長列対応・構造 x-fast ビット一致維持）し、`ScalarLineSgs::solve_line` を追加。`s6_unstructured_recon_gate` **13/13 ALL PASS**、`ctest` **21/21 PASS**。再測定で SST 48×240 平板は `transport_l2` 260 倍低下・$C_f=3.818\times10^{-3}$（Schlichting 差 3.3%・SA 差 5.2%・対数層平均偏差 `+0.022`）へ到達、`bump2d` は $C_D$ 20〜28% 低減・SA⇔SST 差 2.6% へ収束、`backstep2d` は SA `2.652` / SST `2.684` で剥離再付着渦を初検出（詳細 `docs/s6_implementation.md` 8.6 節）。
 
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol` と、不使用のまま残した mindist 旧キー 3 つ（`mindist_nearwall_p95_rel_err` / `mindist_nearwall_outlier_frac_max` / `mindist_outlier_band`）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。乱流 MMS の `tol_p` は第 5 回承認で 0.05 が入り空欄から外れた。

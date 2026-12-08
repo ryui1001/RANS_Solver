@@ -607,7 +607,11 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
       assemble_system(diag, lower, upper, rho_buf_);
       accumulate_residual(field.scalar(s), residual);
       for (double& value : residual) value = -value;
-      sgs_.solve(diag, residual, lower, upper, field.scalar(s), 1);
+      if (spec.line_implicit) {
+        sgs_.solve_line(diag, residual, lower, upper, field.scalar(s), spec.line_implicit_sweeps);
+      } else {
+        sgs_.solve(diag, residual, lower, upper, field.scalar(s), 1);
+      }
       const double floor_val = multi_src_->clip_floor(s);
       for (const double value : field.scalar(s)) {
         clipped += static_cast<std::size_t>(value < floor_val);
@@ -632,7 +636,11 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
   for (double& value : residual) value = -value;
   // 1 sweep 固定。旧 line_sweeps>=2 は前進・後退とも前 sweep の解を読まないため
   // 数学的に no-op（2 回目以降は 1 回目と同一）で、API から削除した（5 章 Step 6）。
-  sgs_.solve(diag, residual, lower, upper, field.scalar(0), 1);
+  if (spec.line_implicit) {
+    sgs_.solve_line(diag, residual, lower, upper, field.scalar(0), spec.line_implicit_sweeps);
+  } else {
+    sgs_.solve(diag, residual, lower, upper, field.scalar(0), 1);
+  }
   // クリップ発動数を既存 clip_min に対して非分岐で計測する（D4: クリップ形は 1 種類のみ）。
   // ブール加算なのでセルループ内に if 分岐を置かない。値は書き換えず、解への影響はない。
   std::size_t clipped = 0;

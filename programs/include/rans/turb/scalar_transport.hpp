@@ -125,8 +125,10 @@ class MultiTransportSource {
 
 struct ScalarTransportSpec {
   double cfl = 5.0;
-  // line_sweeps は削除済み（1 sweep 固定）。根拠は docs/s6_implementation.md の
-  // 「スカラー LU-SGS の sweeps」節を参照。
+  // true のとき壁法線三重対角ライン陰解法（ScalarLineSgs::solve_line）を使用する。
+  // 既定 false は既存の点ベース増分量 LU-SGS（1 sweep 固定）とビット一致。
+  bool line_implicit = false;
+  int line_implicit_sweeps = 2;
 };
 
 class ScalarTransport {

@@ -2678,3 +2678,52 @@ done
     --out results/S6/cross_val/backstep2d_sst.json --wall-csv results/S6/cross_val/backstep2d_sst_wall.csv
   python3 programs/tools/scripts/s6_cross_validation.py
   ```
+
+---
+
+## 8.6 非構造格子対応 v2（壁法線鎖 Line-SGS ＋ スカラー壁法線三重対角陰緩和）と再測定（2026-12-09）
+
+### 実装概要（設計書 `2026-11-26-unstructured-mesh-support-design.md` §6.5 / §7.5）
+1. **平均流 `LineSgsPreconditioner` v2**（`line_sgs_preconditioner.{hpp,cpp}`）:
+   - `ensure_line_cache()` を非周期内面の壁法線面（$|n_y|>|n_x|, |n_y|\ge |n_z|$）からの単純鎖抽出へ置き換え、可変長列も扱える CSR（`col_offsets_`, `col_cells_`, `cell_col_`, `cell_y_slot_`）へ移行。
+   - 構造格子（x-fast 矩形）は `uniform_x_fast_` 経路で既存 S5/Blasius 演算順とビット一致を維持し、曲壁（`bump2d`）・段差マルチブロック（`backstep2d`）の非構造 `.rmesh` で壁法線 Block-Thomas + 主流 Line-SGS を自動適用。分岐・閉鎖ループ（O グリッド等）は `block_jacobi_fallback` を維持。
+2. **スカラー輸送 `ScalarLineSgs::solve_line`**（`scalar_line_sgs.{hpp,cpp}`, `scalar_transport.{hpp,cpp}`）:
+   - 同一の壁法線鎖から各列の厳密なスカラー三重対角系を Thomas 直接法＋列対称 Gauss-Seidel（増分量形、残差零ならビット一致不動点）で解く `solve_line` を追加。既存の点ベース `solve` は不変。
+   - `ScalarTransportSpec::line_implicit`（既定 `false`）を追加し、`flat_plate_main --turb sst`（`cfl=50.0`）および `rmesh_rans_main` で有効化。
+3. **統合 Gate 拡張**: `s6_unstructured_recon_gate` に `line_sgs_v2_curved_unstructured` と `scalar_line_sgs_stiff_tridiagonal_exact`（剛性 $10^8$ の三重対角 1-sweep 誤差 $<10^{-12}$・残差零不動点）を追加し **13/13 ALL PASS**、`ctest` **21/21 PASS**（40.44 秒）。
+
+### v1 → v2 再測定の比較（`results/S6/cross_validation_2d.json`）
+
+#### 1) ZPG 平板 SST（48×240・`results/S6/wall_law_7_3/sst48x240_r30_o15_v2.{csv,json}`）
+
+| 指標（$x=0.2928$, $Re_x=7.57\times 10^5$） | v1 SST（点 LU-SGS） | **v2 SST（壁法線ライン陰解法）** | SA（5b.2 基準） |
+|---|---|---|---|
+| `transport_l2` | `6.117e5`（振動） | **`2.330e3`**（単調減衰・**260 倍低下**） | `0.01921` |
+| `mean_final_res` | `1457.9` | **`387.6`**（約 3.8 倍低下） | `0.04867` |
+| $y^+_{\min}$ / 粘性底層誤差 | `0.399` / `0.0318` | **`0.685` / `0.0107`** | `0.668` / `0.0072` |
+| $C_f$ | `1.296e-3`（SA 差 64.3%） | **`3.818e-3`**（Schlichting 差 **3.3%**・SA 差 **5.2%**） | `3.629e-3` |
+| 対数層（$30\le y^+\le 300$）平均偏差 / 最大偏差 | `+17.21` / `22.11` | **`+0.022` / `2.556`**（$y^+=120$ で $u^+=17.04$ vs 対数則 $16.68$） | `+0.733` / `1.886` |
+| $\mu_t/\mu_{\max}$ | `29.13`（停滞） | **`37.96`**（下流へ単調成長 `29.29 → 38.53`） | `44.12` |
+
+#### 2) `bump2d`（3,520 セル・`results/S6/cross_val_v2/bump2d_{sa,sst}.json`）
+
+| ケース | $C_L$ | $C_D$ | $C_{Dp}$ | $C_{Dv}$ | $y^+_{\mathrm{avg}}$ | $\mu_t/\mu_{\max}$ |
+|---|---|---|---|---|---|---|
+| v1 SA（Block-Jacobi） | 0.023857 | 0.020100 | 0.002717 | 0.017383 | 1.068 | 41.76 |
+| **v2 SA（Line-SGS）** | **0.024592** | **0.014502**（−28%） | **0.002117** | **0.012385**（−29%） | **0.768** | **90.05** |
+| v1 SST（Block-Jacobi） | 0.024430 | 0.017568 | 0.002452 | 0.015116 | 0.950 | 53.28 |
+| **v2 SST（Line-SGS）** | **0.024462** | **0.014120**（−20%） | **0.002136** | **0.011984**（−21%） | **0.720** | **67.36** |
+| TMR 参照（CFL3D / FUN3D SA） | 0.02350 / 0.02416 | 0.00470 / 0.00421 | 0.00148 / 0.00110 | 0.00321 / 0.00311 | — | — |
+
+- v2 で SA ⇔ SST モデル差は $\Delta C_L=0.53\%, \Delta C_D=2.64\%, \Delta C_{Dp}=0.86\%, \Delta C_{Dv}=3.23\%$ へ収束（v1 は $\Delta C_D=12.6\%$）。
+
+#### 3) `backstep2d`（4,992 セル・`results/S6/cross_val_v2/backstep2d_{sa,sst}.json`）
+
+| ケース | `mean_res` | $C_D$ | $y^+_{\mathrm{avg}}$ | 再付着点 $x/H$ |
+|---|---|---|---|---|
+| v1 SA（Block-Jacobi） | `8637.6 → 8571.4` | 3.5956 | 2.810 | `null`（未形成） |
+| **v2 SA（Line-SGS, turb-cfl=5）** | **`624.3 → 442.9`**（約 2.1 桁低下） | **1.9437** | **2.159** | **`2.652`**（はく離再付着を初検出） |
+| v1 SST（Block-Jacobi） | `5991.0 → 5986.8` | 3.6562 | 3.039 | `null`（未形成） |
+| **v2 SST（Line-SGS, turb-cfl=50）** | **`1380.0 → 1264.3`** | **2.3525** | **2.080** | **`2.684`**（SST > SA の定性傾向一致） |
+
+- 注記: `backstep2d` SA は `--turb-cfl 50.0` で対角非正例外となるため `--turb-cfl 5.0` で安定実行した。また、単一最粗格子（3,520 / 4,992 セル）かつ 3 段階細格子プロトコル未実施のため、`results/S6/acceptance.json` のベンチマーク 3 件は引き続き正直に `skip`（**6 PASS / 0 FAIL / 5 SKIP**）を維持している。

@@ -746,11 +746,16 @@ int main(int argc, char** argv) {
         gas.to_conservative(Primitive{rho_inf, U_inf, 0.0, 0.0, p_inf, T_inf, 0.0}));
     run_warm_up(states);
 
-    const CoupledReport creport = coupled.run(
-        states, turb, {.max_steps = steps, .residual_tol = 1e-8},
-        OuterControl{.max_outer = max_outer, .transport_rel_tol = 1e-3,
-                     .transport_steps_per_outer = transport_steps_per_outer,
-                     .residual_probe = residual_probe});
+    OuterControl sst_outer;
+    sst_outer.max_outer = max_outer;
+    sst_outer.transport_rel_tol = 1e-3;
+    sst_outer.transport_steps_per_outer = transport_steps_per_outer;
+    sst_outer.residual_probe = residual_probe;
+    sst_outer.transport_spec.cfl = 50.0;
+    sst_outer.transport_spec.line_implicit = true;
+    sst_outer.transport_spec.line_implicit_sweeps = 2;
+    const CoupledReport creport =
+        coupled.run(states, turb, {.max_steps = steps, .residual_tol = 1e-8}, sst_outer);
     const double final_transport =
         creport.transport_l2.empty() ? std::numeric_limits<double>::quiet_NaN()
                                      : creport.transport_l2.back();
