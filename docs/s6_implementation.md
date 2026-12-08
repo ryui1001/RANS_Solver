@@ -2577,3 +2577,104 @@ done
   ```bash
   ./build/sst_coupled_mms_verification --json results/S6/mms_sst_coupled.json
   ```
+
+---
+
+## 7.3・7.4 ZPG 平板での SST 連成壁則検証（2026-12-09）
+
+### 実行条件（5b.2 SA と同一 48×240 格子・同一条件）
+- 再現コマンド:
+  ```bash
+  ./build/flat_plate_main --nx 48 --ny 240 --turb sst --mean-solver newton \
+    --steps 80 --outer-iters 15 --transport-steps 40 --turb-inlet-ratio 30 \
+    --wall-law-out results/S6/wall_law_7_3/sst48x240_r30_o15.csv \
+    --out results/S6/wall_law_7_3/sst48x240_r30_o15.json
+  ```
+
+### 実測結果と SA（5b.2）との比較（$x = 0.2928$, $Re_x = 7.57\times 10^5$）
+
+| 項目 | SA（5b.2） | $k$-$\omega$ SST（7.3） | 備考 |
+|---|---|---|---|
+| 平均流残差（warm→final） | 46708.3 → **0.04867**（約 6 桁低下） | 46708.3 → **1457.93**（約 1.5 桁低下で停滞） | SST は $\omega$ 壁近傍剛性で未収束 |
+| 輸送残差 `transport_l2` | `0.01921` | `6.117e5`（`3.09e5`〜`6.12e5` で振動） | `clip_total = 3` |
+| $y^+_{\min}$ | `0.668`（全断面 $\le 1$） | `0.399`（平板部 $\le 1$） | 粘性底層分解能は充足 |
+| $C_f$ | `3.629e-3`（Schlichting 差 8 %） | `1.296e-3`（層流 `7.634e-4` と SA の中間） | 境界層発達途中 |
+| $\mu_t/\mu_{\max}$ | `44.12` | `29.13`（場全体 `29.82`） | 全場有限 |
+| 粘性底層 $|u^+/y^+ - 1|$（$y^+ \le 5$） | `0.0072` | `0.0318` | 粘性底層は線形一致 |
+| 内対数層（$30 \le y^+ \le 150$）見かけの $\kappa$ / 最大偏差 | `0.3531` / `0.715` | `0.0674` / `22.11` | 対数則未到達（収束不足） |
+
+- **原因分析**: 壁面 $\omega_{\mathrm{wall}} = 60\nu/(\beta_1 d_1^2) \approx 2.86\times 10^7\text{ s}^{-1}$（$y^+\approx 0.4$）の強剛性に対し、1-sweep スカラー LU-SGS（`cfl=5.0`, 40 step/outer）では 15 外側反復内に $\omega$ 境界層が定常化せず、$\mu_t$ が反復ごとに変動して平均流 Newton を `1457.9` で停滞させた。
+
+---
+
+## 8 章 2D 交差検証・分離連成収束性評価・受入判定（2026-12-09）
+
+### 8.1 確定 2D 形状・格子・公式参照基準
+1. **VERIF/2DZP 平板（flatplate2d）**: 自作 48×240 構造格子（5b.2 SA vs 7.3 SST）。
+2. **VERIF/2DB bump-in-channel（bump2d）**: TMR 最粗格子 `bump2d_4levdn.rmesh`（3,520 セル、PLOT3D + `.nmf` → `.rmesh` 変換）。`datasets/benchmarks/nasa_tmr/bump2d/SA/cfl3d_typical.inp` より公式参照面積・代表長は **`SREF = 1.5`, `CREF = 1.5`, `BREF = 1.0`**、$M=0.2, Re=3.0\times 10^6, L_{\mathrm{ref}}=1.0, T_\infty=300.0\text{ K}$ を確認。参照解は `force_convergence.dat`（SA）・`force_convergence_sst.dat`（SST）の `N=3520` 行。
+3. **2DBFS backward facing step（backstep2d）**: TMR 最粗格子 `backstep2d_4levdn.rmesh`（4,992 セル）。$M=0.128, Re_H=36000, L_{\mathrm{ref}}=1.0, S_{\mathrm{ref}}=1.0$。参照は Driver & Seegmiller 実測再付着点 $x/H = 6.26 \pm 0.10$、CFL3D 参照 SA `6.066` / SST `6.543`。
+
+### 8.2 同一格子・同一条件での SA vs SST 比較実測（`results/S6/cross_validation_2d.json`）
+
+汎用 `.rmesh` ドライバ `programs/main/rmesh_rans_main.cpp` と集計スクリプト `programs/tools/scripts/s6_cross_validation.py` を新設し、同一条件（`--mean-solver newton --nk-warm 200 --steps 20 --outer-iters 5 --transport-steps 40`）で実行した。
+
+#### bump2d（3,520 セル・$S_{\mathrm{ref}}=1.5$）
+
+| ケース | $C_L$ | $C_D$ | $C_{Dp}$ | $C_{Dv}$ | $y^+_{\mathrm{avg}}$ | $\mu_t/\mu_{\max}$ | `mean_res` |
+|---|---|---|---|---|---|---|---|
+| **当方 SA** | **0.023857** | 0.020100 | 0.002717 | 0.017383 | 1.068 | 41.76 | `0 -> 0`（line-search 停止） |
+| TMR SA CFL3D (`N=3520`) | 0.023497 | 0.004698 | 0.001485 | 0.003214 | — | — | 参照 |
+| TMR SA FUN3D (`N=3520`) | 0.024155 | 0.004213 | 0.001102 | 0.003110 | — | — | 参照 |
+| **当方 SST** | **0.024430** | 0.017568 | 0.002452 | 0.015116 | 0.950 | 53.28 | `54516.8 -> 41307.2` |
+| TMR SST CFL3D (`N=3520`) | 0.023519 | 0.004562 | 0.001479 | 0.003083 | — | — | 参照 |
+| TMR SST FUN3D (`N=3520`) | 0.025143 | 0.004056 | 0.001102 | 0.002954 | — | — | 参照 |
+
+- **SA ⇔ SST モデル差**: $\Delta C_L = 2.40\%$、$\Delta C_D = 12.59\%$、$\Delta C_{Dp} = 9.73\%$、$\Delta C_{Dv} = 13.04\%$。
+- 圧力支配の $C_L$ は SA・SST ともに TMR の CFL3D と FUN3D の**中間値**（SA: CFL3D 比 +1.5% / FUN3D 比 −1.2%、SST: CFL3D 比 +3.9% / FUN3D 比 −2.8%）に収まった。一方、粘性抗力 $C_{Dv}$ は非構造 Block-Jacobi 前処理の収束停滞により境界層が未発達のため TMR 比約 5 倍に留まる（SA 15 外側反復 `bump2d_sa_o15_s80.json` でも $C_L=0.023845, C_D=0.020066$ で同一水準）。
+
+#### backstep2d（4,992 セル・$Re_H=36000$）
+
+| ケース | $C_L$ | $C_D$ | $C_{Dp}$ | $C_{Dv}$ | $y^+_{\mathrm{avg}}$ | $\mu_t/\mu_{\max}$ | 再付着点 $x/H$ | `mean_res` |
+|---|---|---|---|---|---|---|---|---|
+| **当方 SA** | −0.2497 | 3.5956 | 0.6193 | 2.9763 | 2.810 | 1721.9 | `null`（未形成） | `8637.6 -> 8571.4` |
+| **当方 SST** | −0.1733 | 3.6562 | 0.4511 | 3.2051 | 3.039 | 259.4 | `null`（未形成） | `5991.0 -> 5986.8` |
+| 参照（Driver & Seegmiller / CFL3D） | — | — | — | — | — | — | 実測 `6.26±0.10` / SA `6.066` / SST `6.543` | 参照 |
+
+- 非構造 Block-Jacobi 前処理での平均流収束不足により、段差後方の剥離再循環渦・符号反転 $C_f$ は未形成のまま停滞した。
+
+### 8.3 分離連成の収束性評価と Escalate 方針の決定
+- **3 ケース実測の総括**:
+  1. **構造格子 + SA（48×240 平板）**: 構造 Line-SGS 前処理により約 6 桁低下（`46708 → 0.0487`）し、対数則・$C_f$・$\tilde\nu$ とも定性一致。
+  2. **構造格子 + SST（48×240 平板）**: $\omega_{\mathrm{wall}} \sim 2.9\times 10^7$ の壁法線剛性に対しスカラー 1-sweep LU-SGS が追従できず `1457.9` で停滞。
+  3. **非構造 `.rmesh`（bump2d / backstep2d）+ SA・SST**: `Mesh::structured == false` のため平均流 Newton が Block-Jacobi へフォールバックし、1〜1.5 桁低下で停滞（はく離未形成・$C_{Dv}$ 過大）。
+- **決定した Escalate 方針（`陰処理範囲拡大 → 交差ヤコビアン → 6×6 化` の第 1 段階を採用）**:
+  - 停滞の支配因は平均流⇔乱流の交差結合ではなく、**高アスペクト比壁法線方向の陰前処理不足**（非構造 Block-Jacobi フォールバックと $\omega$ スカラー 1-sweep LU-SGS）である。
+  - したがって 6×6 / 7×7 一体化へ先走りせず、次段で **(1) 非構造格子対応 v2（壁法線鎖ベース Line-SGS・設計 §7.5）** と **(2) スカラー輸送の壁法線三重対角陰緩和（SST $\omega$ 対策）**、および高速化を優先実装する。
+
+### 8.5 機械判定（`results/S6/acceptance.json`）と再現コマンド
+- `python3 programs/tools/scripts/s6_cross_validation.py` により `results/S6/acceptance.json` を生成:
+  - **6 PASS / 0 FAIL / 5 SKIP**（`all_required_pass = false`, `s6_pass_claimable = false`）。
+  - PASS: `S6-WD-01`, `S6-WD-02`, `S6-WD-03`, `S6-MMS-01`, `S6-GATE-SA`, `S6-GATE-SST`。
+  - SKIP（未達・未承認を正直に維持）: `S6-MMS-02`, `S6-MMS-03`（criteria 未設定 `report_only`）、`S6-FP-01`, `S6-BUMP-01`, `S6-BS-01`（単一粗格子・非構造前処理未収束・`reattach_vs_same_model_ref_abs_tol` 未承認のため `[comparison_protocol]` 未達）。
+- 再現コマンド:
+  ```bash
+  bash programs/tools/scripts/build.sh
+  uvx --from cmake ctest --test-dir build --output-on-failure  # 21/21 PASS
+  ./build/rmesh_rans_main --mesh results/S6/mesh/bump2d_4levdn.rmesh --turb sa \
+    --mean-solver newton --nk-warm 200 --steps 20 --outer-iters 5 --transport-steps 40 \
+    --mach 0.2 --re 3e6 --lref 1.0 --sref 1.5 --tinf 300.0 \
+    --out results/S6/cross_val/bump2d_sa.json --wall-csv results/S6/cross_val/bump2d_sa_wall.csv
+  ./build/rmesh_rans_main --mesh results/S6/mesh/bump2d_4levdn.rmesh --turb sst \
+    --mean-solver newton --nk-warm 200 --steps 20 --outer-iters 5 --transport-steps 40 \
+    --mach 0.2 --re 3e6 --lref 1.0 --sref 1.5 --tinf 300.0 \
+    --out results/S6/cross_val/bump2d_sst.json --wall-csv results/S6/cross_val/bump2d_sst_wall.csv
+  ./build/rmesh_rans_main --mesh results/S6/mesh/backstep2d_4levdn.rmesh --turb sa \
+    --mean-solver newton --nk-warm 200 --steps 20 --outer-iters 5 --transport-steps 40 \
+    --mach 0.128 --re 36000 --lref 1.0 --sref 1.0 --tinf 300.0 \
+    --out results/S6/cross_val/backstep2d_sa.json --wall-csv results/S6/cross_val/backstep2d_sa_wall.csv
+  ./build/rmesh_rans_main --mesh results/S6/mesh/backstep2d_4levdn.rmesh --turb sst \
+    --mean-solver newton --nk-warm 200 --steps 20 --outer-iters 5 --transport-steps 40 \
+    --mach 0.128 --re 36000 --lref 1.0 --sref 1.0 --tinf 300.0 \
+    --out results/S6/cross_val/backstep2d_sst.json --wall-csv results/S6/cross_val/backstep2d_sst_wall.csv
+  python3 programs/tools/scripts/s6_cross_validation.py
+  ```

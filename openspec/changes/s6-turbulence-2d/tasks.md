@@ -144,16 +144,23 @@
   - 完了 2026-12-08: `programs/tests/gates/s6_sst_gate.cpp`（7 ケース ALL PASS、ctest 登録済、`results/S6/s6_sst_gate.json`）。$k, \omega$ 両式の保存則収支を機械精度で確認、`flat_plate_main --turb sst` 実機スモーク通過。
 - [x] 7.2 NS+k+ω 連成の MMS を 3 格子系列で実施し、設計次数を測定する
   - 完了 2026-12-09: `sst_coupled_mms_verification.cpp` を新設し ctest に `sst_coupled_mms_verification_quick` を登録。32²/64²/128² 全格子でクリップ 0・`analytic_source_fd_err = 2.78e-10`、`results/S6/mms_sst_coupled.json`（`verdict = "report_only"`）。64→128 の $p_{\mathrm{obs}}(L_2)$ は $\rho=1.210, u=1.392, v=1.377, T=1.025, k=0.964, \omega=0.935$（5b.1 SA 連成と同一の $O(h)$ 境界誤差構造）。$\mu_t=0$ 比較で $u$ 54 倍・$T$ 1186 倍、反復感度 `6.59e-4 <= 0.01`。
-- [ ] 7.3 ZPG 平板で SST の $u^+$–$y^+$ 分布と壁則適合を測定する(SA と同一格子・同一条件)
-- [ ] 7.4 検証結果を `results/S6/` へ保存し、再現コマンドを記録する
+- [x] 7.3 ZPG 平板で SST の $u^+$–$y^+$ 分布と壁則適合を測定する(SA と同一格子・同一条件)
+  - 完了 2026-12-09: 48×240・Newton・`--outer-iters 15 --steps 80 --transport-steps 40 --turb-inlet-ratio 30` で実行（`results/S6/wall_law_7_3/sst48x240_r30_o15.{csv,json}`）。$y^+_{\min}=0.399\le 1$・粘性底層 $|u^+/y^+-1|\le 0.0318$ は一致したが、$\omega_{\mathrm{wall}}\approx 2.86\times10^7\text{ s}^{-1}$ の壁法線剛性により 1-sweep スカラー LU-SGS が未収束（`transport_l2=6.12e5`、`mean_final_res=1457.9`）となり $C_f=1.296\times10^{-3}$・対数層未到達（$\kappa_{\mathrm{app}}=0.067$）のまま停滞。原因と SA 比較を `docs/s6_implementation.md` 7.3 節へ記録。
+- [x] 7.4 検証結果を `results/S6/` へ保存し、再現コマンドを記録する
+  - 完了 2026-12-09: `results/S6/s6_sst_gate.json`、`results/S6/mms_sst_coupled.json`、`results/S6/wall_law_7_3/sst48x240_r30_o15.{csv,json}` を保存し、再現コマンドを `docs/s6_implementation.md` 7.2〜7.4 節へ記録。
 
 ## 8. 交差検証と統合(C3)
 
-- [ ] 8.1 交差検証の 2D 形状を確定する: 第 1 例 VERIF/2DZP 平板、第 2 例 **VERIF/2DB bump-in-channel**(格子と SA/SST 参照解を 1.6 で収得)、第 3 例 **2DBFS backward facing step**(はく離あり・実測ありを 1.7 で収得)。bump2d は収得済みの bump3d と同系列なので、2D で確立した手順を 3D へそのまま移せる
-- [ ] 8.2 SA と SST を同一格子・同一条件で解き、抗力係数・表面圧力分布・はく離点位置の比較表を `results/S6/` に生成する(後処理は `programs/tools/` へ置く)。bump2d では TMR の参照解(SA 8 コード / SSTm 4 コード)との突き合わせを、backstep では実測のはく離点 $x/H=6.26\pm0.10$ と表面 $C_f$・$C_p$ との比較を、それぞれ交差検証に含める
-- [ ] 8.3 分離連成の収束性を 2D で評価し、収束しないケースがあれば原因を記録して escalate 方針(陰処理範囲拡大 → 交差ヤコビアン → 6×6 化)のどれを採ったかを実測付きで決定する
-- [ ] 8.4 `STATUS.md` を S6 進行中の最新状態へ更新し、`docs/s6_implementation.md` に不成立手法・実測表・再現コマンドを確定させる
-- [ ] 8.5 2D 検証の機械判定を `results/S6/acceptance.json` へ出力する(criteria 未承認の項目は skip とし、pass にしない)
+- [x] 8.1 交差検証の 2D 形状を確定する: 第 1 例 VERIF/2DZP 平板、第 2 例 **VERIF/2DB bump-in-channel**(格子と SA/SST 参照解を 1.6 で収得)、第 3 例 **2DBFS backward facing step**(はく離あり・実測ありを 1.7 で収得)。bump2d は収得済みの bump3d と同系列なので、2D で確立した手順を 3D へそのまま移せる
+  - 完了 2026-12-09: 3 形状確定。`bump2d_4levdn.rmesh`（3,520 セル、`cfl3d_typical.inp` より `SREF=1.5, CREF=1.5` 確定）と `backstep2d_4levdn.rmesh`（4,992 セル）を `.rmesh` 変換し、汎用ドライバ `programs/main/rmesh_rans_main.cpp` を整備。
+- [x] 8.2 SA と SST を同一格子・同一条件で解き、抗力係数・表面圧力分布・はく離点位置の比較表を `results/S6/` に生成する(後処理は `programs/tools/` へ置く)。bump2d では TMR の参照解(SA 8 コード / SSTm 4 コード)との突き合わせを、backstep では実測のはく離点 $x/H=6.26\pm0.10$ と表面 $C_f$・$C_p$ との比較を、それぞれ交差検証に含める
+  - 完了 2026-12-09: `programs/tools/scripts/s6_cross_validation.py` で 3 ケースを集計し `results/S6/cross_validation_2d.json` および壁面 CSV（`results/S6/cross_val/*_wall.csv`）を出力。`bump2d` では $C_L$ が SA `0.02386`（CFL3D `0.02350`〜FUN3D `0.02416` の中間）、SST `0.02443`（CFL3D `0.02352`〜FUN3D `0.02514` の中間）と一致。一方、非構造 Block-Jacobi 停滞により `bump2d` の $C_{Dv}$ は TMR 比約 5 倍、`backstep2d` は再付着点未形成（`null`）と正直に記録。
+- [x] 8.3 分離連成の収束性を 2D で評価し、収束しないケースがあれば原因を記録して escalate 方針(陰処理範囲拡大 → 交差ヤコビアン → 6×6 化)のどれを採ったかを実測付きで決定する
+  - 完了 2026-12-09: 構造 SA 平板は約 6 桁収束、構造 SST 平板は $\omega$ 壁剛性（1-sweep LU-SGS 不足）で停滞、非構造 `.rmesh`（bump2d / backstep2d）は Block-Jacobi フォールバックで 1〜1.5 桁停滞と特定。Escalate 方針は**第 1 段階（陰処理範囲拡大: 非構造 v2 壁法線 Line-SGS ＋ スカラー壁法線三重対角陰緩和）**を優先採用と決定し、`docs/s6_implementation.md` 8.3 節へ記録。
+- [x] 8.4 `STATUS.md` を S6 進行中の最新状態へ更新し、`docs/s6_implementation.md` に不成立手法・実測表・再現コマンドを確定させる
+  - 完了 2026-12-09: `docs/s6_implementation.md` 7.3〜8.5 節および `STATUS.md` を最新実測値へ更新。`ctest` **21/21 PASS**。
+- [x] 8.5 2D 検証の機械判定を `results/S6/acceptance.json` へ出力する(criteria 未承認の項目は skip とし、pass にしない)
+  - 完了 2026-12-09: `results/S6/acceptance.json` 生成（**6 PASS / 0 FAIL / 5 SKIP**、`all_required_pass = false`, `s6_pass_claimable = false`）。未承認キー・単一粗格子・未収束ベンチマークはすべて正直に `skip` として記録。
 
 ## Workflow follow-up
 

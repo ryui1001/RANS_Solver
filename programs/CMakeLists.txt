@@ -120,6 +120,9 @@ target_link_libraries(flat_plate_main PRIVATE rans_solver_lib)
 add_executable(rmesh_field_dump main/rmesh_field_dump.cpp)
 target_link_libraries(rmesh_field_dump PRIVATE rans_solver_lib)
 
+add_executable(rmesh_rans_main main/rmesh_rans_main.cpp)
+target_link_libraries(rmesh_rans_main PRIVATE rans_solver_lib)
+
 # ---------------------------------------------------------------------------
 # Integration Gate Tests (tests/gates/) — Primary Program Correctness Axis
 # ---------------------------------------------------------------------------

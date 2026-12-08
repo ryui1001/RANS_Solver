@@ -11,7 +11,7 @@
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
-| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）。1〜5 章・5b・6 章・7.1〜7.2 完了、残は 7.3 壁則集計・8 章・非構造 v2 |
+| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）。tasks 1〜8 全項目実施完了・`ctest` 21/21 PASS、`acceptance.json` 6 pass / 0 fail / 5 skip（承認判断待ち）。次段は非構造 v2 → 高速化 → 3D(S6b) → S7 |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -135,13 +135,13 @@
 
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol` と、不使用のまま残した mindist 旧キー 3 つ（`mindist_nearwall_p95_rel_err` / `mindist_nearwall_outlier_frac_max` / `mindist_outlier_band`）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。乱流 MMS の `tol_p` は第 5 回承認で 0.05 が入り空欄から外れた。
-- bump2d の $S_{ref}/C_{ref}$ 公式定義の突き合わせ（判定には使わず相対比較に限定）。
+- **bump2d の $S_{ref}/C_{ref}$ 公式定義（2026-12-09 確定）**: `datasets/benchmarks/nasa_tmr/bump2d/SA/cfl3d_typical.inp` より **`SREF = 1.5, CREF = 1.5, BREF = 1.0`** を確認済み。
 - **完了済みの経緯**: 2.6（2026-11-22）で `mindist.dat` との定義差 2 件（TMR は節点値・分節限定距離／当方はセル中心・面限定距離）を実測解消し、壁距離の遠方クランプ修正と Gate 化まで完了。3.1〜3.5・4.1〜4.5 と 5 章の段階 1 も完了（上記各章節）。
 - **既存テストの既知失敗（本変更とは無関係・2026-11-21 実測）**: `programs/tests/verification/test_checksums_format.py` の 3 件は `datasets/CHECKSUMS.sha256`（トップレベル台帳）を要求するが、本ツリーの `datasets/` には ID 別台帳（`datasets/benchmarks/nasa_tmr/*/CHECKSUMS.sha256`）しか無く失敗する。テストの書き換えで緑にせず、台帳の再作成側で対応する（2026-11-24 再測も 130 passed / 3 failed）。
-- 3 章・4 章・5 章（段階 1）・**5b.1（NS+SA 連成 MMS 3 格子測定）**・**6 章（k-ω SST 1994 SSTm 実装＋2 変数輸送＋BC）**・**7.1（`s6_sst_gate` 7/7 PASS）** が完了（2026-12-08、`ctest` **20/20 PASS**）。
-  - **5b.1**: `sa_coupled_mms_verification` で 32²/64²/128² 全格子が残差 8〜12 桁低下・クリップ 0・`results/S6/mms_coupled.json`（`verdict = "report_only"`）。64→128 の $p_{\mathrm{obs}}(L_2)$ は $\rho=1.211, u=1.400, v=1.297, T=1.194, \tilde\nu=0.968$（$\mu_t=0$ 比較で $u$ 77 倍・$T$ 2740 倍の差を確認、境界セル中心評価の $O(h)$ 誤差を要因として記録）。
-  - **5b.2（2026-12-09 完了）**: 48×240・Newton・`--turb-inlet-ratio 30`・`--outer-iters 15` で平均流残差約 6 桁低下（46708→0.0487）、全断面 $y^+_{\min}\in[0.665, 0.880]\le 1$。$x=0.2928$（$Re_x=7.57\times10^5$）で粘性底層 $|u^+/y^+-1|\le 0.0072$、内対数層（$30\le y^+\le 150$）で対数則差 $+0.042\text{〜}+0.473$（見かけの $\kappa=0.353$、最大偏差 $0.715$）、$\tilde\nu/(u_\tau d)=0.409\approx\kappa$、$C_f=3.629\times10^{-3}$（Schlichting 差 8 %）で定性一致を確認（`results/S6/wall_law_5b2/summary.json`）。既定入口比 3.0 は不変とし、低 Re（$7.88\times10^5$）での比 30 トリガと 8 章 TMR 高 Re（$5\times10^6$）条件の整理を `docs/s6_implementation.md` 5b.2 節に記録。
-  - **SST（6 章・7.1〜7.2 完了）**: `SstModel` + `ScalarTransport` 2 変数拡張 + `TurbWallOmegaBc` / `TurbInletFixedBc` + `flat_plate_main --turb sst`（`--wall-law-out` / `--out` 含む）を実装し、`s6_sst_gate` 7/7 PASS。7.2 `sst_coupled_mms_verification` で 32²/64²/128² 全格子クリップ 0・`results/S6/mms_sst_coupled.json`（`verdict = "report_only"`）、64→128 の $p_{\mathrm{obs}}(L_2)$ は $\rho=1.210, u=1.392, v=1.377, T=1.025, k=0.964, \omega=0.935$（$\mu_t=0$ 比較 $u$ 54 倍・$T$ 1186 倍、反復感度 `6.59e-4 <= 0.01`）。7.3（48×240 Newton・SA 同一条件）の実行後に集計・比較して 8 章へ進む。
+- **S6 全章（1〜8 章・5b）実施完了（2026-12-09、`ctest` 21/21 PASS）**:
+  - **5b.1 / 5b.2（SA 連成 MMS & 平板壁則）**: 5b.1 32²/64²/128² クリップ 0（`mms_coupled.json`）。5b.2 48×240 Newton・比 30 で平均流約 6 桁低下（46708→0.0487）、$y^+_{\min}\in[0.665, 0.880]\le 1$、$C_f=3.629\times10^{-3}$（Schlichting 差 8%）、内対数層 $\kappa=0.353$・$\tilde\nu/(u_\tau d)=0.409\approx\kappa$ で定性一致。
+  - **6〜7 章（$k$-$\omega$ SST 1994 SSTm 実装・Gate・MMS・平板壁則）**: `s6_sst_gate` 7/7 PASS、7.2 連成 MMS 32²/64²/128² クリップ 0（`mms_sst_coupled.json`）。7.3 48×240 平板は $y^+_{\min}=0.399$・粘性底層一致するも $\omega_{\mathrm{wall}}\approx 2.86\times10^7$ の剛性により 1-sweep スカラー LU-SGS が未収束（`mean_final_res=1457.9`, `transport_l2=6.12e5`, $C_f=1.296\times10^{-3}$）。
+  - **8 章（2D 交差検証・収束性評価・`acceptance.json`）**: 汎用ドライバ `rmesh_rans_main.cpp` と `s6_cross_validation.py` で `flatplate2d` / `bump2d`（3,520 セル）/ `backstep2d`（4,992 セル）の SA vs SST 比較を実施（`results/S6/cross_validation_2d.json`）。`bump2d` の $C_L$ は SA `0.02386` / SST `0.02443` でいずれも TMR CFL3D・FUN3D の中間値に一致したが、非構造 Block-Jacobi 停滞により `bump2d` の $C_{Dv}$ は過大、`backstep2d` は再付着点未形成。Escalate 方針は**第 1 段階（陰処理範囲拡大: 非構造 v2 壁法線 Line-SGS ＋ スカラー壁法線三重対角陰緩和）**を採用。`results/S6/acceptance.json` は **6 PASS / 0 FAIL / 5 SKIP**（`all_required_pass=false`, `s6_pass_claimable=false`）。次段は人間承認後に **非構造 v2 → 高速化 → 3D（S6b）→ S7** の順で進行する。
 
 ---
 
