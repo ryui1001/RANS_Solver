@@ -2551,3 +2551,29 @@ done
 - **入口比 $\tilde\nu/\nu = 3$ vs $30$ の判断整理**:
   - SA（$f_{t2}$ 込み）は自然遷移を予測しないため、$Re_L = 7.88\times 10^5$ の低 Re 平板では入口比 3（`--turb-inlet-ratio 3.0`）だと細格子で層流枝に留まり（5.19.7）、比 30 で乱流枝へ遷移して定性一致する（5b.2）。
   - 既定値 `3.0`（TMR 標準の遠方値 $\tilde\nu_\infty/\nu_\infty = 3$〜$5$、ただし TMR VERIF/2DZP は $Re_L = 5\times 10^6$・SA-noft2 相当で高 Re）はそのまま維持し、本低 Re ケース（$Re_L = 7.88\times 10^5$）の 5b.2 検証条件として `--turb-inlet-ratio 30` を明記する。今後の TMR 2DZP 基準比較（8 章）では TMR 条件（$Re = 5\times 10^6$）に揃えることで入口比 3〜5 のまま乱流解が得られる見込み。
+
+---
+
+## 7.2 NS + $k$ + $\omega$（SST）連成 MMS 3 格子検証（2026-12-09）
+
+### 実装概要
+- `programs/tests/verification/sst_coupled_mms_verification.cpp` を新設し、`ctest` に `sst_coupled_mms_verification_quick`（16²/32²）を登録した。
+- 多項式製造解（5b.1 と同一の $\psi, \rho, T, d$ に加え $k = 0.80 + 0.20x + 0.15y + 0.08(x^2+y^2)$、$\omega = 8.0 + 1.0x + 0.8y + 0.3(x^2+y^2)$）により全域で $a_1\omega > \Omega$（$\mu_t = \rho k/\omega$ が $C^\infty$ 滑らか、$\mu_t/\mu_{\mathrm{mol}}\in[25, 45]$）を満たす。
+- 源項の有限差分照合は `analytic_source_fd_err = 2.77773e-10`。
+
+### 3 格子実測（`results/S6/mms_sst_coupled.json`・`verdict = "report_only"`）
+
+| 格子 | mean_res（初→終） | turb_res（初→終） | clip | $E_{L2}(\rho)$ | $E_{L2}(u)$ | $E_{L2}(v)$ | $E_{L2}(T)$ | $E_{L2}(k)$ | $E_{L2}(\omega)$ |
+|---|---|---|---|---|---|---|---|---|---|
+| 32² | 20.26 → 3.95e-6 | 0.539 → 2.10e-6 | 0 | 1.900e-3 | 8.006e-4 | 3.302e-4 | 8.425e-5 | 3.128e-3 | 4.661e-2 |
+| 64² | 55.35 → 3.17e-6 | 0.444 → 1.08e-6 | 0 | 8.188e-4 | 2.894e-4 | 1.170e-4 | 4.108e-5 | 1.644e-3 | 2.511e-2 |
+| 128² | 153.8 → 5.39e-5 | 0.382 → 2.39e-5 | 0 | 3.539e-4 | 1.103e-4 | 4.505e-5 | 2.019e-5 | 8.429e-4 | 1.313e-2 |
+
+- **観測収束次数 $p_{\mathrm{obs}}$（全セル $L_2$ / 内部 2 層除外 $L_{2,\mathrm{int}}$）**:
+  - 32→64: $\rho = 1.214/1.014,\; u = 1.468/1.483,\; v = 1.496/1.451,\; T = 1.036/1.071,\; k = 0.928/0.726,\; \omega = 0.892/0.695$
+  - 64→128: $\rho = 1.210/0.936,\; u = 1.392/1.405,\; v = 1.377/1.364,\; T = 1.025/1.057,\; k = 0.964/0.857,\; \omega = 0.935/0.834$
+- **自己検証**: $\mu_t=0$（`LaminarModel`）との比較（32²）で $E_{L2}(u)$ が 54 倍、$E_{L2}(T)$ が 1186 倍へ拡大。反復感度（32² の 2 倍反復）は `max_rel_change = 6.59e-4 <= 0.01`。次数傾向は 5b.1（SA 連成 MMS）と完全に一致しており、境界面 `mdot`・`MmsDirichletBc` のセル中心評価による $O(h)$ 境界誤差が支配的。
+- 再現コマンド:
+  ```bash
+  ./build/sst_coupled_mms_verification --json results/S6/mms_sst_coupled.json
+  ```

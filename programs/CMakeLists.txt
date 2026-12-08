@@ -135,7 +135,7 @@ endforeach()
 # ---------------------------------------------------------------------------
 # Numerical Verification Drivers (tests/verification/)
 # ---------------------------------------------------------------------------
-foreach(verif_name euler_verification navier_mms_verification navier_identity_verification navier_cases_verification sa_mms_verification sa_laminar_limit_verification sa_coupled_mms_verification)
+foreach(verif_name euler_verification navier_mms_verification navier_identity_verification navier_cases_verification sa_mms_verification sa_laminar_limit_verification sa_coupled_mms_verification sst_coupled_mms_verification)
   add_executable(${verif_name} tests/verification/${verif_name}.cpp)
   target_link_libraries(${verif_name} PRIVATE rans_solver_lib)
 endforeach()
@@ -160,6 +160,8 @@ add_test(NAME sa_laminar_limit_verification_quick COMMAND sa_laminar_limit_verif
 set_tests_properties(sa_laminar_limit_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME sa_coupled_mms_verification_quick COMMAND sa_coupled_mms_verification --quick)
 set_tests_properties(sa_coupled_mms_verification_quick PROPERTIES LABELS "verification")
+add_test(NAME sst_coupled_mms_verification_quick COMMAND sst_coupled_mms_verification --quick)
+set_tests_properties(sst_coupled_mms_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME blasius_verification_quick COMMAND blasius_verification --quick)
 set_tests_properties(blasius_verification_quick PROPERTIES LABELS "verification")
 

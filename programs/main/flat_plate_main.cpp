@@ -212,6 +212,91 @@ void write_wall_law_csv(const std::string& wall_law_out, const FlatPlateFlowRef&
   }
 }
 
+void write_sst_wall_law_csv(const std::string& wall_law_out, const FlatPlateFlowRef& ref,
+                            const Mesh& mesh, const IdealGas& gas, const StateField& states,
+                            const ViscousTerm* viscous, const TurbField& turb,
+                            const WallDistanceField& wf, double omega_floor) {
+  try {
+    const BoundaryPatch* plate_patch = mesh.find_patch("plate");
+    std::vector<char> is_plate(mesh.faces.size(), 0);
+    if (plate_patch) {
+      for (long long face_id : plate_patch->face_ids) {
+        if (face_id >= 0 && static_cast<std::size_t>(face_id) < is_plate.size()) {
+          is_plate[static_cast<std::size_t>(face_id)] = 1;
+        }
+      }
+    }
+    std::vector<std::pair<double, double>> wall_x_utau;
+    if (viscous) {
+      for (const WallMeasure& measure : viscous->wall_measures()) {
+        const auto fi = static_cast<std::size_t>(measure.face);
+        if (fi >= is_plate.size() || is_plate[fi] == 0) continue;
+        const long long owner = mesh.faces[fi].owner;
+        if (owner < 0 || owner >= mesh.n_cells) continue;
+        const Primitive q = gas.to_primitive(states[static_cast<std::size_t>(owner)], owner);
+        if (q.rho > 0.0 && measure.tau_t >= 0.0) {
+          wall_x_utau.emplace_back(mesh.faces[fi].centroid[0],
+                                   std::sqrt(measure.tau_t / q.rho));
+        }
+      }
+    }
+    std::sort(wall_x_utau.begin(), wall_x_utau.end(),
+              [](const std::pair<double, double>& a, const std::pair<double, double>& b) {
+                return a.first < b.first;
+              });
+    const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+    std::vector<double> mu_t_sync(nc, 0.0), kappa_t_sync(nc, 0.0);
+    std::vector<Primitive> prim_sync(nc);
+    if (viscous) {
+      gas.to_primitive_batch(states, prim_sync);
+      LeastSquaresGradient grad(mesh);
+      std::vector<double> u_s(nc), v_s(nc), gu(3 * nc), gv(3 * nc);
+      for (std::size_t c = 0; c < nc; ++c) {
+        u_s[c] = prim_sync[c].u;
+        v_s[c] = prim_sync[c].v;
+      }
+      grad.compute_scalar_gradients(u_s, gu);
+      grad.compute_scalar_gradients(v_s, gv);
+      const SstModel probe(turb, wf, omega_floor);
+      probe.compute_eddy_viscosity(mesh, gas, prim_sync, gu, gv, viscous->mu_mol(),
+                                   mu_t_sync, kappa_t_sync);
+    }
+    std::ofstream os(wall_law_out);
+    os << std::setprecision(17)
+       << "cell_id,x,y,d,u,v,rho,mu_mol,mu_t,k,omega,u_tau,y_plus,u_plus,cf,mu_t_sync\n";
+    if (!wall_x_utau.empty() && viscous && viscous->mu_mol().size() == nc) {
+      const auto& mu_mol = viscous->mu_mol();
+      const auto& mu_t = viscous->mu_t();
+      for (long long c = 0; c < mesh.n_cells; ++c) {
+        const auto idx = static_cast<std::size_t>(c);
+        const double x = mesh.cell_centroid[3 * idx];
+        auto it = std::lower_bound(
+            wall_x_utau.begin(), wall_x_utau.end(), x,
+            [](const std::pair<double, double>& entry, double value) {
+              return entry.first < value;
+            });
+        if (it == wall_x_utau.end()) --it;
+        if (it != wall_x_utau.begin() &&
+            std::fabs((it - 1)->first - x) < std::fabs(it->first - x)) {
+          --it;
+        }
+        const double u_tau = it->second;
+        if (!(u_tau > 0.0)) continue;
+        const Primitive q = gas.to_primitive(states[idx], c);
+        const double d = wf.distance[idx];
+        os << c << ',' << x << ',' << mesh.cell_centroid[3 * idx + 1] << ',' << d << ','
+           << q.u << ',' << q.v << ',' << q.rho << ',' << mu_mol[idx] << ','
+           << mu_t[idx] << ',' << turb.scalar(0)[idx] << ',' << turb.scalar(1)[idx] << ','
+           << u_tau << ',' << d * u_tau * q.rho / mu_mol[idx] << ',' << q.u / u_tau << ','
+           << (u_tau * u_tau * q.rho / (0.5 * ref.rho_inf * ref.U_inf * ref.U_inf)) << ','
+           << mu_t_sync[idx] << '\n';
+      }
+    }
+  } catch (const SolverError& e) {
+    std::cerr << "flat_plate_main: SST壁則CSV出力に失敗しました: " << e.what() << "\n";
+  }
+}
+
 void write_sa_balance_csv(const std::string& sa_balance_out, int sa_balance_steps,
                           const Mesh& mesh, const IdealGas& gas, const StateField& states,
                           const ViscousTerm* viscous, TurbField& turb,
@@ -692,6 +777,37 @@ int main(int argc, char** argv) {
               << " mu_t_ratio_max=" << mu_t_ratio_max
               << " k=[" << *k_mm.first << "," << *k_mm.second << "]"
               << " w=[" << *w_mm.first << "," << *w_mm.second << "]\n";
+    if (!out_path.empty()) {
+      std::ofstream os(out_path);
+      os << std::setprecision(17)
+         << "{\"nx\":" << nx << ",\"ny\":" << ny
+         << ",\"viscosity\":\"" << visc_mode << "\""
+         << ",\"flux\":\"" << flux_mode << "\""
+         << ",\"recon\":\"" << recon_mode << "\""
+         << ",\"mean_solver\":\"" << mean_solver << "\""
+         << warm_json()
+         << ",\"cfl\":" << cfl
+         << ",\"transport_steps_per_outer\":" << transport_steps_per_outer
+         << ",\"turb\":\"sst\""
+         << ",\"steps\":" << creport.mean_flow.steps
+         << ",\"outer_iterations\":" << creport.outer_iterations
+         << ",\"transport_l2\":" << final_transport
+         << ",\"converged\":" << (creport.converged ? "true" : "false")
+         << ",\"mean_initial_res\":" << creport.mean_flow.initial_residual_l2
+         << ",\"mean_final_res\":" << creport.mean_flow.final_residual_l2
+         << ",\"mu_t_ratio_max\":" << mu_t_ratio_max
+         << ",\"clip_total\":" << transport.clip_cells_total()
+         << ",\"transport_l2_history\":[";
+      for (std::size_t k = 0; k < creport.transport_l2.size(); ++k) {
+        if (k != 0) os << ',';
+        os << creport.transport_l2[k];
+      }
+      os << "]}\n";
+    }
+    if (!wall_law_out.empty()) {
+      write_sst_wall_law_csv(wall_law_out, flow_ref, mesh, gas, states, viscous, turb, wf,
+                             omega_floor);
+    }
     return creport.mean_flow.aborted ? 1 : 0;
   }
   if (turb_mode != "laminar") {

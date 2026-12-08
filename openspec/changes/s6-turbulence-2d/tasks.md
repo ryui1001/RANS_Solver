@@ -142,7 +142,8 @@
 
 - [x] 7.1 `s6_sst_gate` を 1 本追加する(conformability、有限性、異常値検知、保存則収支)
   - 完了 2026-12-08: `programs/tests/gates/s6_sst_gate.cpp`（7 ケース ALL PASS、ctest 登録済、`results/S6/s6_sst_gate.json`）。$k, \omega$ 両式の保存則収支を機械精度で確認、`flat_plate_main --turb sst` 実機スモーク通過。
-- [ ] 7.2 NS+k+ω 連成の MMS を 3 格子系列で実施し、設計次数を測定する
+- [x] 7.2 NS+k+ω 連成の MMS を 3 格子系列で実施し、設計次数を測定する
+  - 完了 2026-12-09: `sst_coupled_mms_verification.cpp` を新設し ctest に `sst_coupled_mms_verification_quick` を登録。32²/64²/128² 全格子でクリップ 0・`analytic_source_fd_err = 2.78e-10`、`results/S6/mms_sst_coupled.json`（`verdict = "report_only"`）。64→128 の $p_{\mathrm{obs}}(L_2)$ は $\rho=1.210, u=1.392, v=1.377, T=1.025, k=0.964, \omega=0.935$（5b.1 SA 連成と同一の $O(h)$ 境界誤差構造）。$\mu_t=0$ 比較で $u$ 54 倍・$T$ 1186 倍、反復感度 `6.59e-4 <= 0.01`。
 - [ ] 7.3 ZPG 平板で SST の $u^+$–$y^+$ 分布と壁則適合を測定する(SA と同一格子・同一条件)
 - [ ] 7.4 検証結果を `results/S6/` へ保存し、再現コマンドを記録する
 
