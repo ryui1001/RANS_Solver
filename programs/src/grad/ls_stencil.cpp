@@ -158,6 +158,7 @@ LsStencilCsr build_ls_stencils_csr(const Mesh& mesh) {
     add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a);
   }
 
+  csr.wdx.resize(3 * nnz);
   csr.inv.resize(9 * nc);
   csr.rank.resize(nc);
   for (std::size_t c = 0; c < nc; ++c) {
@@ -166,8 +167,13 @@ LsStencilCsr build_ls_stencils_csr(const Mesh& mesh) {
     double ata[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
     for (std::size_t p = b; p < e; ++p) {
       const double* d = &csr.dx[3 * p];
+      const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+      const double w2 = (r2 > 1e-300) ? (1.0 / r2) : 0.0;
+      csr.wdx[3 * p + 0] = w2 * d[0];
+      csr.wdx[3 * p + 1] = w2 * d[1];
+      csr.wdx[3 * p + 2] = w2 * d[2];
       for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) ata[i][j] += d[i] * d[j];
+        for (int j = 0; j < 3; ++j) ata[i][j] += w2 * d[i] * d[j];
     }
     double inv[3][3];
     csr.rank[c] = sym3_pseudoinverse(ata, inv);

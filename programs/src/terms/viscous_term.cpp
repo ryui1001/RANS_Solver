@@ -104,6 +104,27 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
         gw[k] = 0.5 * (grad_w_[3 * a + static_cast<std::size_t>(k)] + grad_w_[3 * b + static_cast<std::size_t>(k)]);
         gT[k] = 0.5 * (grad_T_[3 * a + static_cast<std::size_t>(k)] + grad_T_[3 * b + static_cast<std::size_t>(k)]);
       }
+      // Haselbacher / Blazek directional face-gradient correction:
+      // ∇φ_f = ∇φ_avg + ((φ_b - φ_a)/|r_ab| - ∇φ_avg · e_ab) e_ab
+      // Prevents odd-even decoupling and ensures accurate wall-normal shear on high-AR curved grids.
+      const double rx = mesh.cell_centroid[3 * b + 0] - mesh.cell_centroid[3 * a + 0];
+      const double ry = mesh.cell_centroid[3 * b + 1] - mesh.cell_centroid[3 * a + 1];
+      const double rz = mesh.cell_centroid[3 * b + 2] - mesh.cell_centroid[3 * a + 2];
+      const double r_len = std::sqrt(rx * rx + ry * ry + rz * rz);
+      if (r_len > 1e-30) {
+        const double inv_r = 1.0 / r_len;
+        const double ex = rx * inv_r, ey = ry * inv_r, ez = rz * inv_r;
+        auto correct = [&](double g[3], double phi_a, double phi_b) {
+          const double corr = (phi_b - phi_a) * inv_r - (g[0] * ex + g[1] * ey + g[2] * ez);
+          g[0] += corr * ex;
+          g[1] += corr * ey;
+          g[2] += corr * ez;
+        };
+        correct(gu, prim[a].u, prim[b].u);
+        correct(gv, prim[a].v, prim[b].v);
+        correct(gw, prim[a].w, prim[b].w);
+        correct(gT, prim[a].T, prim[b].T);
+      }
       const double uf = 0.5 * (prim[a].u + prim[b].u);
       const double vf = 0.5 * (prim[a].v + prim[b].v);
       const double wf = 0.5 * (prim[a].w + prim[b].w);
@@ -142,6 +163,27 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
       gv[k] = 0.5 * (grad_v_[3 * a + static_cast<std::size_t>(k)] + grad_v_[3 * b + static_cast<std::size_t>(k)]);
       gw[k] = 0.5 * (grad_w_[3 * a + static_cast<std::size_t>(k)] + grad_w_[3 * b + static_cast<std::size_t>(k)]);
       gT[k] = 0.5 * (grad_T_[3 * a + static_cast<std::size_t>(k)] + grad_T_[3 * b + static_cast<std::size_t>(k)]);
+    }
+    const double rx = (fa.centroid[0] - mesh.cell_centroid[3 * a + 0]) +
+                      (mesh.cell_centroid[3 * b + 0] - fb.centroid[0]);
+    const double ry = (fa.centroid[1] - mesh.cell_centroid[3 * a + 1]) +
+                      (mesh.cell_centroid[3 * b + 1] - fb.centroid[1]);
+    const double rz = (fa.centroid[2] - mesh.cell_centroid[3 * a + 2]) +
+                      (mesh.cell_centroid[3 * b + 2] - fb.centroid[2]);
+    const double r_len = std::sqrt(rx * rx + ry * ry + rz * rz);
+    if (r_len > 1e-30) {
+      const double inv_r = 1.0 / r_len;
+      const double ex = rx * inv_r, ey = ry * inv_r, ez = rz * inv_r;
+      auto correct = [&](double g[3], double phi_a, double phi_b) {
+        const double corr = (phi_b - phi_a) * inv_r - (g[0] * ex + g[1] * ey + g[2] * ez);
+        g[0] += corr * ex;
+        g[1] += corr * ey;
+        g[2] += corr * ez;
+      };
+      correct(gu, prim[a].u, prim[b].u);
+      correct(gv, prim[a].v, prim[b].v);
+      correct(gw, prim[a].w, prim[b].w);
+      correct(gT, prim[a].T, prim[b].T);
     }
     const double uf = 0.5 * (prim[a].u + prim[b].u);
     const double vf = 0.5 * (prim[a].v + prim[b].v);

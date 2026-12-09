@@ -35,7 +35,8 @@ struct LsStencilCsr {
   std::vector<std::size_t> row_ptr;  // size n_cells + 1
   std::vector<long long> neighbours; // size nnz
   std::vector<double> dx;            // size 3 * nnz, packed [dx, dy, dz]
-  std::vector<double> inv;           // size 9 * n_cells
+  std::vector<double> wdx;           // size 3 * nnz, inverse-distance-squared weighted dx / |dx|^2
+  std::vector<double> inv;           // size 9 * n_cells, pseudoinverse of sum (dx/|dx|)(dx/|dx|)^T
   std::vector<int> rank;             // size n_cells
 };
 

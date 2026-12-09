@@ -298,7 +298,7 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
     for (std::size_t p = pb; p < pe; ++p) {
       const Primitive& qn = prim[static_cast<std::size_t>(grad_stencils_.neighbours[p])];
       const double dq[5] = {qn.rho - qc.rho, qn.u - qc.u, qn.v - qc.v, qn.w - qc.w, qn.p - qc.p};
-      const double* d = &grad_stencils_.dx[3 * p];
+      const double* d = &grad_stencils_.wdx[3 * p];
       for (int i = 0; i < 3; ++i)
         for (int m = 0; m < 5; ++m) b[i][m] += d[i] * dq[m];
     }

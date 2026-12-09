@@ -60,7 +60,7 @@ void LeastSquaresGradient::compute_gradients(const Mesh& mesh, std::span<const P
     for (std::size_t p = pb; p < pe; ++p) {
       const Primitive& qn = prim[static_cast<std::size_t>(stencils_.neighbours[p])];
       const double dq[4] = {qn.u - qc.u, qn.v - qc.v, qn.w - qc.w, qn.T - qc.T};
-      const double* d = &stencils_.dx[3 * p];
+      const double* d = &stencils_.wdx[3 * p];
       for (int i = 0; i < 3; ++i)
         for (int m = 0; m < 4; ++m) b[i][m] += d[i] * dq[m];
     }
@@ -96,7 +96,7 @@ void LeastSquaresGradient::compute_scalar_gradients(std::span<const double> q,
     const double qc = q[c];
     for (std::size_t p = pb; p < pe; ++p) {
       const double dq = q[static_cast<std::size_t>(stencils_.neighbours[p])] - qc;
-      const double* d = &stencils_.dx[3 * p];
+      const double* d = &stencils_.wdx[3 * p];
       for (int i = 0; i < 3; ++i) b[i] += d[i] * dq;
     }
     const double* inv = &stencils_.inv[9 * c];
