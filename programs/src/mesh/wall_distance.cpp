@@ -392,6 +392,29 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
   }
 
   // (1) 壁面ごとの内法線と接平面
+  // 2D 押し出し格子（全壁面中心の z 座標が同一）では face_radius が押し出し厚み Δz/2 を
+  // 含んで面幅 Δs/2 より桁違いに大きくなり、隣接曲面の 2 次外挿が他セルへ漏れて d が潰れる。
+  // 全壁面中心の z 広がりが実質ゼロのときは、メッシュ全体の z 厚み Δz = z_all_max - z_all_min
+  // から面内半幅 Δs/2 = area / (2·Δz) を厳密復元して横到達半径に使う（Δs < Δz でも Δs > Δz でも厳密）。
+  double z_min = std::numeric_limits<double>::infinity();
+  double z_max = -std::numeric_limits<double>::infinity();
+  for (long long fid : face_ids) {
+    const double z = mesh.faces[static_cast<std::size_t>(fid)].centroid[2];
+    z_min = std::min(z_min, z);
+    z_max = std::max(z_max, z);
+  }
+  const bool extruded_2d_z = (z_max - z_min) <= 1e-12;
+  double z_mesh_span = 0.0;
+  if (extruded_2d_z && !mesh.faces.empty()) {
+    double za_min = std::numeric_limits<double>::infinity();
+    double za_max = -std::numeric_limits<double>::infinity();
+    for (const FaceGeom& f : mesh.faces) {
+      za_min = std::min(za_min, f.centroid[2]);
+      za_max = std::max(za_max, f.centroid[2]);
+    }
+    z_mesh_span = za_max - za_min;
+  }
+
   std::vector<WallFaceLocal> walls(face_ids.size());
   for (std::size_t i = 0; i < face_ids.size(); ++i) {
     const FaceGeom& f = mesh.faces[static_cast<std::size_t>(face_ids[i])];
@@ -401,7 +424,14 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
       w.x[d] = f.centroid[d];
       w.m[d] = -f.normal[d];  // 壁の外向き法線の反向 = 流体側
     }
-    w.radius = f.face_radius;  // 接平面外挿を限定する面実寸(0 = 面中心距離へフォールバック)
+    double eff_radius = f.face_radius;
+    if (extruded_2d_z && z_mesh_span > 1e-12 && f.face_radius > 0.0 && f.area > 0.0) {
+      const double inplane_half = 0.5 * f.area / z_mesh_span;
+      if (inplane_half > 0.0 && inplane_half < eff_radius) {
+        eff_radius = inplane_half;
+      }
+    }
+    w.radius = eff_radius;  // 接平面外挿を限定する面実寸(0 = 面中心距離へフォールバック)
     build_tangent_frame(w.m, w.t1, w.t2);
   }
 
@@ -432,18 +462,17 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
       const double v = dot3(delta, w.t2);
       const double lateral = std::sqrt(u * u + v * v);
       // 接平面・曲面外挿を面の実寸(radius)より横へは伸ばさない。面の横範囲の外では
-      // 「面中心距離 - 面半径」を下限として、遠方で d → 0 に潰れるのを防ぐ。
-      // 面上(横方向が面半径以内)は従来式そのままなので平面壁の厳密性は不変。
-      // radius = 0 の面(実寸未知)は面中心距離そのものへ落ちる(保守的・有界)。
-      double d = normal_gap - (w.a * u * u + w.b * u * v + w.c * v * v);
-      // 下限の引き上げは候補平面より**前で**のみ。背面(h-q<=0)は従来どおり候補から落とす。
-      // 裏側へ reach を適用すると、同じ位置へ法線反向の面が並ぶ格子(ノズル板の実測例)で
-      // 板の裏の値が表に漏れ、min が板裏の reach に張り付いて壊れる。
-      if (d > 0.0) {
-        const double reach = lateral - w.radius;
-        if (reach > d) d = reach;
-      }
-      // 曲面の外挿が負になった候補(遠方候補・凸部の外挿暴れ)は壁距離として使わない。
+      // (u, v) を面半径へクランプして曲面高さを評価し、面端からの横はみ出し reach = lateral - radius
+      // と合成したユークリッド距離 √(d_surf² + reach²) を使う（凹曲面での外挿潰れ・前縁上流の
+      // d→0 を防止）。面上(lateral <= radius)は従来式とビット同一。
+      const double reach = (lateral > w.radius) ? (lateral - w.radius) : 0.0;
+      const double scale = (reach > 0.0 && lateral > 0.0) ? (w.radius / lateral) : 1.0;
+      const double uc = u * scale;
+      const double vc = v * scale;
+      const double d_surf = normal_gap - (w.a * uc * uc + w.b * uc * vc + w.c * vc * vc);
+      // 背面(d_surf <= 0)は従来どおり候補から落とす（ノズル板の裏面漏れ防止）。
+      if (!(d_surf > 0.0) || !std::isfinite(d_surf)) continue;
+      const double d = (reach > 0.0) ? std::hypot(d_surf, reach) : d_surf;
       if (!(d > 0.0) || !std::isfinite(d)) continue;
       if (!found || d < best_d) best_d = d;
       found = true;

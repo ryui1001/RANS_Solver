@@ -776,20 +776,20 @@ int main(int argc, char** argv) {
     const WallDistanceField& field = engine.compute(mesh);
     GATE_CHECK(field.all_defined());
     const double dy = kLy / 12.0;
-    const double h = 0.5 * dy;                 // 全セル中心の y
-    const double r_face = 0.5 * std::hypot(1.0, 0.5);  // ymin 面 dx=1, dz=0.5 の対角半分
+    const double h = 0.5 * dy;       // 全セル中心の y
+    const double r_inplane = 0.5;    // 2D 押し出し面の面内半幅 dx/2 = 0.5
     const double x_c[4] = {0.5, 1.5, 2.5, 3.5};
     for (int i = 0; i < 4; ++i) {
       const double lateral = std::min(std::abs(x_c[i] - 0.5), std::abs(x_c[i] - 1.5));
-      // 壁直上(lateral <= R)= 平面距離 h。壁端の外は max(h, 面中心距離 - 面半径)。
-      // (下限は接平面内の reach のみで法線成分を含まない = 真の斜め距離に対して
-      //  保守側(小)。旧定義の無限外挿だと h=0.083 に潰れて壁端情報を全く失う)
-      const double want = std::max(h, lateral - r_face);
+      // 壁直上(lateral <= dx/2)= 平面距離 h。壁端の外は壁端までの厳密ユークリッド距離 √(h² + (lateral - dx/2)²)。
+      const double reach = std::max(0.0, lateral - r_inplane);
+      const double want = (reach > 0.0) ? std::hypot(h, reach) : h;
       const std::string tag = "finite-wall clamp cell i=" + std::to_string(i);
       GATE_CHECK_NEAR(field.distance[static_cast<std::size_t>(i)], want, 1.0e-12, tag.c_str());
     }
     GATE_CHECK_NEAR(field.d_min, h, 1.0e-12, "finite-wall d_min(壁直上セル)");
-    GATE_CHECK_NEAR(field.d_max, 2.0 - r_face, 1.0e-12, "finite-wall d_max(壁端から最遠)");
+    GATE_CHECK_NEAR(field.d_max, std::hypot(kLy - 0.5 * dy, 2.0 - r_inplane), 1.0e-12,
+                    "finite-wall d_max(壁端から最遠)");
     std::cout << "  finite_wall_clamp            cells=4 max|d-exact|<1e-12 "
               << "d=[" << field.d_min << ", " << field.d_max << "]\n";
   }

@@ -569,9 +569,9 @@ int main(int argc, char** argv) {
       if (k == "wall") bc0.add(p.name, std::make_unique<TurbWallZeroBc>());
       else if (k == "inflow_total" || k == "inflow" || k == "farfield") {
         bc0.add(p.name, std::make_unique<TurbInletRatioBc>(sa_ratio));
-      } else {
-        bc0.add(p.name, std::make_unique<TurbPreserveBc>());
       }
+      // 未登録パッチ（symmetry / outflow / zmin / zmax）は ScalarTransport 既定の
+      // preserve (face_bc_=0) に任せ、境界 2 次補外による振動を防ぐ。
     }
     tmodel = std::make_unique<SaModel>(turb, wf, sa_use_ft2);
     sa_src = std::make_unique<SaModel>(turb, wf, sa_use_ft2);
@@ -601,10 +601,8 @@ int main(int argc, char** argv) {
       } else if (k == "inflow_total" || k == "inflow" || k == "farfield") {
         bc0.add(p.name, std::make_unique<TurbInletFixedBc>(k_inf));
         bc1.add(p.name, std::make_unique<TurbInletFixedBc>(omega_inf));
-      } else {
-        bc0.add(p.name, std::make_unique<TurbPreserveBc>());
-        bc1.add(p.name, std::make_unique<TurbPreserveBc>());
       }
+      // 未登録パッチは preserve (face_bc_=0)。
     }
     tmodel = std::make_unique<SstModel>(turb, wf, omega_floor);
     sst_src = std::make_unique<SstModel>(turb, wf, omega_floor);
@@ -619,7 +617,12 @@ int main(int argc, char** argv) {
       nullptr, make_bcs(), std::make_unique<SteadyLocalTimeTerm>(cfl));
   Solver solver(mesh, gas, std::move(eq), make_time_integrator(mean_solver));
 
-  ScalarTransport transport(mesh, gas, wf);
+  // スカラー Venkatakrishnan(k=0) はスケール不変（ν̂~1e-5 で (Kh)^3>>Δf^2 による
+  // リミッタ無効化を防ぎ、前縁・逆圧力勾配域の負値アンダーシュートを抑制する）。
+  ScalarTransport transport(
+      mesh, gas, wf,
+      std::make_unique<MusclScalarReconstructor>(
+          std::make_unique<ScalarVenkatakrishnanLimiter>(0.0)));
   if (turb_mode == "sa") {
     transport.set_source(sa_src.get());
     transport.set_bc(&bc0);
