@@ -165,7 +165,7 @@ basis = """
  承認時刻: chat 2026-11-24T12:00:03Z(JST 21:00)。
  AI はこの承認記録を自分で変更しない(criteria-protection)。
 """
-content_sha256 = "104b2bca04a9c52e8f97a1171e67ecb965620db4130bccb9ff10dd3a2b4739d1"
+content_sha256 = "2027ba49990c928e260e61288936124a99c6bfe6748a9ff6bfd1eed9e55e58be"
 
 [dataset_roles]
 # 各 ID の役割と、比較に使う参照ファイル(パスは datasets/benchmarks/ からの相対)
@@ -323,20 +323,12 @@ flatplate_sst_reference = "SSTm(1994 版・plain SST)を合格判定の基準へ
 approval_scope = "第 1 回: 数値が入った項目のみ承認(空欄 5 項目は未承認)。第 2 回(2026-11-21)で [thresholds.wall_distance].max_err_vs_mesh_wall_over_cell_width=0.25 を承認。第 3 回(2026-11-22)で同じ表の max_rel_err_analytic_structured=1.0e-12(有効)と mindist 判定 4 キーを承認したが、mindist 判定 2 キーは同日の実測で判定式が無効と判明し空欄へ戻した(判定 skip。理由は basis【第 3 回承認 b) の判定は無効】)。第 4 回(2026-11-22)で mindist 判定 3 キー(壁接 gap / 近傍 p95 / 近傍外れ割合)を承認。第 5 回(2026-11-24)で [thresholds.mms].tol_p = 0.05 を承認(速度場固定の SA 輸送 MMS 実測から導出。根拠は basis【第 5 回承認】)。現行の空欄は backstep2d.reattach_vs_same_model_ref_abs_tol と、不使用に残した mindist 旧キー 3 のみ"
 second_approval_rule = "未承認の項目を含む比較は skip とし、pass にしない。初測値から導いた案を承認依頼として提示し、承認された時点でその比較だけを合否へ組み込む(壁距離では曲壁 0.25 と構造格子 1.0e-12 が合否へ組み込み可。mindist 判定は第 4 回承認まで skip)"
 wall_distance_curved_reference = "曲壁の壁距離は理想円筒面ではなく格子自身の境界面(多面体)への距離を基準とする(2026-11-21 第 2 回承認)。理想円筒面との差は sagitta として報告のみ"
-mindist_judgment_scope = "mindist.dat との 1 対 1 比較は壁直上セルのみ合否へ使い、遠方(n=4832)は定義差の分布記録専用に留める(2026-11-22 第 3 回承認で確定)。壁直上は壁接 32 セルと非接 256 セルに分けて別基準で見る(2026-11-22 実測で判明した参照側の床値刻みのため、混ぜて |ratio-1| を見ると p95 0.5 で fail。第 3 回承認時に記録した『外れ 1 件』は母集団を分けておらず誤り。正しくは 32 件)。判定キーは第 4 回承認待ち"
+mindist_judgment_scope = "mindist.dat との 1 対 1 比較は壁直上セルのみ合否へ使い、遠方(n=4832)は定義差の分布記録専用に留める(2026-11-22 第 3 回承認で確定)。壁直上は壁接 32 セルと非接 256 セルに分けて別基準で見る(2026-11-22 実測で判明した参照側の床値刻みのため、混ぜて |ratio-1| を見ると p95 0.5 で fail。第 3 回承認時に記録した『外れ 1 件』は母集団を分けておらず誤り。正しくは 32 件)。判定 3 キーは 2026-11-22 第 4 回承認で確定済み"
 
 [pending_second_approval]
 # 人間が承認できない状態(導出根拠が未生成)のまま残す項目。AI が数値を埋めない。
-# 壁距離: 曲壁(max_err_vs_mesh_wall_over_cell_width=0.25・第 2 回承認)と構造格子
-# (max_rel_err_analytic_structured=1.0e-12・第 3 回承認)は合否へ組み込み可。
-# mindist の判定は 2026-11-22 の実測で判定式が無効と判明し、壁接/非接を分けた下記 3 キーを
-# 第 4 回承認として依頼中(承認されるまで判定 skip。AI は数値を埋めない)。
-mindist_wall_adjacent_gap_vs_half_max = "第 4 回承認待ち。案 0.02(実測 |ratio-0.5| max 9.283e-03 を 2 倍して上切り)。壁に接する第一層セル 32 件のみ"
-mindist_near_interior_p95_rel_err = "第 4 回承認待ち。案 1.0e-06(実測 p95 2.914e-10。値は第 3 回承認で承認済みのものと同じ)。壁に接しない近傍セル 256 件のみ"
-mindist_near_interior_outlier_frac_max = "第 4 回承認待ち。案 0.01(実測 0 件 / 256 件。値は第 3 回承認で承認済みのものと同じ)"
+# 壁距離 3 項目(曲壁 0.25・構造格子 1.0e-12・mindist 3 キー)および mms.tol_p = 0.05 は
+# 第 2〜5 回承認で確定済み([thresholds.wall_distance]・[thresholds.mms] を参照)。
 backstep_reattach_vs_same_model_ref_abs_tol = "未承認。自前 3 段階の Richardson 差分 d_grid を実測後、max(2*d_grid, 0.10) を案として提示"
-# mms_tol_p は 2026-11-24 第 5 回承認で tol_p = 0.05 として承認済み([thresholds.mms] と
-# [approval].basis【第 5 回承認】)。S5 側の numerical_verification.toml は tol_p キーを持たず
-# 判定式をコメントで持つだけなので、揃える対象は無く、本ファイルの値が初回確定となる。
-# 参考(判定に使わない未決): bump2d の Sref/Cref 公式定義は典型入力との突き合わせが未完了。
-# 突き合わせが済むまで bump2d の絶対値比較は相対比較(C_D,ref を同一定義で揃える)に限定する。
+# 参考(確認済み): bump2d の Sref/Cref 公式定義は datasets/benchmarks/nasa_tmr/bump2d/SA/cfl3d_typical.inp より
+# SREF = 1.5, CREF = 1.5, BREF = 1.0 を 2026-12-09 に確認済み。

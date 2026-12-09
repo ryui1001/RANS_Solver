@@ -11,7 +11,7 @@
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
-| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS ＋スカラー壁法線陰緩和完了。`ctest` 21/21 PASS、`acceptance.json` 6 pass / 0 fail / 5 skip（S6 close 承認待ち） |
+| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS 完了。`ctest` 21/21 PASS、`acceptance.json` 6 pass / 2 fail（連成 MMS 境界 $O(h)$）/ 3 skip（細格子 3 段階ベンチマーク）。**案 A（2026-12-09 人間承認）**: 細格子基準（0.5–1.0%）は維持し、先に**高速化フェーズ**へ移行、高速化後に細格子再計測で PASS 確定 |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
