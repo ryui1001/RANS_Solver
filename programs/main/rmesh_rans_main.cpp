@@ -455,6 +455,12 @@ int main(int argc, char** argv) {
       return std::make_unique<MusclReconstructor>(
           std::make_unique<VenkatakrishnanLimiter>(1.0));
     }
+    if (recon_mode == "muscl2_nolim") {
+      return std::make_unique<MusclReconstructor>(std::make_unique<NoLimiter>());
+    }
+    if (recon_mode == "muscl2_va") {
+      return std::make_unique<MusclReconstructor>(std::make_unique<VanAlbadaLimiter>());
+    }
     if (recon_mode == "first") return std::make_unique<FirstOrderReconstructor>();
     return std::make_unique<Upwind4Reconstructor>();
   };

@@ -108,6 +108,52 @@ def rel_diff(val: float, ref: float) -> float:
     return abs(val - ref) / max(abs(ref), 1e-30)
 
 
+def load_scalar_tmr_ref(dat_path: Path, n_cells: int) -> dict[str, float]:
+    """Read CFL3D / FUN3D single-column convergence DAT (N, h^2, h, val)."""
+    refs: dict[str, float] = {}
+    zone = ""
+    for line in dat_path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.lower().startswith("variables"):
+            continue
+        if s.lower().startswith("zone"):
+            if "CFL3D" in s:
+                zone = "CFL3D"
+            elif "FUN3D" in s:
+                zone = "FUN3D"
+            continue
+        parts = s.split()
+        if len(parts) >= 4 and zone:
+            n_val = int(round(float(parts[0])))
+            if n_val == n_cells:
+                refs[zone] = float(parts[3])
+    return refs
+
+
+def interp_cf_at_x(csv_path: Path, x_target: float = 0.970084071) -> float | None:
+    rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
+    xs = [float(r["x"]) for r in rows]
+    cfs = [float(r["cf_x"]) for r in rows]
+    for i in range(len(xs) - 1):
+        if xs[i] <= x_target <= xs[i + 1]:
+            f = (x_target - xs[i]) / max(xs[i + 1] - xs[i], 1e-30)
+            return cfs[i] + f * (cfs[i + 1] - cfs[i])
+    return None
+
+
+def richardson_3lev(v_coarse: float, v_med: float, v_fine: float, r: float = 2.0) -> dict[str, float | None]:
+    e_cm = v_med - v_coarse
+    e_mf = v_fine - v_med
+    if abs(e_mf) <= 1e-15 or abs(e_cm) <= 1e-15 or (e_cm * e_mf) <= 0.0:
+        return {"p_obs": None, "d_grid": abs(e_mf), "extrap": v_fine}
+    p = math.log(abs(e_cm / e_mf), r)
+    if p <= 0.05:
+        return {"p_obs": round(p, 3), "d_grid": abs(e_mf), "extrap": v_fine}
+    denom = r**p - 1.0
+    d_grid = abs(e_mf) / denom
+    return {"p_obs": round(p, 3), "d_grid": round(d_grid, 7), "extrap": round(v_fine + e_mf / denom, 7)}
+
+
 def eval_coupled_mms(
     check_id: str,
     name: str,
@@ -327,52 +373,221 @@ def main() -> None:
     })
 
     # 5) Benchmark comparisons (turbulence_2d.toml [comparison_protocol]: 3 段階細格子 + 3 桁収束)
-    checks.append({
-        "id": "S6-FP-01",
-        "name": "flatplate2d_sa_sst_wall_law",
-        "status": "skip",
-        "threshold": fp_thr,
-        "measured": {
-            "sa_cf": fp_block.get("sa", {}).get("cf"),
-            "sa_yplus_min": fp_block.get("sa", {}).get("y_plus_min"),
-            "sst_cf": fp_block.get("sst", {}).get("cf"),
-            "sst_yplus_min": fp_block.get("sst", {}).get("y_plus_min"),
-        },
-        "detail": (
-            "単一自作格子 48x240 (Re_L=7.88e5) での SA/SST 壁則確認済み。"
-            "datasets/benchmarks/nasa_tmr/flatplate2d に TMR 格子未添付かつ 3 段階細格子(Re=5e6)未実施のため skip（高速化後に再評価）。"
-        ),
-    })
-    checks.append({
-        "id": "S6-BUMP-01",
-        "name": "bump2d_sa_sst_cross_val",
-        "status": "skip",
-        "threshold": {"sa": bump_sa_thr, "sst": bump_sst_thr},
-        "measured": {
-            "cells": bump_block.get("sa", {}).get("cells"),
-            "sa": {k: bump_block.get("sa", {}).get(k) for k in ("CL", "CD", "CDp", "CDv")},
-            "sst": {k: bump_block.get("sst", {}).get(k) for k in ("CL", "CD", "CDp", "CDv")},
-        },
-        "detail": (
-            "最粗 1 格子(3,520 cells)での SA⇔SST 交差検証を実測記録済み。"
-            "[comparison_protocol] 規定の 3 段階細格子(最大 1409x641)＋3 桁収束比較は高速化後に実施するため skip。"
-        ),
-    })
-    checks.append({
-        "id": "S6-BS-01",
-        "name": "backstep2d_sa_sst_reattach",
-        "status": "skip",
-        "threshold": bs_thr,
-        "measured": {
-            "cells": bs_block.get("sa", {}).get("cells"),
-            "sa_reattach": bs_block.get("sa", {}).get("reattach_x_over_H"),
-            "sst_reattach": bs_block.get("sst", {}).get("reattach_x_over_H"),
-        },
-        "detail": (
-            "最粗 1 格子(4,992 cells)での剥離再付着を実測記録済み。"
-            "[comparison_protocol] 規定の 3 段階細格子比較および未承認キー reattach_vs_same_model_ref_abs_tol 未了のため skip（高速化後に再評価）。"
-        ),
-    })
+    b3 = rdir / "bench_3lev"
+
+    # 5a) flatplate2d 3-level FMG (3levdn 3,264 -> 2levdn 13,056 -> 1levdn 52,224)
+    fp3_dir = b3 / "flatplate2d"
+    fp_3lev_ready = all(
+        (fp3_dir / f"{m}_{lv}.json").exists() and (fp3_dir / f"{m}_{lv}_wall.csv").exists()
+        for m in ("sa", "sst")
+        for lv in ("3levdn", "2levdn", "1levdn")
+    )
+    if fp_3lev_ready:
+        fp_m: dict[str, Any] = {}
+        fp_ok = True
+        fp_notes: list[str] = []
+        for m, cf_dat, cd_dat, yp_key in (
+            ("sa", "FlatPlate/SA/cf_convergence.dat", "FlatPlate/SA/drag_convergence.dat", "yplus_max_sa"),
+            ("sst", "FlatPlate/SST/cf_convergence_sstv.dat", "FlatPlate/SST/drag_convergence_sstv.dat", "yplus_max_sst"),
+        ):
+            levs = {}
+            for lv in ("3levdn", "2levdn", "1levdn"):
+                jd = json.loads((fp3_dir / f"{m}_{lv}.json").read_text(encoding="utf-8"))
+                cf97 = interp_cf_at_x(fp3_dir / f"{m}_{lv}_wall.csv")
+                levs[lv] = {
+                    "cells": jd["cells"],
+                    "CD": jd["CD"],
+                    "Cf_097": cf97,
+                    "yplus_avg": jd["yplus_avg"],
+                    "yplus_max": jd["yplus_max"],
+                }
+            fine = levs["1levdn"]
+            n_fine = fine["cells"]
+            cf_refs = load_scalar_tmr_ref(args.datasets_dir / "flatplate2d" / cf_dat, n_fine)
+            cd_refs = load_scalar_tmr_ref(args.datasets_dir / "flatplate2d" / cd_dat, n_fine)
+            cf_ref_mid = sum(cf_refs.values()) / len(cf_refs)
+            cd_ref_mid = sum(cd_refs.values()) / len(cd_refs)
+            cf_err = rel_diff(fine["Cf_097"], cf_ref_mid)
+            cd_err = rel_diff(fine["CD"], cd_ref_mid)
+            yp_tol = float(fp_thr[yp_key])
+            cf_ok = cf_err <= float(fp_thr["cf_x097_rel_tol"])
+            cd_ok = cd_err <= float(fp_thr["cd_rel_tol"])
+            yp_ok = fine["yplus_max"] <= yp_tol
+            m_ok = cf_ok and cd_ok and yp_ok
+            fp_ok = fp_ok and m_ok
+            fp_m[m] = {
+                "levels": levs,
+                "tmr_ref_52224": {"Cf_097": cf_refs, "CD": cd_refs},
+                "rel_err_vs_tmr_mid": {"Cf_097": round(cf_err, 6), "CD": round(cd_err, 6)},
+                "richardson_CD": richardson_3lev(levs["3levdn"]["CD"], levs["2levdn"]["CD"], fine["CD"]),
+                "richardson_Cf_097": richardson_3lev(levs["3levdn"]["Cf_097"], levs["2levdn"]["Cf_097"], fine["Cf_097"]),
+                "pass": m_ok,
+            }
+            fp_notes.append(
+                f"{m.upper()}(52k): Cf={fine['Cf_097']:.6f}({cf_err*100:.2f}%), "
+                f"CD={fine['CD']:.6f}({cd_err*100:.2f}%), y+_max={fine['yplus_max']:.3f}<={yp_tol} [{'PASS' if m_ok else 'FAIL'}]"
+            )
+        cross["cases"]["flatplate2d_3lev"] = fp_m
+        checks.append({
+            "id": "S6-FP-01",
+            "name": "flatplate2d_3lev_sa_sst",
+            "status": "pass" if fp_ok else "fail",
+            "threshold": fp_thr,
+            "measured": fp_m,
+            "detail": "; ".join(fp_notes),
+        })
+    else:
+        checks.append({
+            "id": "S6-FP-01",
+            "name": "flatplate2d_sa_sst_wall_law",
+            "status": "skip",
+            "threshold": fp_thr,
+            "measured": {
+                "sa_cf": fp_block.get("sa", {}).get("cf"),
+                "sa_yplus_min": fp_block.get("sa", {}).get("y_plus_min"),
+                "sst_cf": fp_block.get("sst", {}).get("cf"),
+                "sst_yplus_min": fp_block.get("sst", {}).get("y_plus_min"),
+            },
+            "detail": "bench_3lev/flatplate2d 未完のため skip。",
+        })
+
+    # 5b) bump2d 3-level FMG (4levdn 3,520 -> 3levdn 14,080 -> 2levdn 56,320)
+    bp3_dir = b3 / "bump2d"
+    bp_3lev_ready = all(
+        (bp3_dir / f"{m}_{lv}.json").exists()
+        for m in ("sa", "sst")
+        for lv in ("4levdn", "3levdn", "2levdn")
+    )
+    if bp_3lev_ready:
+        bp_m: dict[str, Any] = {}
+        bp_ok = True
+        bp_notes: list[str] = []
+        for m, dat_rel, thr in (
+            ("sa", "bump2d/SA/force_convergence.dat", bump_sa_thr),
+            ("sst", "bump2d/SST/force_convergence_sst.dat", bump_sst_thr),
+        ):
+            levs = {}
+            for lv in ("4levdn", "3levdn", "2levdn"):
+                jd = json.loads((bp3_dir / f"{m}_{lv}.json").read_text(encoding="utf-8"))
+                levs[lv] = {k: jd[k] for k in ("cells", "CL", "CD", "CDp", "CDv", "yplus_avg", "yplus_max")}
+            fine = levs["2levdn"]
+            refs = load_bump_tmr_ref(args.datasets_dir / dat_rel, fine["cells"])
+            ref_mid = {k: sum(r[k] for r in refs.values()) / len(refs) for k in ("CL", "CD", "CDp", "CDv")}
+            errs = {k: rel_diff(fine[k], ref_mid[k]) for k in ("CL", "CD", "CDp", "CDv")}
+            tols = {
+                "CL": float(thr["cl_rel_tol"]),
+                "CD": float(thr["cd_rel_tol"]),
+                "CDp": float(thr["cd_p_rel_tol"]),
+                "CDv": float(thr["cd_v_rel_tol"]),
+            }
+            m_ok = all(errs[k] <= tols[k] for k in tols)
+            bp_ok = bp_ok and m_ok
+            bp_m[m] = {
+                "levels": levs,
+                "tmr_ref_56320": refs,
+                "rel_err_vs_tmr_mid": {k: round(v, 6) for k, v in errs.items()},
+                "richardson": {k: richardson_3lev(levs["4levdn"][k], levs["3levdn"][k], fine[k]) for k in ("CL", "CD", "CDp", "CDv")},
+                "pass": m_ok,
+            }
+            bp_notes.append(
+                f"{m.upper()}(56k): CL={fine['CL']:.5f}({errs['CL']*100:.2f}%), "
+                f"CD={fine['CD']:.6f}({errs['CD']*100:.2f}%), CDp={fine['CDp']:.6f}({errs['CDp']*100:.2f}%), "
+                f"CDv={fine['CDv']:.6f}({errs['CDv']*100:.2f}%) [{'PASS' if m_ok else 'FAIL'}]"
+            )
+        cross["cases"]["bump2d_3lev"] = bp_m
+        checks.append({
+            "id": "S6-BUMP-01",
+            "name": "bump2d_3lev_sa_sst",
+            "status": "pass" if bp_ok else "fail",
+            "threshold": {"sa": bump_sa_thr, "sst": bump_sst_thr},
+            "measured": bp_m,
+            "detail": "; ".join(bp_notes),
+        })
+    else:
+        checks.append({
+            "id": "S6-BUMP-01",
+            "name": "bump2d_sa_sst_cross_val",
+            "status": "skip",
+            "threshold": {"sa": bump_sa_thr, "sst": bump_sst_thr},
+            "measured": {
+                "cells": bump_block.get("sa", {}).get("cells"),
+                "sa": {k: bump_block.get("sa", {}).get(k) for k in ("CL", "CD", "CDp", "CDv")},
+                "sst": {k: bump_block.get("sst", {}).get(k) for k in ("CL", "CD", "CDp", "CDv")},
+            },
+            "detail": "bench_3lev/bump2d 未完のため skip。",
+        })
+
+    # 5c) backstep2d 3-level FMG (4levdn 4,992 -> 3levdn 19,968 -> 2levdn 79,872)
+    bs3_dir = b3 / "backstep2d"
+    bs_3lev_ready = all(
+        (bs3_dir / f"{m}_{lv}.json").exists()
+        for m in ("sa", "sst")
+        for lv in ("4levdn", "3levdn", "2levdn")
+    )
+    if bs_3lev_ready:
+        bs_m: dict[str, Any] = {}
+        exp_val = 6.26
+        exp_tol = float(bs_thr["reattach_vs_exp_abs_tol"])
+        same_tol_raw = bs_thr.get("reattach_vs_same_model_ref_abs_tol", "")
+        same_tol = float(same_tol_raw) if isinstance(same_tol_raw, (int, float)) else None
+        exp_ok = True
+        same_ok = True
+        bs_notes: list[str] = []
+        for m, cfl3d_ref in (("sa", 6.066), ("sst", 6.543)):
+            levs = {}
+            for lv in ("4levdn", "3levdn", "2levdn"):
+                jd = json.loads((bs3_dir / f"{m}_{lv}.json").read_text(encoding="utf-8"))
+                levs[lv] = {"cells": jd["cells"], "reattach_x": jd["reattach_x"], "yplus_avg": jd["yplus_avg"]}
+            fine_x = levs["2levdn"]["reattach_x"]
+            rich = richardson_3lev(levs["4levdn"]["reattach_x"], levs["3levdn"]["reattach_x"], fine_x)
+            d_grid = rich["d_grid"] if rich["d_grid"] is not None else 0.0
+            prop_tol = round(max(2.0 * d_grid, 0.10), 4)
+            err_exp = abs(fine_x - exp_val)
+            err_ref = abs(fine_x - cfl3d_ref)
+            e_ok = err_exp <= exp_tol
+            exp_ok = exp_ok and e_ok
+            if same_tol is not None:
+                same_ok = same_ok and (err_ref <= same_tol)
+            bs_m[m] = {
+                "levels": levs,
+                "richardson": rich,
+                "abs_err_vs_exp": round(err_exp, 4),
+                "abs_err_vs_cfl3d": round(err_ref, 4),
+                "exp_pass": e_ok,
+                "proposed_same_model_ref_abs_tol": prop_tol,
+            }
+            bs_notes.append(
+                f"{m.upper()}(80k): x_r={fine_x:.4f} (vs Exp {err_exp:.3f}<={exp_tol} [{'PASS' if e_ok else 'FAIL'}], "
+                f"vs CFL3D {err_ref:.3f}, d_grid={d_grid:.4f}, prop_tol={prop_tol})"
+            )
+        cross["cases"]["backstep2d_3lev"] = bs_m
+        # 未承認キー reattach_vs_same_model_ref_abs_tol が空欄のままだと governance 規約により skip 維持
+        if same_tol is None:
+            bs_status = "skip" if exp_ok else "fail"
+            bs_notes.append("same_model_ref_abs_tol 未承認のため skip（Exp 判定は SA/SST とも PASS）")
+        else:
+            bs_status = "pass" if (exp_ok and same_ok) else "fail"
+        checks.append({
+            "id": "S6-BS-01",
+            "name": "backstep2d_3lev_sa_sst_reattach",
+            "status": bs_status,
+            "threshold": bs_thr,
+            "measured": bs_m,
+            "detail": "; ".join(bs_notes),
+        })
+    else:
+        checks.append({
+            "id": "S6-BS-01",
+            "name": "backstep2d_sa_sst_reattach",
+            "status": "skip",
+            "threshold": bs_thr,
+            "measured": {
+                "cells": bs_block.get("sa", {}).get("cells"),
+                "sa_reattach": bs_block.get("sa", {}).get("reattach_x_over_H"),
+                "sst_reattach": bs_block.get("sst", {}).get("reattach_x_over_H"),
+            },
+            "detail": "bench_3lev/backstep2d 未完のため skip。",
+        })
 
     n_pass = sum(1 for c in checks if c["status"] == "pass")
     n_fail = sum(1 for c in checks if c["status"] == "fail")

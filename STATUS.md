@@ -11,7 +11,7 @@
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
-| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS 完了。`ctest` 21/21 PASS、`acceptance.json` 6 pass / 2 fail（連成 MMS 境界 $O(h)$）/ 3 skip（細格子 3 段階ベンチマーク）。**案 A（2026-12-09 人間承認）**: 細格子基準（0.5–1.0%）は維持し、先に**高速化フェーズ**へ移行、高速化後に細格子再計測で PASS 確定 |
+| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS ＋ 高速化 Pass 1〜5 ＋ 3 階層細格子ベンチマーク完了。`ctest` 21/21 PASS、`acceptance.json` 6 pass / 4 fail（連成 MMS 2 件 + `S6-FP-01` SST 先端特異点 $y^+_{\max}=0.223$ + `S6-BUMP-01`）/ 1 skip（`S6-BS-01` 空欄キー）。**`flatplate2d` SA は全項目 PASS（$C_f$ `-0.11%`, $C_D$ `+0.05%`）、SST も $C_f$ `+0.09%`, $C_D$ `+0.47%` PASS**。`backstep2d` は SA/SST とも Exp 判定 PASS（SST vs CFL3D `-0.053`） |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -137,7 +137,18 @@
   - **Pass 3 (`553ae86`)**: `evaluate_residual_only`（`eval_j_dir` の `TimeTerm` 省略）、前処理・Line-SGS Red-Black 列並列＋`rbgs_sweep_first()`、`ScalarLineSgs::solve_line` Red-Black 並列化（`bump2d_3levdn` `nk.precond_apply` `2.397` → **`0.243 ms/call` = 9.87×**、`flat_plate` 48×240 `coupled.mean_flow` `3.29` → **`1.34 s`**）。
   - **Pass 4 (`c3aa1ca`)**: `MusclScalarReconstructor::ensure_boundary_cache` の $O(N_{\mathrm{bnd}}\times N_{\mathrm{int}})$ 二次バグを $O(N_{\mathrm{int}})$ CSR 化、スカラー再構成並列化、Venkatakrishnan リミッタ 1-pass 融合、解析的鏡像 SLAU 滑り壁（`bump2d_3levdn` `turb.prepare_scalar` `1.673` → **`0.168 s` = 9.96×**、`coupled.turb_transport` `1.764` → **`0.252 s` = 7.01×**）。
   - **Pass 5 (`0a984d5`)**: `LsStencilCsr` 平坦化、`ScalarTransport` セル集約 CSR 並列化（`prepare_multi_scalar` / `accumulate_residual`）、DGKS 選択的再直交化 CGS2、`SlipWallBc` 並列残差集約・`workspace::clear()` 並列化（`bump2d_3levdn` `coupled.turb_transport` `0.252` → **`0.091 s`** = Pass 3 比 **19.4×**、`bump2d_2levdn` 56,320 セル `10.31` → **`9.11 s`**、`T=6/12` ビット一致）。
-  - **3 階層 FMG 実走（`bump2d` SST: `4levdn` 3.5k → `3levdn` 14k → `2levdn` 56k セル）**: 全 3 階層合計 **`54.49 s`**（L1 `19.40 s` / L2 `7.71 s` / L3 `27.38 s`、`y+_avg = 0.217`, `CL = 0.03864`, `CD = 0.03576`, `mut/mu_max = 347.4`）。次は 3 階層細格子ベンチマーク（`flat_plate` / `bump2d` / `backstep2d`）の本計測・`turbulence_2d.toml` 判定へ進行可能。
+  - **3 階層 FMG 実走（`bump2d` SST: `4levdn` 3.5k → `3levdn` 14k → `2levdn` 56k セル）**: 全 3 階層合計 **`54.49 s`**（L1 `19.40 s` / L2 `7.71 s` / L3 `27.38 s`）。
+- **S6 3 階層細格子ベンチマーク・物理離散化修正（2026-12-09、`cbbeb95`..HEAD、`ctest` 21/21 PASS、`turbulence_2d.toml` 無変更・`criteria_sha256_valid: true`）**:
+  - **主要修正**: WLSQ 勾配（$w^2=1/|d|^2$）＋粘性面勾配 Haselbacher/Blazek 方向補正（`cbbeb95`）、非保存 SA 対流流束の余剰 $\rho_f$ 除去＋`--sa-noft2`（`e704ddf`）、2D $z$ 押出格子での `WallDistance` 面内半幅厳密クランプ＋スケール不変 `ScalarVenkatakrishnanLimiter(0.0)`＋非壁面 `TurbPreserveBc` 除外（`1076734`）、`rmesh_rans_main` にスケール不変 `VanAlbadaLimiter`（`--recon muscl2_va`）・`NoLimiter`（`--recon muscl2_nolim`）を追加。
+  - **`flatplate2d` 3 階層（`3levdn` 3.3k → `2levdn` 13k → `1levdn` 52,224 セル、`S6-FP-01`）**:
+    - **SA (`--sa-noft2`)**: $C_f(0.97)=0.002703$（TMR 中央値比 **-0.11%** ≤ 0.5% **PASS**）、$C_D=0.002856$（**+0.05%** ≤ 0.6% **PASS**）、$y^+_{\max}=0.214 \le 1.0$ **PASS**（SA 全項目 PASS）。
+    - **SST**: $C_f(0.97)=0.002685$（**+0.09%** ≤ 0.5% **PASS**）、$C_D=0.002847$（**+0.47%** ≤ 0.6% **PASS**）。唯一 $y^+_{\max}=0.223 \le 0.2$ のみ前縁特異点（$x=0.0010$ の 1 面のみ > 0.2、残り 223/224 面は $\le 0.142$、$y^+_{\mathrm{avg}}=0.1005$）で未達。
+  - **`backstep2d` 3 階層（`4levdn` 5k → `3levdn` 20k → `2levdn` 79,872 セル、`S6-BS-01`）**:
+    - **SA**: $x_r=6.4591$（$p=2.58, d_{\mathrm{grid}}=0.0149, x_{\mathrm{ext}}=6.4739$；Exp `6.26` 差 `+0.199 <= 0.40` **PASS**、CFL3D `6.066` 差 `+0.393`）。
+    - **SST**: $x_r=6.4899$（$p=2.73, d_{\mathrm{grid}}=0.0038, x_{\mathrm{ext}}=6.4937$；Exp `6.26` 差 `+0.230 <= 0.40` **PASS**、CFL3D `6.543` 差 **`-0.053`**）。`reattach_vs_same_model_ref_abs_tol` 未承認のため `skip`（提案値 `0.10`）。
+  - **`bump2d` 3 階層（`4levdn` 3.5k → `3levdn` 14k → `2levdn` 56,320 セル、`S6-BUMP-01`）**:
+    - 無次元化なしの `VenkatakrishnanLimiter(1.0)` がバンプ頂部の滑らかな圧力極小をクリップしていた真因を特定し、`VanAlbadaLimiter`（`--recon muscl2_va`, `--cfl 50`）で SST `2levdn` の $C_{Dp}$ 誤差を **+63.95% → +3.37%**（`0.000447` vs TMR `0.000432`）、$C_L=0.02519$（`+0.91%`）、$C_D=0.003497$（`-2.59%`）、$C_{Dv}=0.003050$（`-3.41%`）まで大幅改善。SA `2levdn` は $C_L=0.02522$ (`1.80%`), $C_{Dp}=0.000514$ (`27.84%`), $C_{Dv}=0.002873$ (`9.56%`, 残差 `22,032` で未完全収束)。
+  - **受入判定（`results/S6/acceptance.json`）**: **6 PASS / 4 FAIL / 1 SKIP**（`criteria_sha256_valid: true`, `s6_pass_claimable: false`）。残課題: (1) `bump2d` 56k の完全収束加速（LU-SGS 残差停滞の解消＋逆圧力勾配 SA $C_f$ 診断）、(2) `flatplate2d` SST `0levdn`（208k）または前縁特異点 $y^+_{\max}$ 確認、(3) `S6-BS-01` の `reattach_vs_same_model_ref_abs_tol = 0.10` 人間承認、(4) 連成 MMS 境界 $O(h)$（`S6-MMS-02/03`）。
 
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol` と、不使用のまま残した mindist 旧キー 3 つ（`mindist_nearwall_p95_rel_err` / `mindist_nearwall_outlier_frac_max` / `mindist_outlier_band`）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。乱流 MMS の `tol_p` は第 5 回承認で 0.05 が入り空欄から外れた。
