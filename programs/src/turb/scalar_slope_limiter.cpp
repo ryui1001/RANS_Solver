@@ -131,49 +131,42 @@ void ScalarVenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
                       "ScalarVenkatakrishnanLimiter input/output span size mismatch");
   }
   if (nc == 0) return;
-  ensure_scalar_csr(mesh, csr_);
-
-  q_min_.resize(nc);
-  q_max_.resize(nc);
-  eps3_.resize(nc);
-
-  parallel_for_heavy(0, nc, [&](std::size_t c) {
-    q_min_[c] = q[c];
-    q_max_[c] = q[c];
-    phi_out[c] = 1.0;
-    // k は部品構築時に固定されループ内で変化しない（部品選択はループ外）。
+  const bool csr_miss = ensure_scalar_csr(mesh, csr_);
+  if (csr_miss) {
+    eps3_.resize(nc);
     if (k_ > 0.0) {
-      const double kh = k_ * std::cbrt(mesh.cell_volume[c]);
-      eps3_[c] = kh * kh * kh;
+      for (std::size_t c = 0; c < nc; ++c) {
+        const double kh = k_ * std::cbrt(mesh.cell_volume[c]);
+        eps3_[c] = kh * kh * kh;
+      }
     } else {
-      eps3_[c] = 0.0;
+      std::fill(eps3_.begin(), eps3_.end(), 0.0);
     }
-  });
-
-  // 近傍 min/max gather（内面＋周期。既存 5 成分版と同じ面順・同じ減約順）。
-  parallel_for_heavy(0, nc, [&](std::size_t c) {
-    for (std::size_t e = csr_.gather_off[c]; e < csr_.gather_off[c + 1]; ++e) {
-      const double vb = q[csr_.gather_other[e]];
-      q_min_[c] = std::fmin(q_min_[c], vb);
-      q_max_[c] = std::fmax(q_max_[c], vb);
-    }
-  });
+  }
 
   const double k = k_;
-  parallel_for_heavy(0, nc, [&](std::size_t c) {
+  // Fused single-pass min/max gather + Venkatakrishnan evaluation (cell-independent, bit-identical).
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    const double qc = q[c];
+    double qmin = qc;
+    double qmax = qc;
+    for (std::size_t e = csr_.gather_off[c]; e < csr_.gather_off[c + 1]; ++e) {
+      const double vb = q[csr_.gather_other[e]];
+      qmin = std::fmin(qmin, vb);
+      qmax = std::fmax(qmax, vb);
+    }
     const double e3 = eps3_[c];
+    const double gx = grad3[3 * c + 0];
+    const double gy = grad3[3 * c + 1];
+    const double gz = grad3[3 * c + 2];
     double phi = 1.0;
     for (std::size_t e = csr_.limit_off[c]; e < csr_.limit_off[c + 1]; ++e) {
       const LimiterCsrCache::LimitEntry& le = csr_.limit_adj[e];
-      const double gn = grad3[3 * c + 0] * le.v[0] + grad3[3 * c + 1] * le.v[1] +
-                        grad3[3 * c + 2] * le.v[2];
-      const double df = gn * le.sdist;
-      // 零除算ガード（既存版と同じ）。部品選択の分岐ではない。
+      const double df = (gx * le.v[0] + gy * le.v[1] + gz * le.v[2]) * le.sdist;
       if (df == 0.0) continue;
-      const double qc = q[c];
-      const double dext = (df > 0.0) ? (q_max_[c] - qc) : (q_min_[c] - qc);
-      const double phi_f = eval_vk_phi(dext, df, e3, k);
-      phi = std::fmin(phi, phi_f);
+      const double dext = (df > 0.0) ? (qmax - qc) : (qmin - qc);
+      phi = std::fmin(phi, eval_vk_phi(dext, df, e3, k));
     }
     phi_out[c] = phi;
   });

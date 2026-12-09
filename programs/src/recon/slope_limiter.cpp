@@ -200,40 +200,34 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     }
   }
 
-  q_min_.resize(5 * nc);
-  q_max_.resize(5 * nc);
-  std::vector<double>& q_min = q_min_;
-  std::vector<double>& q_max = q_max_;
-  std::vector<double>& eps3 = eps3_;
-
-  parallel_for_heavy(0, nc, [&](std::size_t c) {
-    for (int m = 0; m < 5; ++m) {
-      const double v = prim_comp(prim[c], m);
-      q_min[5 * c + static_cast<std::size_t>(m)] = v;
-      q_max[5 * c + static_cast<std::size_t>(m)] = v;
-      phi_out[5 * c + static_cast<std::size_t>(m)] = 1.0;
-    }
-  });
-
-  gather_neighbour_minmax(nc, csr_, prim, q_min, q_max);
-
+  const std::vector<double>& eps3 = eps3_;
   const double k = k_;
-  parallel_for_heavy(0, nc, [&](std::size_t c) {
+  // Fused single-pass min/max gather + Venkatakrishnan limiter per cell (bit-identical, zero q_min/q_max RAM traffic).
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    const Primitive& pc = prim[c];
+    const double qc[5] = {pc.rho, pc.u, pc.v, pc.w, pc.p};
+    double qmin[5] = {qc[0], qc[1], qc[2], qc[3], qc[4]};
+    double qmax[5] = {qc[0], qc[1], qc[2], qc[3], qc[4]};
+    for (std::size_t e = csr_.gather_off[c]; e < csr_.gather_off[c + 1]; ++e) {
+      const Primitive& qn = prim[csr_.gather_other[e]];
+      const double vb[5] = {qn.rho, qn.u, qn.v, qn.w, qn.p};
+      for (int m = 0; m < 5; ++m) {
+        qmin[m] = std::fmin(qmin[m], vb[m]);
+        qmax[m] = std::fmax(qmax[m], vb[m]);
+      }
+    }
     const double e3 = eps3[c];
+    const double* gbase = &cell_grad[15 * c];
     double phi[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
     for (std::size_t e = csr_.limit_off[c]; e < csr_.limit_off[c + 1]; ++e) {
       const LimiterCsrCache::LimitEntry& le = csr_.limit_adj[e];
       for (int m = 0; m < 5; ++m) {
-        const std::size_t gi = 15 * c + 3 * static_cast<std::size_t>(m);
-        const double gn = cell_grad[gi + 0] * le.v[0] + cell_grad[gi + 1] * le.v[1] +
-                          cell_grad[gi + 2] * le.v[2];
-        const double df = gn * le.sdist;
+        const double* gm = gbase + 3 * m;
+        const double df = (gm[0] * le.v[0] + gm[1] * le.v[1] + gm[2] * le.v[2]) * le.sdist;
         if (df == 0.0) continue;
-        const std::size_t idx = 5 * c + static_cast<std::size_t>(m);
-        const double qc = prim_comp(prim[c], m);
-        const double dext = (df > 0.0) ? (q_max[idx] - qc) : (q_min[idx] - qc);
-        const double phi_f = eval_vk_phi(dext, df, e3, k);
-        phi[m] = std::fmin(phi[m], phi_f);
+        const double dext = (df > 0.0) ? (qmax[m] - qc[m]) : (qmin[m] - qc[m]);
+        phi[m] = std::fmin(phi[m], eval_vk_phi(dext, df, e3, k));
       }
     }
     for (int m = 0; m < 5; ++m) phi_out[5 * c + static_cast<std::size_t>(m)] = phi[m];

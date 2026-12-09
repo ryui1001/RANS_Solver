@@ -24,6 +24,7 @@
 #include <limits>
 #include <utility>
 
+#include "rans/core/parallel_for.hpp"
 #include "rans/core/state.hpp"
 
 namespace rans {
@@ -58,7 +59,8 @@ void FirstOrderScalarReconstructor::reconstruct(
   // 既存 1 次流束の conv_o = wpos + (1−a)(1−h)wneg、conv_e = (a+(1−a)h)wneg に
   // 対応する両側値。内面は neighbour、BC 登録は external、preserve は owner を読む。
   // 面ループ内には分岐が無く、重み a / h だけで切り替える。
-  for (std::size_t fi = 0; fi < nf; ++fi) {
+  parallel_for(0, static_cast<long long>(nf), [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const ScalarFaceGeom& f = faces[fi];
     const double a = f.active;
     const double h = bc_flag[fi];
@@ -67,7 +69,7 @@ void FirstOrderScalarReconstructor::reconstruct(
     const double ext = external[fi];
     phi_L[fi] = qo;
     phi_R[fi] = a * qn + (1.0 - a) * (h * ext + (1.0 - h) * qo);
-  }
+  });
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
@@ -95,18 +97,36 @@ void MusclScalarReconstructor::ensure_boundary_cache(
   bnd_nb1_.assign(faces.size(), 0);
   bnd_nb2_.assign(faces.size(), 0);
   bnd_w_.assign(faces.size(), 0.0);
+  // Build O(N_int) cell -> interior face adjacency once so boundary cache is O(N_bnd),
+  // avoiding O(N_bnd * N_int) quadratic scans on fine meshes.
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  std::vector<std::size_t> adj_off(nc + 1, 0);
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    ++adj_off[static_cast<std::size_t>(f.owner) + 1];
+    ++adj_off[static_cast<std::size_t>(f.neighbour) + 1];
+  }
+  for (std::size_t c = 0; c < nc; ++c) adj_off[c + 1] += adj_off[c];
+  std::vector<long long> adj_faces(adj_off[nc], -1);
+  std::vector<std::size_t> adj_cur = adj_off;
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    adj_faces[adj_cur[static_cast<std::size_t>(f.owner)]++] = fi;
+    adj_faces[adj_cur[static_cast<std::size_t>(f.neighbour)]++] = fi;
+  }
+
   auto find_inward = [&](long long cell, const double inward[3], long long exclude) {
     long long best = -1;
     double best_dot = 0.5;  // 内側成分が 0.5 未満なら採用しない
-    const double cx = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 0];
-    const double cy = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 1];
-    const double cz = mesh.cell_centroid[3 * static_cast<std::size_t>(cell) + 2];
+    const std::size_t uc = static_cast<std::size_t>(cell);
+    const double cx = mesh.cell_centroid[3 * uc + 0];
+    const double cy = mesh.cell_centroid[3 * uc + 1];
+    const double cz = mesh.cell_centroid[3 * uc + 2];
     const double len = std::sqrt(inward[0] * inward[0] + inward[1] * inward[1] +
                                  inward[2] * inward[2]);
     const double inv_len = 1.0 / std::max(len, std::numeric_limits<double>::min());
-    for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
-      const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-      if (f.owner != cell && f.neighbour != cell) continue;
+    for (std::size_t e = adj_off[uc]; e < adj_off[uc + 1]; ++e) {
+      const FaceGeom& f = mesh.faces[static_cast<std::size_t>(adj_faces[e])];
       const long long other = (f.owner == cell) ? f.neighbour : f.owner;
       if (other == exclude) continue;
       const double fx = f.centroid[0] - cx, fy = f.centroid[1] - cy, fz = f.centroid[2] - cz;
@@ -116,8 +136,9 @@ void MusclScalarReconstructor::ensure_boundary_cache(
     }
     return best;
   };
-  for (std::size_t fi = 0; fi < faces.size(); ++fi) {
-    if (faces[fi].active != 0.0) continue;
+  parallel_for(0, static_cast<long long>(faces.size()), [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
+    if (faces[fi].active != 0.0) return;
     const long long o = faces[fi].owner;
     const double inward[3] = {-(faces[fi].centroid[0] -
                                 mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 0]),
@@ -126,13 +147,13 @@ void MusclScalarReconstructor::ensure_boundary_cache(
                               -(faces[fi].centroid[2] -
                                 mesh.cell_centroid[3 * static_cast<std::size_t>(o) + 2])};
     const long long n1 = find_inward(o, inward, o);
-    if (n1 < 0) continue;
+    if (n1 < 0) return;
     const long long n2 = find_inward(n1, inward, o);
-    if (n2 < 0) continue;
+    if (n2 < 0) return;
     bnd_nb1_[fi] = n1;
     bnd_nb2_[fi] = n2;
     bnd_w_[fi] = 1.0;
-  }
+  });
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): 基底クラスと同じ統一 API。
@@ -153,7 +174,8 @@ void MusclScalarReconstructor::reconstruct(
   const double one_minus_kappa = 1.0 - kappa_;
   const double half_kappa = 0.5 * kappa_;
 
-  for (std::size_t fi = 0; fi < nf; ++fi) {
+  parallel_for(0, static_cast<long long>(nf), [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const ScalarFaceGeom& f = faces[fi];
     // a: 内面・周期面 = 1、境界面 = 0（呼び出し側の active をそのまま重みとして読む）。
     const double a = f.active;
@@ -164,9 +186,6 @@ void MusclScalarReconstructor::reconstruct(
     const std::size_t in = static_cast<std::size_t>(f.neighbour);
     const double* xo = &mesh.cell_centroid[3 * io];
     const double* xn = &mesh.cell_centroid[3 * in];
-    // r_L は owner 側の面中心から、r_R は neighbour 側の面中心から各セル中心への
-    // ベクトル（符号は既存 MusclReconstructor::compute_faces の周期ペア処理と同じ）。
-    // 周期面では face_a / face_b の面中心が異なるため centroid_nb を使う。
     const double rL[3] = {f.centroid[0] - xo[0], f.centroid[1] - xo[1],
                           f.centroid[2] - xo[2]};
     const double rR[3] = {f.centroid_nb[0] - xn[0], f.centroid_nb[1] - xn[1],
@@ -175,7 +194,6 @@ void MusclScalarReconstructor::reconstruct(
     const double qo = q[io];
     const double qn = q[in];
     const double ext = external[fi];
-    // 相手側の値: 内面・周期面は隣接セル値、境界面は外部値（preserve では φ 側を 0 にする）。
     const double other_o = a * qn + (1.0 - a) * ext;
     const double other_n = a * qo + (1.0 - a) * ext;
 
@@ -184,7 +202,6 @@ void MusclScalarReconstructor::reconstruct(
     const double gL = grad3[go] * rL[0] + grad3[go + 1] * rL[1] + grad3[go + 2] * rL[2];
     const double gR = grad3[gn] * rR[0] + grad3[gn + 1] * rR[1] + grad3[gn + 2] * rR[2];
 
-    // 内面・BC 登録では φ を効かせ、preserve では φ = 0 として補正を消す。
     const double phi_o_eff = (a + (1.0 - a) * h) * phi_[io];
     const double phi_n_eff = a * phi_[in];
     const double recon_o =
@@ -193,20 +210,15 @@ void MusclScalarReconstructor::reconstruct(
         qn + phi_n_eff * (one_minus_kappa * gR + half_kappa * (other_n - qn));
 
     phi_L[fi] = recon_o;
-    // 内面・周期面は鏡像、BC 登録は外部値、preserve は owner 値（分岐なしの重みで選択）。
     phi_R[fi] = a * recon_n + (1.0 - a) * (h * ext + (1.0 - h) * qo);
 
-    // Dirichlet 登録面の流出側 phi_L を内側 3 セルの二次補外へ置き換える。
-    // 片側 LS 勾配由来の O(h²) を除く。流入側 phi_R は BC 規定の外部値を保持する。
-    // 内面・preserve 面は重み 0 で不変（面ループ内に分岐を置かない）。
     const double w = h * bnd_w_[fi];
     const std::size_t i1 = static_cast<std::size_t>(bnd_nb1_[fi]);
     const std::size_t i2 = static_cast<std::size_t>(bnd_nb2_[fi]);
     const double d2 = q[i2] - 2.0 * q[i1] + q[io];
-    // t = −0.5（面は内側ステンシルの反対側）。p(−0.5) − d2/12 が面上点値。
     const double quad = q[io] - 0.5 * (q[i1] - q[io]) + 0.375 * d2 - d2 / 12.0;
     phi_L[fi] = w * quad + (1.0 - w) * phi_L[fi];
-  }
+  });
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
