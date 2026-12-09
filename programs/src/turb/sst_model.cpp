@@ -20,6 +20,8 @@
 #include <limits>
 #include <string>
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
 namespace {
 
@@ -95,7 +97,8 @@ void SstModel::compute_eddy_viscosity(
   }
 
   const double cp_over_prt = gas.cp() / kPrT;
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     const double rho = std::max(prim[c].rho, kTiny);
     const double nu = mu_mol[c] / rho;
     const double d = dist_.distance[c];
@@ -104,7 +107,7 @@ void SstModel::compute_eddy_viscosity(
     const double mu_t = eddy_viscosity(rho, k_arr[c], w_arr[c], vort, f2);
     mu_t_out[c] = mu_t;
     kappa_t_out[c] = cp_over_prt * mu_t;
-  }
+  });
 }
 
 void SstModel::evaluate_cell(const MultiTransportCellContext& ctx,

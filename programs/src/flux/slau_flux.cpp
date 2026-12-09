@@ -214,4 +214,41 @@ Flux5 SlauFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,
   return slau_kernel(gas, wL, wR, n, area, spec_rad_out);
 }
 
+void SlauFlux::compute_slip_patch(const Mesh& mesh, const BoundaryPatch& patch,
+                                  const IdealGas& gas,
+                                  std::span<const Primitive> prim,
+                                  const StateField& states,
+                                  ResidualWorkspace& ws) const {
+  (void)states;
+  const long long nf = static_cast<long long>(patch.face_ids.size());
+  std::atomic_flag failed = ATOMIC_FLAG_INIT;
+  std::exception_ptr eptr;
+  parallel_for(0, nf, [&](long long k) {
+    const std::size_t idx =
+        static_cast<std::size_t>(patch.face_ids[static_cast<std::size_t>(k)]);
+    const FaceGeom& f = mesh.faces[idx];
+    const std::size_t own = static_cast<std::size_t>(f.owner);
+    const Primitive& w = prim[own];
+    const double un = w.u * f.normal[0] + w.v * f.normal[1] + w.w * f.normal[2];
+    if (un == 0.0) {
+      const double pA = w.p * f.area;
+      ws.face_flux[idx] = Flux5{0.0, pA * f.normal[0], pA * f.normal[1], pA * f.normal[2], 0.0};
+      ws.face_spec_rad[idx] = w.a * f.area;
+      return;
+    }
+    Primitive wg = w;
+    wg.u = w.u - 2.0 * un * f.normal[0];
+    wg.v = w.v - 2.0 * un * f.normal[1];
+    wg.w = w.w - 2.0 * un * f.normal[2];
+    double spec = 0.0;
+    try {
+      ws.face_flux[idx] = slau_kernel(gas, w, wg, f.normal, f.area, &spec);
+      ws.face_spec_rad[idx] = spec;
+    } catch (...) {
+      if (!failed.test_and_set()) eptr = std::current_exception();
+    }
+  });
+  if (eptr) std::rethrow_exception(eptr);
+}
+
 }  // namespace rans

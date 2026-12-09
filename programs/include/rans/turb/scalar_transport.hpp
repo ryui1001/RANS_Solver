@@ -283,6 +283,12 @@ class ScalarTransport {
   mutable std::vector<double> face_conv_corr_;
   mutable std::vector<double> phi_L_;
   mutable std::vector<double> phi_R_;
+  // step / prepare で使い回す作業バッファ（毎 step のヒープ確保を排除）。
+  mutable std::vector<double> dt_denom_;
+  std::vector<double> step_diag_;
+  std::vector<double> step_residual_;
+  std::vector<std::vector<double>> step_lower_;
+  std::vector<std::vector<double>> step_upper_;
   // ΔF は face_conv_corr_ から残差経由で右辺へ載るため、独立した RHS 配列は持たない。
   // クリップ発動数の診断カウンタ（step 末尾で更新するだけ）。
   std::size_t clip_cells_last_step_ = 0;

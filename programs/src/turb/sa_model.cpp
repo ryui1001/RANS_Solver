@@ -24,6 +24,8 @@
 #include <cstddef>
 #include <limits>
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
 namespace {
 
@@ -88,14 +90,15 @@ void SaModel::compute_eddy_viscosity(
   // κ_t = c_p·μ_t/Pr_t（Pr_t = 0.90）。ν̂ は step 直後に clip_min(0) 済みだが、
   // ここでも std::max で負値を落とし μ_t ≥ 0 を守る（ループ内分岐なし）。
   const double cp_over_prt = gas.cp() / kPrT;
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     const double nh = std::max(0.0, nu_hat[c]);
     const double nu = mu_mol[c] / std::max(prim[c].rho, kTiny);
     const double chi = nh / std::max(nu, kTiny);  // ν=0, ν̂=0 でも 0/0 にしない
     const double mu_t = prim[c].rho * nh * f_v1(chi);
     mu_t_out[c] = mu_t;
     kappa_t_out[c] = cp_over_prt * mu_t;
-  }
+  });
 }
 
 void SaModel::evaluate_terms(const TransportCellContext& ctx,

@@ -40,6 +40,7 @@
 #include <string>
 #include <utility>
 
+#include "rans/core/parallel_for.hpp"
 #include "rans/core/state.hpp"
 #include "rans/turb/turb_bc.hpp"
 
@@ -191,6 +192,16 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   face_conv_corr_.assign(faces_.size(), 0.0);
   phi_L_.assign(faces_.size(), 0.0);
   phi_R_.assign(faces_.size(), 0.0);
+  dt_denom_.assign(nc, 0.0);
+  step_diag_.assign(nc, 0.0);
+  step_residual_.assign(nc, 0.0);
+  step_lower_.resize(nc);
+  step_upper_.resize(nc);
+  for (std::size_t c = 0; c < nc; ++c) {
+    const std::size_t n = stencils_[c].neighbours.size();
+    step_lower_[c].assign(n, 0.0);
+    step_upper_[c].assign(n, 0.0);
+  }
 }
 
 void ScalarTransport::set_bc(int scalar_idx, const TurbBcSet* bc) {
@@ -240,37 +251,39 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   const std::span<const double> phi = field.scalar(0);
 
   // スカラー勾配は既存 LeastSquaresGradient と同じステンシル・同じ丸め順。
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     u_scalar_[c] = prim[c].u;
     v_scalar_[c] = prim[c].v;
     nu_[c] = mu_mol[c] / prim[c].rho;
-  }
+    diag_spatial_[c] = 0.0;
+    lam_sum_[c] = 0.0;
+    dt_c_[c] = 0.0;
+    dt_denom_[c] = 0.0;
+    // 係数は毎ステップ作り直す。ここを忘れるとオフ行列がステップ間で累積し、
+    // 対角（毎回ゼロに戻す）との対応が崩れて対流優勢で発散する（fix round 2）。
+    std::fill(off_coef_[c].begin(), off_coef_[c].end(), 0.0);
+    std::fill(lam_off_[c].begin(), lam_off_[c].end(), 0.0);
+  });
   grad_.compute_scalar_gradients(phi, grad_nu_);
   grad_.compute_scalar_gradients(u_scalar_, grad_u_);
   grad_.compute_scalar_gradients(v_scalar_, grad_v_);
-  std::fill(diag_spatial_.begin(), diag_spatial_.end(), 0.0);
-  std::fill(lam_sum_.begin(), lam_sum_.end(), 0.0);
-  std::fill(dt_c_.begin(), dt_c_.end(), 0.0);
-  // 係数は毎ステップ作り直す。ここを忘れるとオフ行列がステップ間で累積し、
-  // 対角（毎回ゼロに戻す）との対応が崩れて対流優勢で発散する（fix round 2）。
-  for (std::size_t c = 0; c < nc; ++c) {
-    std::fill(off_coef_[c].begin(), off_coef_[c].end(), 0.0);
-    std::fill(lam_off_[c].begin(), lam_off_[c].end(), 0.0);
-  }
-  std::vector<double> dt_denom(nc, 0.0);
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     omega_[c] = std::abs(grad_v_[3 * c] - grad_u_[3 * c + 1]);
-  }
+  });
 
   // 境界面の外部 ν̂ を step 入口で 1 回だけ確定する。
   // まず全面を preserve（境界は owner 値、内部は未使用の 0）で埋め（分岐なし）、
   // 登録済み patch だけ BC の face_value で上書きする。find() と文字列比較は
   // パッチ数回だけ呼び、内側の面ループには置かない。
-  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+  const long long n_faces = static_cast<long long>(faces_.size());
+  parallel_for(0, n_faces, [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const std::size_t o = static_cast<std::size_t>(faces_[fi].owner);
     face_ext_[fi] = (1.0 - faces_[fi].active) * phi[o];
     face_bc_[fi] = 0.0;
-  }
+  });
   static const TurbPreserveBc kPreserve;
   for (const BoundaryPatch& patch : mesh_.patches) {
     const TurbBc* resolved = (bc_ != nullptr) ? bc_->find(patch.name) : nullptr;
@@ -327,8 +340,8 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     // dt_c の分母には境界面も 1 回だけ計上する（preserve の拡散流束は 0 だが、
     // 係数そのものは安全側の時間刻み下限として残す）。面の項は owner 側へ入れ、
     // neighbour 側は active が 0 の境界面では加えない。
-    dt_denom[o] += face_dt;
-    dt_denom[n] += a * face_dt;
+    dt_denom_[o] += face_dt;
+    dt_denom_[n] += a * face_dt;
 
     diag_spatial_[o] += conv_o + diff_coef;
     off_coef_[o][f.owner_k] += conv_e - diff_coef;
@@ -345,10 +358,11 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     lam_off_[n][f.neighbour_k] += a * lam_f;
   }
 
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     dt_c_[c] = spec.cfl * mesh_.cell_volume[c] /
-               std::max(dt_denom[c], std::numeric_limits<double>::min());
-  }
+               std::max(dt_denom_[c], std::numeric_limits<double>::min());
+  });
 
   // 対流の 2 次化: 面値再構成は全面 1 括り・仮想呼び出し 1 回（面ループ外）。
   // grad_nu_ は先頭で計算済みの LS 勾配（grad3[3c+k] layout）をそのまま渡す。
@@ -357,7 +371,8 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   // ΔF = F2_conv − F1_conv（拡散項は 1 次のまま変更しない）。
   //   F1_conv = conv_o·φ_o + conv_e·other
   //   F2_conv = wpos·phi_L + wneg·phi_R
-  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+  parallel_for(0, n_faces, [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const FaceConn& f = faces_[fi];
     const std::size_t o = static_cast<std::size_t>(f.owner);
     const std::size_t n = static_cast<std::size_t>(f.neighbour);
@@ -371,28 +386,15 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
     const double f1_conv = conv_o * phi[o] + conv_e * other_phi;
     const double f2_conv = wpos * phi_L_[fi] + wneg * phi_R_[fi];
-    const double df = f2_conv - f1_conv;
-    face_conv_corr_[fi] = df;
-
-    // 符号導出（陰行列は 1 次作用素 A1 のまま、ΔF は既知値として右辺へ）:
-    // 補正込み 2 次残差 R₂,c = Σ_f σ_{c,f} F2_f + V_c(Λ_c φ_c − s_c),
-    //   σ_{c,f} = +1 (owner) / −a (neighbour)、F2 = F1 + ΔF。
-    // 陰 Euler の増分量形が解く線形系は A·Δφ = rhs − Aφ_old で、
-    //   A = V/dt + A1 + VΛ + Lλ、Lλφ = ½Σ_f λ_f(φ_o − φ_nb) は対角安定化。
-    //   旧絶対値形では Lλ と因子分解誤差 LD⁻¹U が固定点に残ったが、増分量形では
-    //   rhs = Aφ − R₂ として暗黙に定義され、R = rhs − Aφ = −R₂ になる
-    //   （R = 0 ⇒ Δφ = 0 ⇒ 場は動かない）。Lλ は右辺の Aφ 側に含まれるため
-    //   明示的なラグ配列は不要で、安定化だけを陰行列へ残せる。
-    // ΔF は face_conv_corr_ として face_flux_at() → accumulate_residual() → −R₂
-    // の 1 本の経路で右辺へ載る。owner +ΔF / neighbour −a·ΔF の符号は
-    // 残差の σ_{c,f} = +1 / −a と一致し、右辺と残差の両方に同じ補正が入る。
-  }
+    face_conv_corr_[fi] = f2_conv - f1_conv;
+  });
 
   // 源項のモデル選択はループ外で 1 回だけ解決する（ループ内は evaluate のみ）。
   if (src_ != nullptr) {
-    for (std::size_t c = 0; c < nc; ++c) {
+    parallel_for(0, mesh_.n_cells, [&](long long ci) {
+      const std::size_t c = static_cast<std::size_t>(ci);
       src_->evaluate(make_context(c, phi, prim), s_src_[c], lam_src_[c]);
-    }
+    });
   } else {
     std::fill(s_src_.begin(), s_src_.end(), 0.0);
     std::fill(lam_src_.begin(), lam_src_.end(), 0.0);
@@ -407,29 +409,28 @@ void ScalarTransport::assemble_system(std::vector<double>& diag,
                                       std::vector<std::vector<double>>& lower,
                                       std::vector<std::vector<double>>& upper,
                                       std::span<const double> rho_weight) {
-  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
   const bool use_rho = !rho_weight.empty();
-  for (std::size_t c = 0; c < nc; ++c) {
+  const double lam_diag_factor = use_rho ? 2.0 : 1.0;
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     const double vol = mesh_.cell_volume[c];
     const double inv_dt = 1.0 / dt_c_[c];
     const double rho_w = use_rho ? rho_weight[c] : 1.0;
     // 陰 Euler の時間項 V·ρ/dt（SA は ρ_w=1、SST は ρ_c）を対角へ入れる。
     // SST（use_rho=true）では ω 破壊項 βρω² の厳密ヤコビアン ∂/∂ω(βρω²)=2βρω に合わせて
     // 対角へ 2·V·Λ を入れ、増分量形 A·Δφ = −R の不動点を変えずに負値オーバーシュートを防ぐ。
-    const double lam_diag_factor = use_rho ? 2.0 : 1.0;
     diag[c] = vol * rho_w * inv_dt + diag_spatial_[c] +
               lam_diag_factor * vol * lam_src_[c] + 0.5 * lam_sum_[c];
     const std::size_t n = stencils_[c].neighbours.size();
-    lower[c].assign(n, 0.0);
-    upper[c].assign(n, 0.0);
+    if (lower[c].size() != n) lower[c].resize(n);
+    if (upper[c].size() != n) upper[c].resize(n);
     for (std::size_t k = 0; k < n; ++k) {
       const double lu = 0.5 * lam_off_[c][k] - off_coef_[c][k];
-      const double is_lower = static_cast<double>(stencils_[c].neighbours[k] <
-                                                  static_cast<long long>(c));
+      const double is_lower = static_cast<double>(stencils_[c].neighbours[k] < ci);
       lower[c][k] = is_lower * lu;
       upper[c][k] = (1.0 - is_lower) * lu;
     }
-  }
+  });
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
@@ -446,27 +447,26 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
   const std::span<const double> phi0 = field.scalar(0);
   const std::span<const double> phi1 = field.scalar(1);
 
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     u_scalar_[c] = prim[c].u;
     v_scalar_[c] = prim[c].v;
     nu_[c] = mu_mol[c] / prim[c].rho;
     rho_buf_[c] = prim[c].rho;
-  }
+  });
   grad_.compute_scalar_gradients(phi0, grad_nu_);
   grad_.compute_scalar_gradients(phi1, grad_phi1_);
   grad_.compute_scalar_gradients(u_scalar_, grad_u_);
   grad_.compute_scalar_gradients(v_scalar_, grad_v_);
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     omega_[c] = std::abs(grad_v_[3 * c] - grad_u_[3 * c + 1]);
-  }
-
-  for (std::size_t c = 0; c < nc; ++c) {
     const double g0_dot_g1 = grad_nu_[3 * c] * grad_phi1_[3 * c] +
                              grad_nu_[3 * c + 1] * grad_phi1_[3 * c + 1] +
                              grad_nu_[3 * c + 2] * grad_phi1_[3 * c + 2];
     const MultiTransportCellContext ctx{
         .phi = {phi0[c], phi1[c]},
-        .d_wall = dist_.at(static_cast<long long>(c)),
+        .d_wall = dist_.at(ci),
         .nu = nu_[c],
         .mu_mol = mu_mol[c],
         .rho = prim[c].rho,
@@ -476,7 +476,7 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
         .dv_dy = grad_v_[3 * c + 1],
         .omega_vort = omega_[c],
         .grad_phi0_dot_grad_phi1 = g0_dot_g1,
-        .cell = static_cast<long long>(c)};
+        .cell = ci};
     MultiTransportCellResult res;
     multi_src_->evaluate_cell(ctx, res);
     for (int s = 0; s < 2; ++s) {
@@ -484,32 +484,34 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
       multi_s_[s][c] = res.s_explicit[s];
       multi_lam_[s][c] = res.d_implicit[s];
     }
-  }
+  });
 }
 
 void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
                                            std::span<const Primitive> prim,
                                            const ScalarTransportSpec& spec) const {
-  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
   const std::span<const double> phi = field.scalar(s);
   const std::vector<double>& grad_s = (s == 0) ? grad_nu_ : grad_phi1_;
   const std::vector<double>& diff_c = multi_diff_[s];
   const TurbBcSet* bc_set = bc_per_scalar_[s];
 
-  std::fill(diag_spatial_.begin(), diag_spatial_.end(), 0.0);
-  std::fill(lam_sum_.begin(), lam_sum_.end(), 0.0);
-  std::fill(dt_c_.begin(), dt_c_.end(), 0.0);
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    diag_spatial_[c] = 0.0;
+    lam_sum_[c] = 0.0;
+    dt_c_[c] = 0.0;
+    dt_denom_[c] = 0.0;
     std::fill(off_coef_[c].begin(), off_coef_[c].end(), 0.0);
     std::fill(lam_off_[c].begin(), lam_off_[c].end(), 0.0);
-  }
-  std::vector<double> dt_denom(nc, 0.0);
+  });
 
-  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+  const long long n_faces = static_cast<long long>(faces_.size());
+  parallel_for(0, n_faces, [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const std::size_t o = static_cast<std::size_t>(faces_[fi].owner);
     face_ext_[fi] = (1.0 - faces_[fi].active) * phi[o];
     face_bc_[fi] = 0.0;
-  }
+  });
   static const TurbPreserveBc kPreserve;
   for (const BoundaryPatch& patch : mesh_.patches) {
     const TurbBc* resolved = (bc_set != nullptr) ? bc_set->find(patch.name) : nullptr;
@@ -550,8 +552,8 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
     const double diff_coef = active_bc * coef;
     const double face_dt = std::abs(mdot) + coef;
 
-    dt_denom[o] += face_dt;
-    dt_denom[n] += a * face_dt;
+    dt_denom_[o] += face_dt;
+    dt_denom_[n] += a * face_dt;
 
     diag_spatial_[o] += conv_o + diff_coef;
     off_coef_[o][f.owner_k] += conv_e - diff_coef;
@@ -565,14 +567,16 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
     lam_off_[n][f.neighbour_k] += a * lam_f;
   }
 
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     dt_c_[c] = spec.cfl * mesh_.cell_volume[c] * prim[c].rho /
-               std::max(dt_denom[c], std::numeric_limits<double>::min());
-  }
+               std::max(dt_denom_[c], std::numeric_limits<double>::min());
+  });
 
   recon_->reconstruct(mesh_, face_geom_, phi, grad_s, face_ext_, face_bc_, phi_L_, phi_R_);
 
-  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+  parallel_for(0, n_faces, [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const FaceConn& f = faces_[fi];
     const std::size_t o = static_cast<std::size_t>(f.owner);
     const std::size_t n = static_cast<std::size_t>(f.neighbour);
@@ -587,7 +591,7 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
     const double f1_conv = conv_o * phi[o] + conv_e * other_phi;
     const double f2_conv = wpos * phi_L_[fi] + wneg * phi_R_[fi];
     face_conv_corr_[fi] = f2_conv - f1_conv;
-  }
+  });
 
   std::copy(multi_s_[s].begin(), multi_s_[s].end(), s_src_.begin());
   std::copy(multi_lam_[s].begin(), multi_lam_[s].end(), lam_src_.begin());
@@ -598,19 +602,20 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
                            const ScalarTransportSpec& spec) {
   if (multi_src_ != nullptr) {
     prepare_multi_fields(field, prim, mu_mol);
-    const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
-    std::vector<double> diag(nc), residual(nc);
-    std::vector<std::vector<double>> lower(nc), upper(nc);
     std::size_t clipped = 0;
     for (int s = 0; s < 2; ++s) {
       prepare_multi_scalar(s, field, prim, spec);
-      assemble_system(diag, lower, upper, rho_buf_);
-      accumulate_residual(field.scalar(s), residual);
-      for (double& value : residual) value = -value;
+      assemble_system(step_diag_, step_lower_, step_upper_, rho_buf_);
+      accumulate_residual(field.scalar(s), step_residual_);
+      parallel_for(0, mesh_.n_cells, [&](long long ci) {
+        step_residual_[static_cast<std::size_t>(ci)] =
+            -step_residual_[static_cast<std::size_t>(ci)];
+      });
       if (spec.line_implicit) {
-        sgs_.solve_line(diag, residual, lower, upper, field.scalar(s), spec.line_implicit_sweeps);
+        sgs_.solve_line(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(s),
+                        spec.line_implicit_sweeps);
       } else {
-        sgs_.solve(diag, residual, lower, upper, field.scalar(s), 1);
+        sgs_.solve(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(s), 1);
       }
       const double floor_val = multi_src_->clip_floor(s);
       for (const double value : field.scalar(s)) {
@@ -626,20 +631,21 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
 
   validate_inputs(field, prim, mu_mol);
   prepare(field, prim, mu_mol, spec);
-  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
-  std::vector<double> diag(nc), residual(nc);
-  std::vector<std::vector<double>> lower(nc), upper(nc);
-  assemble_system(diag, lower, upper);
+  assemble_system(step_diag_, step_lower_, step_upper_);
   // 線形系残差 R = rhs − Aφ は補正込み 2 次残差の符号反転（−R₂）。
   // residual_cells() と同じ accumulate_residual() 経路なのでビット単位で一致する。
-  accumulate_residual(field.scalar(0), residual);
-  for (double& value : residual) value = -value;
+  accumulate_residual(field.scalar(0), step_residual_);
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    step_residual_[static_cast<std::size_t>(ci)] =
+        -step_residual_[static_cast<std::size_t>(ci)];
+  });
   // 1 sweep 固定。旧 line_sweeps>=2 は前進・後退とも前 sweep の解を読まないため
   // 数学的に no-op（2 回目以降は 1 回目と同一）で、API から削除した（5 章 Step 6）。
   if (spec.line_implicit) {
-    sgs_.solve_line(diag, residual, lower, upper, field.scalar(0), spec.line_implicit_sweeps);
+    sgs_.solve_line(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(0),
+                    spec.line_implicit_sweeps);
   } else {
-    sgs_.solve(diag, residual, lower, upper, field.scalar(0), 1);
+    sgs_.solve(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(0), 1);
   }
   // クリップ発動数を既存 clip_min に対して非分岐で計測する（D4: クリップ形は 1 種類のみ）。
   // ブール加算なのでセルループ内に if 分岐を置かない。値は書き換えず、解への影響はない。

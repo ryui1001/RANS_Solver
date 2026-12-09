@@ -42,6 +42,14 @@ class InviscidFlux {
   virtual Flux5 evaluate_single(
       const IdealGas& gas, const Conservative& qL, const Conservative& qR,
       const double n[3], double area, double* spec_rad_out = nullptr) const = 0;
+
+  // Batch-evaluates a slip wall boundary patch (writes face_flux and face_spec_rad only).
+  // Flux implementations may override to avoid per-face virtual dispatch and redundant
+  // Conservative <-> Primitive round-trips.
+  virtual void compute_slip_patch(
+      const Mesh& mesh, const BoundaryPatch& patch, const IdealGas& gas,
+      std::span<const Primitive> prim, const StateField& states,
+      ResidualWorkspace& ws) const;
 };
 
 }  // namespace rans

@@ -145,31 +145,8 @@ void SlipWallBc::apply_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
                                 const IdealGas& gas, const InviscidFlux& flux,
                                 std::span<const Primitive> prim,
                                 const StateField& states, ResidualWorkspace& ws) const {
-  const long long nf = static_cast<long long>(patch.face_ids.size());
-  // 1) 面ごとの流束・スペクトル半径評価を並列化（face_flux / face_spec_rad は面別に独立）。
-  parallel_for(0, nf, [&](long long k) {
-    const std::size_t idx = static_cast<std::size_t>(patch.face_ids[static_cast<std::size_t>(k)]);
-    const FaceGeom& f = mesh.faces[idx];
-    const std::size_t own = static_cast<std::size_t>(f.owner);
-    const Primitive& w = prim[own];
-    const double un = w.u * f.normal[0] + w.v * f.normal[1] + w.w * f.normal[2];
-    if (un == 0.0) {
-      // Exact zero normal velocity (e.g. 2D zmin/zmax symmetry faces):
-      // uL == uR and vnL == vnR == 0 -> pure pressure flux, spec_rad = a * area.
-      const double pA = w.p * f.area;
-      ws.face_flux[idx] = Flux5{0.0, pA * f.normal[0], pA * f.normal[1], pA * f.normal[2], 0.0};
-      ws.face_spec_rad[idx] = w.a * f.area;
-      return;
-    }
-    Primitive wg = w;
-    wg.u = w.u - 2.0 * un * f.normal[0];
-    wg.v = w.v - 2.0 * un * f.normal[1];
-    wg.w = w.w - 2.0 * un * f.normal[2];
-    const Conservative ug = gas.to_conservative(wg);
-    double spec = 0.0;
-    ws.face_flux[idx] = flux.evaluate_single(gas, states[own], ug, f.normal, f.area, &spec);
-    ws.face_spec_rad[idx] = spec;
-  });
+  // 1) 面ごとの流束・スペクトル半径評価を流束側のパッチ一括カーネルへ委譲。
+  flux.compute_slip_patch(mesh, patch, gas, prim, states, ws);
   // 2) セル残差・境界流束への加算はパッチ面順のまま逐次集約（スレッド数非依存・ビット一致）。
   for (long long fi : patch.face_ids) {
     const std::size_t idx = static_cast<std::size_t>(fi);
