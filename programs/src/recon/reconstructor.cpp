@@ -240,8 +240,12 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
 }
 
 MusclReconstructor::MusclReconstructor(std::unique_ptr<SlopeLimiter> limiter,
-                                       double kappa, bool upwind_bound)
-    : limiter_(std::move(limiter)), kappa_(kappa), upwind_bound_(upwind_bound) {
+                                       double kappa, bool upwind_bound,
+                                       bool boundary_grad_extrap)
+    : limiter_(std::move(limiter)),
+      kappa_(kappa),
+      upwind_bound_(upwind_bound),
+      boundary_grad_extrap_(boundary_grad_extrap) {
   if (!limiter_) {
     throw SolverError(ErrCode::InvalidParameter, "MusclReconstructor requires a non-null SlopeLimiter");
   }
@@ -255,6 +259,48 @@ void MusclReconstructor::ensure_cache(const Mesh& mesh) {
       cached_int_faces_ == mesh.n_interior_faces) return;
   // 幾何ステンシル・擬似逆は共通部品 build_ls_stencils_csr に統一（平坦 CSR 配列）。
   grad_stencils_ = build_ls_stencils_csr(mesh);
+  bnd_grad_corrs_.clear();
+  if (boundary_grad_extrap_) {
+    std::vector<unsigned char> is_periodic(mesh.faces.size(), 0);
+    for (const PeriodicPair& pp : mesh.periodic_pairs) {
+      if (pp.face_a >= 0 && static_cast<std::size_t>(pp.face_a) < is_periodic.size())
+        is_periodic[static_cast<std::size_t>(pp.face_a)] = 1;
+      if (pp.face_b >= 0 && static_cast<std::size_t>(pp.face_b) < is_periodic.size())
+        is_periodic[static_cast<std::size_t>(pp.face_b)] = 1;
+    }
+    const auto adj = build_cell_adj(mesh);
+    for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
+      if (is_periodic[static_cast<std::size_t>(fi)]) continue;
+      const FaceGeom& bf = mesh.faces[static_cast<std::size_t>(fi)];
+      const double neg_n[3] = {-bf.normal[0], -bf.normal[1], -bf.normal[2]};
+      const long long c1 = pick_aligned_cell(adj[static_cast<std::size_t>(bf.owner)], mesh,
+                                             bf.owner, -1, -1, neg_n);
+      if (c1 < 0) continue;
+      const long long c2 = pick_aligned_cell(adj[static_cast<std::size_t>(c1)], mesh,
+                                             c1, -1, bf.owner, neg_n);
+      if (c2 < 0) continue;
+      const std::size_t i0 = 3 * static_cast<std::size_t>(bf.owner);
+      const std::size_t i1 = 3 * static_cast<std::size_t>(c1);
+      const std::size_t i2 = 3 * static_cast<std::size_t>(c2);
+      const double d01 = std::fabs((mesh.cell_centroid[i0 + 0] - mesh.cell_centroid[i1 + 0]) * bf.normal[0] +
+                                   (mesh.cell_centroid[i0 + 1] - mesh.cell_centroid[i1 + 1]) * bf.normal[1] +
+                                   (mesh.cell_centroid[i0 + 2] - mesh.cell_centroid[i1 + 2]) * bf.normal[2]);
+      const double d12 = std::fabs((mesh.cell_centroid[i1 + 0] - mesh.cell_centroid[i2 + 0]) * bf.normal[0] +
+                                   (mesh.cell_centroid[i1 + 1] - mesh.cell_centroid[i2 + 1]) * bf.normal[1] +
+                                   (mesh.cell_centroid[i1 + 2] - mesh.cell_centroid[i2 + 2]) * bf.normal[2]);
+      if (d12 > 1e-30) {
+        BndGradCorr corr;
+        corr.own = bf.owner;
+        corr.c1 = c1;
+        corr.c2 = c2;
+        corr.n[0] = bf.normal[0];
+        corr.n[1] = bf.normal[1];
+        corr.n[2] = bf.normal[2];
+        corr.t = d01 / d12;
+        bnd_grad_corrs_.push_back(corr);
+      }
+    }
+  }
   cached_mesh_ = &mesh;
   cached_cells_ = mesh.n_cells;
   cached_int_faces_ = mesh.n_interior_faces;
@@ -312,6 +358,39 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
       }
     }
   });
+
+  if (boundary_grad_extrap_ && !bnd_grad_corrs_.empty()) {
+    std::vector<double> gn_new_buf(5 * bnd_grad_corrs_.size(), 0.0);
+    for (std::size_t k = 0; k < bnd_grad_corrs_.size(); ++k) {
+      const BndGradCorr& corr = bnd_grad_corrs_[k];
+      const std::size_t i1 = 15 * static_cast<std::size_t>(corr.c1);
+      const std::size_t i2 = 15 * static_cast<std::size_t>(corr.c2);
+      for (int m = 0; m < 5; ++m) {
+        const std::size_t mo = 3 * static_cast<std::size_t>(m);
+        const double gn1 = cell_grad_[i1 + mo + 0] * corr.n[0] +
+                           cell_grad_[i1 + mo + 1] * corr.n[1] +
+                           cell_grad_[i1 + mo + 2] * corr.n[2];
+        const double gn2 = cell_grad_[i2 + mo + 0] * corr.n[0] +
+                           cell_grad_[i2 + mo + 1] * corr.n[1] +
+                           cell_grad_[i2 + mo + 2] * corr.n[2];
+        gn_new_buf[5 * k + static_cast<std::size_t>(m)] = gn1 + corr.t * (gn1 - gn2);
+      }
+    }
+    for (std::size_t k = 0; k < bnd_grad_corrs_.size(); ++k) {
+      const BndGradCorr& corr = bnd_grad_corrs_[k];
+      const std::size_t i0 = 15 * static_cast<std::size_t>(corr.own);
+      for (int m = 0; m < 5; ++m) {
+        const std::size_t mo = 3 * static_cast<std::size_t>(m);
+        const double gn0 = cell_grad_[i0 + mo + 0] * corr.n[0] +
+                           cell_grad_[i0 + mo + 1] * corr.n[1] +
+                           cell_grad_[i0 + mo + 2] * corr.n[2];
+        const double dgn = gn_new_buf[5 * k + static_cast<std::size_t>(m)] - gn0;
+        cell_grad_[i0 + mo + 0] += dgn * corr.n[0];
+        cell_grad_[i0 + mo + 1] += dgn * corr.n[1];
+        cell_grad_[i0 + mo + 2] += dgn * corr.n[2];
+      }
+    }
+  }
 
   limiter_->compute_limiters(mesh, prim, cell_grad_, phi_);
   (void)upwind_bound_;

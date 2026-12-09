@@ -333,12 +333,25 @@ class MmsDirichletBc final : public BoundaryCondition {
       if (opp[pi] >= 0) {
         const Primitive& w1 = prim[own];
         const Primitive& w2 = prim[static_cast<std::size_t>(opp[pi])];
-        const double rho = 1.5 * w1.rho - 0.5 * w2.rho;
-        const double p = 1.5 * w1.p - 0.5 * w2.p;
+        double rho, u, v, w, p;
+        if (opp2_[pi] >= 0) {
+          const Primitive& w3 = prim[static_cast<std::size_t>(opp2_[pi])];
+          constexpr double c1 = 11.0 / 6.0;
+          constexpr double c2 = -7.0 / 6.0;
+          constexpr double c3 = 1.0 / 3.0;
+          rho = c1 * w1.rho + c2 * w2.rho + c3 * w3.rho;
+          p   = c1 * w1.p   + c2 * w2.p   + c3 * w3.p;
+          u   = c1 * w1.u   + c2 * w2.u   + c3 * w3.u;
+          v   = c1 * w1.v   + c2 * w2.v   + c3 * w3.v;
+          w   = c1 * w1.w   + c2 * w2.w   + c3 * w3.w;
+        } else {
+          rho = 1.5 * w1.rho - 0.5 * w2.rho;
+          p   = 1.5 * w1.p   - 0.5 * w2.p;
+          u   = 1.5 * w1.u   - 0.5 * w2.u;
+          v   = 1.5 * w1.v   - 0.5 * w2.v;
+          w   = 1.5 * w1.w   - 0.5 * w2.w;
+        }
         if (rho > 0.0 && p > 0.0) {
-          const double u = 1.5 * w1.u - 0.5 * w2.u;
-          const double v = 1.5 * w1.v - 0.5 * w2.v;
-          const double w = 1.5 * w1.w - 0.5 * w2.w;
           const double T = p / (rho * gas.R());
           qL = gas.to_conservative(Primitive{rho, u, v, w, p, T, std::sqrt(gas.gamma() * p / rho)});
         }
@@ -653,7 +666,7 @@ LevelResult run_level(int n, int max_outer, int mean_steps, int turb_steps,
 
   EquationSystem eq(
       std::make_unique<InviscidTerm>(
-          std::make_unique<MusclReconstructor>(std::make_unique<NoLimiter>(), 0.0),
+          std::make_unique<MusclReconstructor>(std::make_unique<NoLimiter>(), 0.0, false, true),
           std::make_unique<SlauFlux>()),
       std::make_unique<ViscousTerm>(
           std::make_unique<LeastSquaresGradient>(mesh),

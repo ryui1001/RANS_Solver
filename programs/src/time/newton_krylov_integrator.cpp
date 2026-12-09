@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <iostream>
 #include <limits>
 
 #include "rans/core/parallel_for.hpp"
@@ -406,10 +408,10 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
         b_, jdx_, dx_, row_w_, precond_->cell_diag(), ptc_diag);
 
     if (slope >= 0.0 && cfg_.ptc_fix <= 0.0 && cfg_.ptc_cfl0 > 0.0 &&
-        cfl_used < 1e8 && consecutive_rejects < cfg_.max_rejects) {
+        cfl_used < std::fmin(1e8, cfg_.cfl_max) && consecutive_rejects < cfg_.max_rejects) {
       ++consecutive_rejects;
       ser_damping_ = 1.0;
-      cfl_override = 1e8;
+      cfl_override = std::fmin(1e8, cfg_.cfl_max);
       last_alpha_ = 0.0;
       last_lin_res_ = lin_res;
       continue;
@@ -458,14 +460,14 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
           cfl_override = cfl_used;
           retry = true;
         }
-      } else if (cfl_used < 1e8) {
+      } else if (cfl_used < std::fmin(1e8, cfg_.cfl_max)) {
         ser_damping_ = 1.0;
-        cfl_override = 1e8;
+        cfl_override = std::fmin(1e8, cfg_.cfl_max);
         retry = true;
       } else if (!use_cd && cfg_.cd_mode != 0) {
         force_cd_retry = true;
         ser_damping_ = 1.0;
-        cfl_override = 1e8;
+        cfl_override = std::fmin(1e8, cfg_.cfl_max);
         retry = true;
       } else if (cfl_used > cfg_.ptc_cfl0) {
         ser_damping_ = 1.0;
@@ -502,6 +504,13 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
     prev_norm_ = norm;
     last_alpha_ = best_alpha;
     last_lin_res_ = lin_res;
+    if (std::getenv("RANS_NK_TRACE")) {
+      std::cerr << "  [NK] norm=" << norm << " post=" << best_norm
+                << " cfl=" << cfl_used << " matvecs=" << gres.matvecs
+                << " lin_res=" << lin_res << " cos=" << cos_slope
+                << " alpha=" << best_alpha << " cd=" << use_cd
+                << " rej=" << consecutive_rejects << "\n";
+    }
     status.post_residual_l2 = best_norm;
     return status;
   }

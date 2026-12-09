@@ -62,6 +62,8 @@
 #include "rans/terms/time_term.hpp"
 #include "rans/terms/viscous_term.hpp"
 #include "rans/time/integrator_factory.hpp"
+#include "rans/time/line_sgs_preconditioner.hpp"
+#include "rans/time/newton_krylov_integrator.hpp"
 #include "rans/turb/sa_model.hpp"
 #include "rans/turb/scalar_transport.hpp"
 #include "rans/turb/sst_model.hpp"
@@ -348,6 +350,11 @@ int main(int argc, char** argv) {
   long long steps = 80;
   long long nk_warm = 200;
   bool nk_warm_explicit = false;
+  int nk_gmres_iter = 120;
+  int nk_nsweeps = 1;
+  double nk_cfl0 = 15.0;
+  double nk_cfl_max = 1e12;
+  int nk_cd = -1;
   int max_outer = 15;
   int transport_steps = 40;
   double turb_cfl = 5.0;
@@ -382,7 +389,12 @@ int main(int argc, char** argv) {
     else if (arg == "--nk-warm") {
       nk_warm = std::stoll(next("--nk-warm"));
       nk_warm_explicit = true;
-    } else if (arg == "--outer-iters") max_outer = std::stoi(next("--outer-iters"));
+    } else if (arg == "--nk-gmres-iter") nk_gmres_iter = std::stoi(next("--nk-gmres-iter"));
+    else if (arg == "--nk-nsweeps") nk_nsweeps = std::stoi(next("--nk-nsweeps"));
+    else if (arg == "--nk-cfl0") nk_cfl0 = std::stod(next("--nk-cfl0"));
+    else if (arg == "--nk-cfl-max") nk_cfl_max = std::stod(next("--nk-cfl-max"));
+    else if (arg == "--nk-cd") nk_cd = 1;
+    else if (arg == "--outer-iters") max_outer = std::stoi(next("--outer-iters"));
     else if (arg == "--transport-steps") transport_steps = std::stoi(next("--transport-steps"));
     else if (arg == "--turb-cfl") turb_cfl = std::stod(next("--turb-cfl"));
     else if (arg == "--sa-ratio") sa_ratio = std::stod(next("--sa-ratio"));
@@ -621,7 +633,24 @@ int main(int argc, char** argv) {
       std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(mesh),
                                     make_mol_visc(), std::move(tmodel)),
       nullptr, make_bcs(), std::make_unique<SteadyLocalTimeTerm>(cfl));
-  Solver solver(mesh, gas, std::move(eq), make_time_integrator(mean_solver));
+  auto make_mean_integrator = [&]() -> std::unique_ptr<TimeIntegrator> {
+    if (mean_solver == "newton" &&
+        (nk_gmres_iter != 120 || nk_nsweeps != 1 || nk_cfl0 != 15.0 ||
+         nk_cfl_max != 1e12 || nk_cd != -1)) {
+      NewtonKrylovConfig nk_cfg;
+      nk_cfg.ptc_cfl0 = nk_cfl0;
+      nk_cfg.cfl_max = nk_cfl_max;
+      nk_cfg.cd_mode = nk_cd;
+      nk_cfg.gmres.max_iter = nk_gmres_iter;
+      PrecondOptions popt;
+      popt.scheme = StreamScheme::RedBlackGS;
+      popt.nsweeps = nk_nsweeps;
+      return std::make_unique<NewtonKrylovIntegrator>(
+          nk_cfg, std::make_unique<LineSgsPreconditioner>(popt));
+    }
+    return make_time_integrator(mean_solver);
+  };
+  Solver solver(mesh, gas, std::move(eq), make_mean_integrator());
 
   // スカラー Venkatakrishnan(k=0) はスケール不変（ν̂~1e-5 で (Kh)^3>>Δf^2 による
   // リミッタ無効化を防ぎ、前縁・逆圧力勾配域の負値アンダーシュートを抑制する）。
@@ -650,7 +679,9 @@ int main(int argc, char** argv) {
   const double mean_res_start = solver.evaluate_residual_l2(states);
   const CoupledReport rep = coupled.run(
       states, turb,
-      {.max_steps = steps, .residual_tol = 1e-8, .report_every = report_every}, outer);
+      {.max_steps = steps, .residual_tol = 1e-8, .report_every = report_every,
+       .reset_integrator = false},
+      outer);
   const double mean_res_end = solver.evaluate_residual_l2(states);
   if (verbose) {
     for (const auto& pr : rep.residual_probes) {

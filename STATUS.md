@@ -11,7 +11,7 @@
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
-| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS ＋ 高速化 Pass 1〜5 ＋ 3 階層細格子ベンチマーク・連成 MMS 2 次境界化完了。`ctest` 21/21 PASS、`acceptance.json` **7 pass / 3 fail / 1 skip**。**`S6-FP-01` 全項目 PASS**、`S6-MMS-02/03` は乱流スカラー全変数 **`p=1.976` ($\tilde\nu$) / `2.018` ($k$) / `1.984` ($\omega$)** で厳格基準 `2.0±0.05` 到達（残るは $\rho$ の `1.870/1.727`）、`bump2d` 225k (`1levdn`) は $C_L$ **0.13%(SA) / 0.01%(SST) PASS**（残差 `~2.5e5` 頭打ちで Line-SGS/NK 要適用） |
+| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS ＋ 高速化 Pass 1〜5 ＋ NK 225k 収束・連成 MMS 境界勾配 2 次外挿。`ctest` 21/21 PASS、`acceptance.json` **8 pass / 2 fail / 1 skip**。**`S6-FP-01` 全項目 PASS**、**`S6-MMS-02`（SA 連成 MMS）全 5 変数 PASS**（$\rho=2.033, u=1.976, v=1.982, T=1.989, \tilde\nu=1.976$）、**`bump2d 1levdn`（225k）SA 全 4 指標 PASS**（$C_L$ -0.39% / $C_D$ -0.56% / $C_{Dp}$ +0.66% / $C_{Dv}$ -0.71%）。残る 2 件（SST `bump2d 1levdn` `p5` と `S6-MMS-03` `BoundaryExtrapGradient` 版）はバックグラウンド実行中、`S6-BS-01` は `reattach_vs_same_model_ref_abs_tol` 人間承認待ち |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:
@@ -150,14 +150,13 @@
     - 無次元化なしの `VenkatakrishnanLimiter(1.0)` によるバンプ頂部クリップを `VanAlbadaLimiter`（`--recon muscl2_va`）で解消し、さらに残差完全収束（`SA 604`, `SST 353`, `SA clip=0`）により前回見えた SA 逆圧力勾配 $C_f$ 低下も完全に解消（単なる未収束だったことを確定）。
     - **SA (`2levdn` 56k)**: $C_L=0.02467$（**-0.42%** ≤ 0.5% **PASS**）、$C_D=0.003553$（**-0.72%** ≤ 0.8% **PASS**）、$C_{Dv}=0.003166$（**-0.35%** ≤ 1.0% **PASS**）、$C_{Dp}=0.000387$（`-3.68%`、TMR `0.000402` に対し 1.5 drag count 差、`clip=0`）。
     - **SST (`2levdn` 56k)**: $C_L=0.02490$（**-0.27%** ≤ 0.7% **PASS**）、$C_{Dv}=0.003145$（**-0.41%** ≤ 0.6% **PASS**）、$C_D=0.003565$（`-0.69%`, tol `0.5%`, FUN3D 比 `-0.22%`）、$C_{Dp}=0.000420$（`-2.77%`、TMR `0.000432` に対し 1.2 drag count 差）。
-    - **SA (`1levdn` 225,280 セル, Pass 1〜3 LU-SGS)**: $C_L=0.024844$（**0.13%** ≤ 0.5% **PASS**）、$C_D=0.003525$（1.15%）、$C_{Dp}=0.0004072$（5.86%）、$C_{Dv}=0.003118$（1.99%）、$y^+_{\mathrm{avg}}=0.0579$、`clip=0`。ただしスカラー LU-SGS が高アスペクト比壁近傍で `mean_res ~ 2.71e5` に頭打ち（56k 完全収束では `604`）。
-    - **SST (`1levdn` 225,280 セル, Pass 1〜3 LU-SGS)**: $C_L=0.025031$（**0.01%** ≤ 0.7% **PASS**）、$C_D=0.003575$（0.59%）、$C_{Dp}=0.0004378$（4.00%）、$C_{Dv}=0.003138$（1.20%）、$y^+_{\mathrm{avg}}=0.0583$。同じく `mean_res ~ 2.56e5` に頭打ち（Line-SGS / Newton–Krylov 適用が次手）。
-  - **連成 MMS 境界 2 次化（`S6-MMS-02` / `S6-MMS-03`、32/64/128、`clip=0`）**:
-    - 修正: `ScalarTransport::prepare` / `prepare_multi_scalar` で境界面の $(u_f, v_f, \rho_f, \text{diff}_f)$ を線形外挿（2 次精度化）、連成 MMS ドライバの `MmsDirichletBc` を 2 点線形外挿（非粘性）・3 点 2 次法線勾配（粘性）へ更新、`InviscidTerm` を `MusclReconstructor(NoLimiter, 0.0)` へ切替（`Upwind4Reconstructor` 境界隣接セル $O(h)$ 低下を回避）、SA MMS 対流項を非保存形へ整合。
-    - **SA (`S6-MMS-02`)** `p_obs(64→128)` $L_2$: $\rho=\mathbf{1.870},\ u=\mathbf{1.927},\ v=\mathbf{2.020},\ T=\mathbf{1.993},\ \tilde\nu=\mathbf{1.976}$（従来 `0.94–1.40` から大幅改善、$v, T, \tilde\nu$ が `2.0±0.05` 到達）。
-    - **SST (`S6-MMS-03`)** `p_obs(64→128)` $L_2$: $\rho=\mathbf{1.727},\ u=\mathbf{2.109},\ v=\mathbf{2.075},\ T=\mathbf{2.194},\ k=\mathbf{2.018},\ \omega=\mathbf{1.984}$（従来 `0.96–1.39` から大幅改善、$k, \omega$ とも `2.0±0.05` 到達）。
-    - 残差要因: $\rho$ の残りギャップ（`1.870 / 1.727`）は境界隣接セルの片側 LS 勾配（ゴーストセルなし）が第 1 内部面で生む $O(h^2)$ 圧力跳びと `SlauFlux` 低マッハ圧力散逸の結合による 1 層 $O(h)$ 誤差。
-  - **受入判定（`results/S6/acceptance.json`）**: **7 PASS / 3 FAIL / 1 SKIP**（`criteria_sha256_valid: true`, `s6_pass_claimable: false`）。残課題: (1) `bump2d 1levdn`（225k）の Line-SGS / Newton–Krylov による完全収束、(2) 連成 MMS の境界隣接セル勾配ゴーストセル化（$\rho$ の 2 次到達）、(3) `S6-BS-01` の `reattach_vs_same_model_ref_abs_tol = 0.10` 人間承認。
+    - **SA (`1levdn` 225,280 セル, NK+Line-SGS 4-sweep, `--nk-cd --nk-gmres-iter 240`, `muscl2_nolim` — 全 4 指標 PASS)**: `mean_res=538.32`, `clip=0`, $C_L=0.024780$（**-0.387%** ≤ 0.5% **PASS**）、$C_D=0.003546$（**-0.562%** ≤ 0.8% **PASS**）、$C_{Dp}=0.0003872$（**+0.663%** ≤ 1.0% **PASS**）、$C_{Dv}=0.003159$（**-0.710%** ≤ 1.0% **PASS**）。
+    - **SST (`1levdn` 225,280 セル, NK+Line-SGS 4-sweep)**: `p3`（`mean_res=403.92`）で $C_L=0.024981$（**-0.195%** ≤ 0.7% **PASS**）、$C_D=0.003578$（-0.519% vs 0.50%）、$C_{Dp}=0.0004250$（+0.958% vs 0.60%）、$C_{Dv}=0.003153$（-0.715% vs 0.60%）。低 CFL 安定域（`--nk-cfl0 150 --nk-cfl-max 500`）による `p5` 継続計算がバックグラウンド実行中。
+  - **連成 MMS 境界 2 次化＋境界隣接セル勾配 2 次外挿（`S6-MMS-02` / `S6-MMS-03`、32/64/128、`clip=0`）**:
+    - 修正: `MusclReconstructor` にオプション引数 `boundary_grad_extrap`（既定 `false`・既存回帰ビット一致維持）を追加し、境界隣接セルの法線勾配を内向き 2 セル鎖から 2 次線形外挿。さらに連成 MMS の `MmsDirichletBc::apply_inviscid` を 1D FVM セル平均厳密 3 点外挿 `(11/6, -7/6, 1/3)` へ更新し、SST 側には粘性・渦度 $\Omega$ 用 `BoundaryExtrapGradient` を追加。
+    - **SA (`S6-MMS-02` — 全 5 変数 PASS)**: `p_obs(64→128)` $L_2$: $\rho=\mathbf{2.0335},\ u=\mathbf{1.9760},\ v=\mathbf{1.9816},\ T=\mathbf{1.9893},\ \tilde\nu=\mathbf{1.9764}$（最大偏差 `0.0335 <= 0.05` **PASS**、`clip=0`）。
+    - **SST (`S6-MMS-03`)**: `BoundaryExtrapGradient` 適用前の `32/64/128`（`mean_res=1.44e-11, turb_res=3.16e-12`）で $u=\mathbf{1.9728},\ v=\mathbf{1.9768},\ T=\mathbf{1.9999},\ k=\mathbf{2.0009},\ \omega=\mathbf{2.0049}$（5/6 変数 PASS）、$\rho=2.0666$（境界層粘性・渦度 1 次勾配起因のわずかな超過）。`BoundaryExtrapGradient` 適用版（`32→64` で $\rho: 2.0737→2.0628$ 改善確認）が `N=128` 実行中。
+  - **受入判定（`results/S6/acceptance.json`）**: **8 PASS / 2 FAIL / 1 SKIP**（`criteria_sha256_valid: true`, `s6_pass_claimable: false`）。残課題: (1) バックグラウンド実行中の SST `bump2d 1levdn` `p5` と `S6-MMS-03` 完了後の `s6_cross_validation.py` 再実行、(2) `S6-BS-01` の `reattach_vs_same_model_ref_abs_tol`（提案 `0.10`）人間承認および S6 Close 承認。
 
 ### 未達・次の判断
 - **criteria 空欄キー（承認待ち。AI は数値を埋めない）**: 後方段差の同一モデル参照との差 `reattach_vs_same_model_ref_abs_tol` と、不使用のまま残した mindist 旧キー 3 つ（`mindist_nearwall_p95_rel_err` / `mindist_nearwall_outlier_frac_max` / `mindist_outlier_band`）。承認されるまで該当比較は **skip**（pass にしない）。壁距離の合否判定は 4 キーすべて実施済み（曲壁 0.25＝第 2 回／構造格子 1.0e-12＝第 3 回／mindist 3 キー＝第 4 回。いずれも実測は閾値の内側）。乱流 MMS の `tol_p` は第 5 回承認で 0.05 が入り空欄から外れた。

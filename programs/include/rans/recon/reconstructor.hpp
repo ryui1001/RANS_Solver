@@ -84,7 +84,8 @@ class MusclReconstructor final : public Reconstructor {
  public:
   explicit MusclReconstructor(std::unique_ptr<SlopeLimiter> limiter,
                               double kappa = 0.0,
-                              bool upwind_bound = false);
+                              bool upwind_bound = false,
+                              bool boundary_grad_extrap = false);
 
   double kappa() const { return kappa_; }
 
@@ -101,11 +102,18 @@ class MusclReconstructor final : public Reconstructor {
   std::unique_ptr<SlopeLimiter> limiter_;
   double kappa_;
   bool upwind_bound_;
+  bool boundary_grad_extrap_ = false;
+  struct BndGradCorr {
+    long long own = -1, c1 = -1, c2 = -1;
+    double n[3] = {0.0, 0.0, 0.0};
+    double t = 1.0;
+  };
   const Mesh* cached_mesh_ = nullptr;
   long long cached_cells_ = -1;
   long long cached_int_faces_ = -1;
   // 幾何ステンシルは共通部品 build_ls_stencils_csr の出力（平坦 CSR 配列）。
   LsStencilCsr grad_stencils_;
+  std::vector<BndGradCorr> bnd_grad_corrs_;
   std::vector<double> cell_grad_;
   std::vector<double> phi_;
 };

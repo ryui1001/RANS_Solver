@@ -352,12 +352,25 @@ class MmsDirichletBc final : public BoundaryCondition {
       if (opp[pi] >= 0) {
         const Primitive& w1 = prim[own];
         const Primitive& w2 = prim[static_cast<std::size_t>(opp[pi])];
-        const double rho = 1.5 * w1.rho - 0.5 * w2.rho;
-        const double p = 1.5 * w1.p - 0.5 * w2.p;
+        double rho, u, v, w, p;
+        if (opp2_[pi] >= 0) {
+          const Primitive& w3 = prim[static_cast<std::size_t>(opp2_[pi])];
+          constexpr double c1 = 11.0 / 6.0;
+          constexpr double c2 = -7.0 / 6.0;
+          constexpr double c3 = 1.0 / 3.0;
+          rho = c1 * w1.rho + c2 * w2.rho + c3 * w3.rho;
+          p   = c1 * w1.p   + c2 * w2.p   + c3 * w3.p;
+          u   = c1 * w1.u   + c2 * w2.u   + c3 * w3.u;
+          v   = c1 * w1.v   + c2 * w2.v   + c3 * w3.v;
+          w   = c1 * w1.w   + c2 * w2.w   + c3 * w3.w;
+        } else {
+          rho = 1.5 * w1.rho - 0.5 * w2.rho;
+          p   = 1.5 * w1.p   - 0.5 * w2.p;
+          u   = 1.5 * w1.u   - 0.5 * w2.u;
+          v   = 1.5 * w1.v   - 0.5 * w2.v;
+          w   = 1.5 * w1.w   - 0.5 * w2.w;
+        }
         if (rho > 0.0 && p > 0.0) {
-          const double u = 1.5 * w1.u - 0.5 * w2.u;
-          const double v = 1.5 * w1.v - 0.5 * w2.v;
-          const double w = 1.5 * w1.w - 0.5 * w2.w;
           const double T = p / (rho * gas.R());
           qL = gas.to_conservative(Primitive{rho, u, v, w, p, T, std::sqrt(gas.gamma() * p / rho)});
         }
@@ -455,35 +468,41 @@ class MmsDirichletBc final : public BoundaryCondition {
     cached_mesh_ = &mesh;
     cached_patch_ = patch.name;
     opp_.assign(patch.face_ids.size(), -1);
+    opp2_.assign(patch.face_ids.size(), -1);
     std::vector<std::vector<long long>> cell_ifaces(static_cast<std::size_t>(mesh.n_cells));
     for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
       const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
       cell_ifaces[static_cast<std::size_t>(f.owner)].push_back(fi);
       cell_ifaces[static_cast<std::size_t>(f.neighbour)].push_back(fi);
     }
-    for (std::size_t pi = 0; pi < patch.face_ids.size(); ++pi) {
-      const FaceGeom& bf = mesh.faces[static_cast<std::size_t>(patch.face_ids[pi])];
-      const std::size_t own = static_cast<std::size_t>(bf.owner);
+    auto find_inward = [&](long long cell, const double nrm[3]) -> long long {
       double best_dot = 0.0;
-      long long best_c2 = -1;
-      for (long long ifi : cell_ifaces[own]) {
+      long long best_nb = -1;
+      for (long long ifi : cell_ifaces[static_cast<std::size_t>(cell)]) {
         const FaceGeom& inf = mesh.faces[static_cast<std::size_t>(ifi)];
-        const double sgn = (inf.owner == bf.owner) ? 1.0 : -1.0;
-        const double dot = sgn * (inf.normal[0] * bf.normal[0] +
-                                  inf.normal[1] * bf.normal[1] +
-                                  inf.normal[2] * bf.normal[2]);
+        const double sgn = (inf.owner == cell) ? 1.0 : -1.0;
+        const double dot = sgn * (inf.normal[0] * nrm[0] +
+                                  inf.normal[1] * nrm[1] +
+                                  inf.normal[2] * nrm[2]);
         if (dot < -0.9 && dot < best_dot) {
           best_dot = dot;
-          best_c2 = (inf.owner == bf.owner) ? inf.neighbour : inf.owner;
+          best_nb = (inf.owner == cell) ? inf.neighbour : inf.owner;
         }
       }
-      opp_[pi] = best_c2;
+      return best_nb;
+    };
+    for (std::size_t pi = 0; pi < patch.face_ids.size(); ++pi) {
+      const FaceGeom& bf = mesh.faces[static_cast<std::size_t>(patch.face_ids[pi])];
+      const long long c2 = find_inward(bf.owner, bf.normal);
+      opp_[pi] = c2;
+      if (c2 >= 0) opp2_[pi] = find_inward(c2, bf.normal);
     }
     return opp_;
   }
   mutable const Mesh* cached_mesh_ = nullptr;
   mutable std::string cached_patch_;
   mutable std::vector<long long> opp_;
+  mutable std::vector<long long> opp2_;
 };
 
 class ShiftDirichletBc final : public TurbBc {
@@ -681,11 +700,99 @@ LevelResult run_level(int n, int max_outer, int mean_steps, int turb_steps,
         return s_ns_vol[static_cast<std::size_t>(cell)];
       });
 
+class BoundaryExtrapGradient final : public GradientEvaluator {
+ public:
+  explicit BoundaryExtrapGradient(const Mesh& mesh) : lsq_(mesh) {
+    const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+    std::vector<std::vector<long long>> cell_ifaces(nc);
+    for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+      const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+      cell_ifaces[static_cast<std::size_t>(f.owner)].push_back(fi);
+      cell_ifaces[static_cast<std::size_t>(f.neighbour)].push_back(fi);
+    }
+    auto find_inward = [&](long long cell, const double nrm[3]) -> long long {
+      double best_dot = 0.0;
+      long long best_nb = -1;
+      for (long long ifi : cell_ifaces[static_cast<std::size_t>(cell)]) {
+        const FaceGeom& inf = mesh.faces[static_cast<std::size_t>(ifi)];
+        const double sgn = (inf.owner == cell) ? 1.0 : -1.0;
+        const double dot = sgn * (inf.normal[0] * nrm[0] +
+                                  inf.normal[1] * nrm[1] +
+                                  inf.normal[2] * nrm[2]);
+        if (dot < -0.7 && dot < best_dot) {
+          best_dot = dot;
+          best_nb = (inf.owner == cell) ? inf.neighbour : inf.owner;
+        }
+      }
+      return best_nb;
+    };
+    for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
+      const FaceGeom& bf = mesh.faces[static_cast<std::size_t>(fi)];
+      if (bf.neighbour >= 0) continue;
+      const long long own = bf.owner;
+      const long long c1 = find_inward(own, bf.normal);
+      if (c1 < 0) continue;
+      const long long c2 = find_inward(c1, bf.normal);
+      if (c2 < 0) continue;
+      const double* p0 = &mesh.cell_centroid[3 * static_cast<std::size_t>(own)];
+      const double* p1 = &mesh.cell_centroid[3 * static_cast<std::size_t>(c1)];
+      const double* p2 = &mesh.cell_centroid[3 * static_cast<std::size_t>(c2)];
+      const double d01 = std::hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+      const double d12 = std::hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]);
+      if (d01 <= 0.0 || d12 <= 0.0) continue;
+      chains_.push_back({own, c1, c2, d01 / d12,
+                         {bf.normal[0], bf.normal[1], bf.normal[2]}});
+    }
+  }
+
+  void compute_gradients(
+      const Mesh& mesh, std::span<const Primitive> prim,
+      std::vector<double>& grad_u, std::vector<double>& grad_v,
+      std::vector<double>& grad_w, std::vector<double>& grad_T) const override {
+    lsq_.compute_gradients(mesh, prim, grad_u, grad_v, grad_w, grad_T);
+    auto fix_field = [&](std::vector<double>& g) {
+      std::vector<double> new_gn(chains_.size());
+      for (std::size_t k = 0; k < chains_.size(); ++k) {
+        const auto& ch = chains_[k];
+        const double* g1 = &g[3 * static_cast<std::size_t>(ch.c1)];
+        const double* g2 = &g[3 * static_cast<std::size_t>(ch.c2)];
+        const double gn1 = g1[0] * ch.n[0] + g1[1] * ch.n[1] + g1[2] * ch.n[2];
+        const double gn2 = g2[0] * ch.n[0] + g2[1] * ch.n[1] + g2[2] * ch.n[2];
+        new_gn[k] = gn1 + ch.ratio * (gn1 - gn2);
+      }
+      for (std::size_t k = 0; k < chains_.size(); ++k) {
+        const auto& ch = chains_[k];
+        double* g0 = &g[3 * static_cast<std::size_t>(ch.own)];
+        const double gn0 = g0[0] * ch.n[0] + g0[1] * ch.n[1] + g0[2] * ch.n[2];
+        const double delta = new_gn[k] - gn0;
+        g0[0] += delta * ch.n[0];
+        g0[1] += delta * ch.n[1];
+        g0[2] += delta * ch.n[2];
+      }
+    };
+    fix_field(grad_u);
+    fix_field(grad_v);
+    fix_field(grad_w);
+    fix_field(grad_T);
+  }
+
+ private:
+  struct Chain {
+    long long own = -1;
+    long long c1 = -1;
+    long long c2 = -1;
+    double ratio = 1.0;
+    double n[3]{0.0, 0.0, 0.0};
+  };
+  LeastSquaresGradient lsq_;
+  std::vector<Chain> chains_;
+};
+
   EquationSystem eq(
       std::make_unique<InviscidTerm>(
-          std::make_unique<MusclReconstructor>(std::make_unique<NoLimiter>(), 0.0),
+          std::make_unique<MusclReconstructor>(std::make_unique<NoLimiter>(), 0.0, false, true),
           std::make_unique<SlauFlux>()),
-      std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(mesh),
+      std::make_unique<ViscousTerm>(std::make_unique<BoundaryExtrapGradient>(mesh),
                                     std::make_unique<ConstantViscosity>(kMuMol),
                                     std::move(turb_model)),
       std::move(src_ns), std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(10.0));
@@ -832,7 +939,7 @@ int main(int argc, char** argv) {
   results.reserve(grids.size());
   for (int n : grids) {
     const int scale = std::max(1, (n / 32) * (n / 32));
-    const int n_turb = std::min(turb_steps * scale, 2500);
+    const int n_turb = std::min(turb_steps * scale, 8000);
     const LevelResult r = run_level(n, max_outer, mean_steps, n_turb, turb_cfl, false);
     std::cout << "  N=" << n << " outer=" << r.outer_iters
               << " conv=" << (r.converged ? "true" : "false")
