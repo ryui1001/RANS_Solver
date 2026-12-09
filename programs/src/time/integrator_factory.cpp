@@ -26,9 +26,11 @@ std::unique_ptr<TimeIntegrator> make_time_integrator(const std::string& mode) {
     return std::make_unique<LusgsIntegrator>(1.0);
   }
   if (mode == "newton") {
-    // 既定設定は S5 の Blasius 検証（blasius_verification）で採用した構成と同じ。
+    // 既定設定は並列 Red-Black Line-SGS 前処理付き Matrix-free Newton-Krylov。
+    PrecondOptions popt;
+    popt.scheme = StreamScheme::RedBlackGS;
     return std::make_unique<NewtonKrylovIntegrator>(
-        NewtonKrylovConfig{}, std::make_unique<LineSgsPreconditioner>());
+        NewtonKrylovConfig{}, std::make_unique<LineSgsPreconditioner>(popt));
   }
   throw SolverError(ErrCode::InvalidParameter, "unknown mean solver: " + mode,
                     "make_time_integrator");

@@ -54,11 +54,14 @@ class ScalarLineSgs {
   long long n_cells_ = 0;
   std::vector<LsStencil> stencils_;
   bool line_ok_ = false;
+  bool rb_safe_ = false;
   int n_cols_ = 0;
   std::vector<int> col_offsets_;
   std::vector<long long> col_cells_;
+  std::vector<int> cell_col_;
   std::vector<int> y_minus_k_;
   std::vector<int> y_plus_k_;
+  mutable std::vector<double> delta_buf_;
 };
 
 }  // namespace rans

@@ -23,9 +23,22 @@
 #include <cstddef>
 #include <string>
 
+#include "rans/core/parallel_for.hpp"
 #include "rans/core/state.hpp"
 
 namespace rans {
+namespace {
+
+struct ScalarLineScratch {
+  std::vector<double> a_sub, b_diag, c_sup, rhs_col, c_prime, d_prime;
+};
+
+inline ScalarLineScratch& scalar_line_scratch() {
+  static thread_local ScalarLineScratch s;
+  return s;
+}
+
+}  // namespace
 
 ScalarLineSgs::ScalarLineSgs(const Mesh& mesh) : n_cells_(mesh.n_cells) {
   mesh.validate();
@@ -103,8 +116,10 @@ ScalarLineSgs::ScalarLineSgs(const Mesh& mesh) : n_cells_(mesh.n_cells) {
   n_cols_ = static_cast<int>(chains.size());
   col_offsets_.resize(static_cast<std::size_t>(n_cols_) + 1, 0);
   col_cells_.resize(nc);
+  cell_col_.assign(nc, -1);
   y_minus_k_.assign(nc, -1);
   y_plus_k_.assign(nc, -1);
+  delta_buf_.assign(nc, 0.0);
 
   int offset = 0;
   for (int col = 0; col < n_cols_; ++col) {
@@ -112,7 +127,9 @@ ScalarLineSgs::ScalarLineSgs(const Mesh& mesh) : n_cells_(mesh.n_cells) {
     const int len = static_cast<int>(ch.size());
     col_offsets_[static_cast<std::size_t>(col)] = offset;
     for (int j = 0; j < len; ++j) {
-      col_cells_[static_cast<std::size_t>(offset + j)] = ch[static_cast<std::size_t>(j)];
+      const long long cell_id = ch[static_cast<std::size_t>(j)];
+      col_cells_[static_cast<std::size_t>(offset + j)] = cell_id;
+      cell_col_[static_cast<std::size_t>(cell_id)] = col;
     }
     for (int j = 0; j < len; ++j) {
       const std::size_t c = static_cast<std::size_t>(ch[static_cast<std::size_t>(j)]);
@@ -127,6 +144,27 @@ ScalarLineSgs::ScalarLineSgs(const Mesh& mesh) : n_cells_(mesh.n_cells) {
     offset += len;
   }
   col_offsets_[static_cast<std::size_t>(n_cols_)] = offset;
+
+  // Check if all off-line stencil neighbours belong to opposite-parity columns.
+  rb_safe_ = true;
+  for (int col = 0; col < n_cols_ && rb_safe_; ++col) {
+    const int off = col_offsets_[static_cast<std::size_t>(col)];
+    const int len = col_offsets_[static_cast<std::size_t>(col + 1)] - off;
+    for (int j = 0; j < len && rb_safe_; ++j) {
+      const std::size_t c = static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + j)]);
+      const int km = y_minus_k_[c];
+      const int kp = y_plus_k_[c];
+      const LsStencil& st = stencils_[c];
+      for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
+        if (static_cast<int>(k) == km || static_cast<int>(k) == kp) continue;
+        const int nb_col = cell_col_[static_cast<std::size_t>(st.neighbours[k])];
+        if (nb_col < 0 || (nb_col & 1) == (col & 1)) {
+          rb_safe_ = false;
+          break;
+        }
+      }
+    }
+  }
   line_ok_ = true;
 }
 
@@ -208,71 +246,93 @@ void ScalarLineSgs::solve_line(std::span<const double> diag, std::span<const dou
     }
   }
 
-  std::vector<double> delta(nc, 0.0);
-  std::vector<double> a_sub, b_diag, c_sup, rhs_col, c_prime, d_prime;
+  delta_buf_.resize(nc);
+  parallel_for(0, n_cells_, [&](long long ci) {
+    delta_buf_[static_cast<std::size_t>(ci)] = 0.0;
+  });
 
-  auto solve_column = [&](int col) {
+  auto solve_column = [&](int col, bool skip_off_line) {
     const int off = col_offsets_[static_cast<std::size_t>(col)];
     const int len = col_offsets_[static_cast<std::size_t>(col + 1)] - off;
     const std::size_t ulen = static_cast<std::size_t>(len);
-    if (a_sub.size() < ulen) {
-      a_sub.resize(ulen);
-      b_diag.resize(ulen);
-      c_sup.resize(ulen);
-      rhs_col.resize(ulen);
-      c_prime.resize(ulen);
-      d_prime.resize(ulen);
+    ScalarLineScratch& sc = scalar_line_scratch();
+    if (sc.a_sub.size() < ulen) {
+      sc.a_sub.resize(ulen);
+      sc.b_diag.resize(ulen);
+      sc.c_sup.resize(ulen);
+      sc.rhs_col.resize(ulen);
+      sc.c_prime.resize(ulen);
+      sc.d_prime.resize(ulen);
     }
     for (int j = 0; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
       const std::size_t c = static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + j)]);
       const int km = y_minus_k_[c];
       const int kp = y_plus_k_[c];
-      const LsStencil& st = stencils_[c];
-      a_sub[uj] = (km >= 0) ? -(lower[c][static_cast<std::size_t>(km)] +
-                                upper[c][static_cast<std::size_t>(km)])
-                            : 0.0;
-      b_diag[uj] = diag[c];
-      c_sup[uj] = (kp >= 0) ? -(lower[c][static_cast<std::size_t>(kp)] +
-                                upper[c][static_cast<std::size_t>(kp)])
-                            : 0.0;
+      sc.a_sub[uj] = (km >= 0) ? -(lower[c][static_cast<std::size_t>(km)] +
+                                   upper[c][static_cast<std::size_t>(km)])
+                               : 0.0;
+      sc.b_diag[uj] = diag[c];
+      sc.c_sup[uj] = (kp >= 0) ? -(lower[c][static_cast<std::size_t>(kp)] +
+                                   upper[c][static_cast<std::size_t>(kp)])
+                               : 0.0;
       double r = residual[c];
-      for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
-        if (static_cast<int>(k) == km || static_cast<int>(k) == kp) continue;
-        r += (lower[c][k] + upper[c][k]) * delta[static_cast<std::size_t>(st.neighbours[k])];
+      if (!skip_off_line) {
+        const LsStencil& st = stencils_[c];
+        for (std::size_t k = 0; k < st.neighbours.size(); ++k) {
+          if (static_cast<int>(k) == km || static_cast<int>(k) == kp) continue;
+          r += (lower[c][k] + upper[c][k]) * delta_buf_[static_cast<std::size_t>(st.neighbours[k])];
+        }
       }
-      rhs_col[uj] = r;
+      sc.rhs_col[uj] = r;
     }
 
     // Thomas 三重対角直接法: (a_sub, b_diag, c_sup) * sol = rhs_col
-    double piv = b_diag[0];
+    double piv = sc.b_diag[0];
     if (std::fabs(piv) <= 1e-300) piv = 1e-300;
-    c_prime[0] = c_sup[0] / piv;
-    d_prime[0] = rhs_col[0] / piv;
+    sc.c_prime[0] = sc.c_sup[0] / piv;
+    sc.d_prime[0] = sc.rhs_col[0] / piv;
     for (int j = 1; j < len; ++j) {
       const std::size_t uj = static_cast<std::size_t>(j);
-      const double denom = b_diag[uj] - a_sub[uj] * c_prime[uj - 1];
+      const double denom = sc.b_diag[uj] - sc.a_sub[uj] * sc.c_prime[uj - 1];
       const double safe = (std::fabs(denom) > 1e-300) ? denom : (denom >= 0.0 ? 1e-300 : -1e-300);
-      c_prime[uj] = (j + 1 < len) ? (c_sup[uj] / safe) : 0.0;
-      d_prime[uj] = (rhs_col[uj] - a_sub[uj] * d_prime[uj - 1]) / safe;
+      sc.c_prime[uj] = (j + 1 < len) ? (sc.c_sup[uj] / safe) : 0.0;
+      sc.d_prime[uj] = (sc.rhs_col[uj] - sc.a_sub[uj] * sc.d_prime[uj - 1]) / safe;
     }
-    delta[static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + len - 1)])] =
-        d_prime[ulen - 1];
+    delta_buf_[static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + len - 1)])] =
+        sc.d_prime[ulen - 1];
     for (int j = len - 2; j >= 0; --j) {
       const std::size_t uj = static_cast<std::size_t>(j);
       const std::size_t c_cur =
           static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + j)]);
       const std::size_t c_nxt =
           static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + j + 1)]);
-      delta[c_cur] = d_prime[uj] - c_prime[uj] * delta[c_nxt];
+      delta_buf_[c_cur] = sc.d_prime[uj] - sc.c_prime[uj] * delta_buf_[c_nxt];
     }
   };
 
-  for (int sw = 0; sw < sweeps; ++sw) {
-    for (int col = 0; col < n_cols_; ++col) solve_column(col);
-    for (int col = n_cols_ - 1; col >= 0; --col) solve_column(col);
+  if (rb_safe_) {
+    const long long n_even = (static_cast<long long>(n_cols_) + 1) / 2;
+    const long long n_odd = static_cast<long long>(n_cols_) / 2;
+    for (int sw = 0; sw < sweeps; ++sw) {
+      const bool first_even = (sw == 0);
+      parallel_for_heavy(0, n_even, [&](long long il) {
+        solve_column(2 * static_cast<int>(il), first_even);
+      });
+      parallel_for_heavy(0, n_odd, [&](long long il) {
+        solve_column(1 + 2 * static_cast<int>(il), false);
+      });
+    }
+  } else {
+    for (int sw = 0; sw < sweeps; ++sw) {
+      for (int col = 0; col < n_cols_; ++col) solve_column(col, false);
+      for (int col = n_cols_ - 1; col >= 0; --col) solve_column(col, false);
+    }
   }
-  for (std::size_t c = 0; c < nc; ++c) x[c] += delta[c];
+  parallel_for(0, n_cells_, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    x[c] += delta_buf_[c];
+  });
 }
 
 }  // namespace rans

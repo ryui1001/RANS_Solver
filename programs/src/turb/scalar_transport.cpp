@@ -41,6 +41,7 @@
 #include <utility>
 
 #include "rans/core/parallel_for.hpp"
+#include "rans/core/profiler.hpp"
 #include "rans/core/state.hpp"
 #include "rans/turb/turb_bc.hpp"
 
@@ -601,21 +602,36 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
                            std::span<const double> mu_mol,
                            const ScalarTransportSpec& spec) {
   if (multi_src_ != nullptr) {
-    prepare_multi_fields(field, prim, mu_mol);
+    {
+      ScopedPhaseTimer t("turb.prepare_fields");
+      prepare_multi_fields(field, prim, mu_mol);
+    }
     std::size_t clipped = 0;
     for (int s = 0; s < 2; ++s) {
-      prepare_multi_scalar(s, field, prim, spec);
-      assemble_system(step_diag_, step_lower_, step_upper_, rho_buf_);
-      accumulate_residual(field.scalar(s), step_residual_);
-      parallel_for(0, mesh_.n_cells, [&](long long ci) {
-        step_residual_[static_cast<std::size_t>(ci)] =
-            -step_residual_[static_cast<std::size_t>(ci)];
-      });
-      if (spec.line_implicit) {
-        sgs_.solve_line(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(s),
-                        spec.line_implicit_sweeps);
-      } else {
-        sgs_.solve(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(s), 1);
+      {
+        ScopedPhaseTimer t("turb.prepare_scalar");
+        prepare_multi_scalar(s, field, prim, spec);
+      }
+      {
+        ScopedPhaseTimer t("turb.assemble");
+        assemble_system(step_diag_, step_lower_, step_upper_, rho_buf_);
+      }
+      {
+        ScopedPhaseTimer t("turb.residual");
+        accumulate_residual(field.scalar(s), step_residual_);
+        parallel_for(0, mesh_.n_cells, [&](long long ci) {
+          step_residual_[static_cast<std::size_t>(ci)] =
+              -step_residual_[static_cast<std::size_t>(ci)];
+        });
+      }
+      {
+        ScopedPhaseTimer t("turb.sgs_solve");
+        if (spec.line_implicit) {
+          sgs_.solve_line(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(s),
+                          spec.line_implicit_sweeps);
+        } else {
+          sgs_.solve(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(s), 1);
+        }
       }
       const double floor_val = multi_src_->clip_floor(s);
       for (const double value : field.scalar(s)) {

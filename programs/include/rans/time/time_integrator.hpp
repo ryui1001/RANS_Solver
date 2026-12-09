@@ -68,6 +68,12 @@ class ResidualEvaluator {
   virtual ~ResidualEvaluator() = default;
   virtual void evaluate(const Mesh& mesh, const IdealGas& gas,
                         const StateField& states, ResidualWorkspace& ws) = 0;
+  // Evaluates spatial residual only (skips TimeTerm dt/diag computation).
+  // Used by matrix-free Jacobian directional derivatives where ws.cell_dt is unused.
+  virtual void evaluate_residual_only(const Mesh& mesh, const IdealGas& gas,
+                                      const StateField& states, ResidualWorkspace& ws) {
+    evaluate(mesh, gas, states, ws);
+  }
   virtual bool is_local_time() const = 0;
   virtual const std::vector<double>* cell_mu_eff() const { return nullptr; }
   virtual const std::vector<double>* cell_kappa_eff() const { return nullptr; }

@@ -15,6 +15,7 @@
 #include <cmath>
 #include <limits>
 
+#include "rans/core/parallel_for.hpp"
 #include "rans/core/profiler.hpp"
 #include "rans/time/line_sgs_preconditioner.hpp"
 
@@ -26,26 +27,28 @@ constexpr int kNV = 5;
 void pack_residual(const std::vector<Flux5>& r, std::vector<double>& out) {
   const std::size_t n = r.size();
   out.resize(n * kNV);
-  for (std::size_t c = 0; c < n; ++c) {
+  parallel_for(0, static_cast<long long>(n), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     out[kNV * c + 0] = r[c].mass;
     out[kNV * c + 1] = r[c].mx;
     out[kNV * c + 2] = r[c].my;
     out[kNV * c + 3] = r[c].mz;
     out[kNV * c + 4] = r[c].energy;
-  }
+  });
 }
 
 void add_direction(const StateField& base, double a, std::span<const double> d,
                    StateField& out) {
   const std::size_t n = base.size();
   out.resize(n);
-  for (std::size_t c = 0; c < n; ++c) {
+  parallel_for(0, static_cast<long long>(n), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     out[c].rho = base[c].rho + a * d[kNV * c + 0];
     out[c].rho_u = base[c].rho_u + a * d[kNV * c + 1];
     out[c].rho_v = base[c].rho_v + a * d[kNV * c + 2];
     out[c].rho_w = base[c].rho_w + a * d[kNV * c + 3];
     out[c].rho_E = base[c].rho_E + a * d[kNV * c + 4];
-  }
+  });
 }
 
 bool all_admissible(const StateField& u, const IdealGas& gas) {
@@ -63,13 +66,14 @@ void add_ptc_diagonal(std::vector<double>& product, std::span<const double> phys
                       std::span<const double> row_weight,
                       const std::vector<double>& cell_diagonal, double ptc_diag) {
   if (!(ptc_diag > 0.0)) return;
-  for (std::size_t cell = 0; cell < row_weight.size(); ++cell) {
+  parallel_for(0, static_cast<long long>(row_weight.size()), [&](long long ci) {
+    const std::size_t cell = static_cast<std::size_t>(ci);
     const double shift = row_weight[cell] * cell_diagonal[cell] * ptc_diag;
     for (int k = 0; k < kNV; ++k) {
       const std::size_t i = kNV * cell + static_cast<std::size_t>(k);
       product[i] += shift * physical_step[i];
     }
-  }
+  });
 }
 
 double relative_system_residual(std::span<const double> rhs,
@@ -290,7 +294,7 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
       for (int attempt = 0; attempt < 8; ++attempt) {
         add_direction(states, eps, dir, trial_p_);
         try {
-          eq.evaluate(mesh, gas, trial_p_, probe_ws_);
+          eq.evaluate_residual_only(mesh, gas, trial_p_, probe_ws_);
         } catch (const SolverError&) {
           eps *= 0.25;
           continue;
@@ -299,13 +303,18 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
         if (use_cd) {
           add_direction(states, -eps, dir, trial_m_);
           try {
-            eq.evaluate(mesh, gas, trial_m_, probe_ws_);
+            eq.evaluate_residual_only(mesh, gas, trial_m_, probe_ws_);
             pack_residual(probe_ws_.residual, rm_);
             out.resize(rp_.size());
             const double inv_2eps = 0.5 / eps;
-            for (std::size_t i = 0; i < rp_.size(); ++i) {
-              out[i] = (rp_[i] - rm_[i]) * inv_2eps * row_w_[i / kNV];
-            }
+            parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+              const std::size_t c = static_cast<std::size_t>(ci);
+              const double scale_c = inv_2eps * row_w_[c];
+              for (int k = 0; k < kNV; ++k) {
+                const std::size_t i = kNV * c + static_cast<std::size_t>(k);
+                out[i] = (rp_[i] - rm_[i]) * scale_c;
+              }
+            });
             return true;
           } catch (const SolverError&) {
             if (attempt < 7) {
@@ -316,9 +325,14 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
         }
         out.resize(rp_.size());
         const double inv_eps = 1.0 / eps;
-        for (std::size_t i = 0; i < rp_.size(); ++i) {
-          out[i] = (rp_[i] - rbase_[i]) * inv_eps * row_w_[i / kNV];
-        }
+        parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+          const std::size_t c = static_cast<std::size_t>(ci);
+          const double scale_c = inv_eps * row_w_[c];
+          for (int k = 0; k < kNV; ++k) {
+            const std::size_t i = kNV * c + static_cast<std::size_t>(k);
+            out[i] = (rp_[i] - rbase_[i]) * scale_c;
+          }
+        });
         return true;
       }
       out.assign(dir.size(), 0.0);

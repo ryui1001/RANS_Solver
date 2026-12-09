@@ -39,6 +39,9 @@ class EquationSystem final : public ResidualEvaluator {
   void evaluate(const Mesh& mesh, const IdealGas& gas,
                 const StateField& states, ResidualWorkspace& ws) override;
 
+  void evaluate_residual_only(const Mesh& mesh, const IdealGas& gas,
+                              const StateField& states, ResidualWorkspace& ws) override;
+
   bool is_local_time() const override { return time_term_->is_local_time(); }
   const std::vector<double>* cell_mu_eff() const override {
     return viscous_ ? &viscous_->mu_eff() : nullptr;
@@ -53,6 +56,10 @@ class EquationSystem final : public ResidualEvaluator {
   const TimeTerm& time_term() const { return *time_term_; }
 
  private:
+  void evaluate_impl(const Mesh& mesh, const IdealGas& gas,
+                     const StateField& states, ResidualWorkspace& ws,
+                     bool include_time_term);
+
   std::unique_ptr<InviscidTerm> inviscid_;
   std::unique_ptr<ViscousTerm> viscous_;
   std::unique_ptr<SourceTerm> source_;

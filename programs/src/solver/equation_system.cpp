@@ -60,6 +60,18 @@ void EquationSystem::validate_mesh(const Mesh& mesh) const {
 
 void EquationSystem::evaluate(const Mesh& mesh, const IdealGas& gas,
                               const StateField& states, ResidualWorkspace& ws) {
+  evaluate_impl(mesh, gas, states, ws, true);
+}
+
+void EquationSystem::evaluate_residual_only(const Mesh& mesh, const IdealGas& gas,
+                                            const StateField& states,
+                                            ResidualWorkspace& ws) {
+  evaluate_impl(mesh, gas, states, ws, false);
+}
+
+void EquationSystem::evaluate_impl(const Mesh& mesh, const IdealGas& gas,
+                                   const StateField& states, ResidualWorkspace& ws,
+                                   bool include_time_term) {
   if (static_cast<long long>(states.size()) != mesh.n_cells) {
     throw SolverError(ErrCode::CountMismatch, "EquationSystem state count mismatch");
   }
@@ -91,7 +103,7 @@ void EquationSystem::evaluate(const Mesh& mesh, const IdealGas& gas,
     ScopedPhaseTimer t("eq.source");
     source_->accumulate(mesh, gas, states, ws);
   }
-  {
+  if (include_time_term) {
     ScopedPhaseTimer t("eq.time_term");
     (void)time_term_->accumulate_rhs_and_diag(mesh, gas, states, ws);
   }

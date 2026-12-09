@@ -61,6 +61,7 @@ void LineSgsPreconditioner::ensure_line_cache(const Mesh& mesh) {
   if (line_cached_mesh_ == &mesh) return;
   line_cached_mesh_ = &mesh;
   structured_ok_ = false;
+  rb_safe_ = false;
   uniform_x_fast_ = false;
   nx_ = 0;
   ny_ = 0;
@@ -236,6 +237,24 @@ void LineSgsPreconditioner::ensure_line_cache(const Mesh& mesh) {
             }
           }
         }
+      }
+    }
+  }
+  rb_safe_ = true;
+  for (int col = 0; col < nx_ && rb_safe_; ++col) {
+    const int off = col_offsets_[static_cast<std::size_t>(col)];
+    const int len = col_offsets_[static_cast<std::size_t>(col + 1)] - off;
+    for (int j = 0; j < len; ++j) {
+      const std::size_t c = static_cast<std::size_t>(col_cells_[static_cast<std::size_t>(off + j)]);
+      if (x_minus_[c].other >= 0 &&
+          (cell_col_[static_cast<std::size_t>(x_minus_[c].other)] & 1) == (col & 1)) {
+        rb_safe_ = false;
+        break;
+      }
+      if (x_plus_[c].other >= 0 &&
+          (cell_col_[static_cast<std::size_t>(x_plus_[c].other)] & 1) == (col & 1)) {
+        rb_safe_ = false;
+        break;
       }
     }
   }
@@ -425,9 +444,9 @@ void LineSgsPreconditioner::apply_raw(std::span<const double> rhs,
     return;
   }
 
-  if (scheme_ == StreamScheme::RedBlackGS) {
-    out.assign(rhs.size(), 0.0);
-    for (int s = 0; s < nsweeps_; ++s) rbgs_sweep(rhs.data(), out.data());
+  if (scheme_ == StreamScheme::RedBlackGS && rb_safe_) {
+    rbgs_sweep_first(rhs.data(), out.data());
+    for (int s = 1; s < nsweeps_; ++s) rbgs_sweep(rhs.data(), out.data());
     return;
   }
 
@@ -543,6 +562,72 @@ void LineSgsPreconditioner::gs_col_full(int i, const double* rhs, double* out) c
     const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
     for (int k = 0; k < NV; ++k) out[NV * c + k] += sc.sol[NV * uj + k];
   }
+}
+
+void LineSgsPreconditioner::rbgs_sweep_first(const double* rhs, double* out) const {
+  constexpr int NV = 5;
+  // Color 0 (even columns): initial out == 0, so solve D_y x_i = rhs_i directly.
+  const long long n_even = (static_cast<long long>(nx_) + 1) / 2;
+  parallel_for_heavy(0, n_even, [&](long long il) {
+    const int i = 2 * static_cast<int>(il);
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const std::size_t col_off = static_cast<std::size_t>(col_offsets_[ui]);
+    const int len = col_offsets_[ui + 1] - col_offsets_[ui];
+    const std::size_t ulen = static_cast<std::size_t>(len);
+    LineScratch& sc = line_scratch();
+    if (sc.rhs.size() < ulen * NV) {
+      sc.rhs.resize(ulen * NV);
+      sc.sol.resize(ulen * NV);
+    }
+    for (int j = 0; j < len; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
+      for (int k = 0; k < NV; ++k) sc.rhs[NV * uj + k] = rhs[NV * c + k];
+    }
+    solve_col(i, sc.rhs.data(), sc.sol.data());
+    for (int j = 0; j < len; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
+      for (int k = 0; k < NV; ++k) out[NV * c + k] = sc.sol[NV * uj + k];
+    }
+  });
+  // Color 1 (odd columns): self-column out == 0, only x-neighbours (even columns) are nonzero.
+  const long long n_odd = static_cast<long long>(nx_) / 2;
+  parallel_for_heavy(0, n_odd, [&](long long il) {
+    const int i = 1 + 2 * static_cast<int>(il);
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const std::size_t col_off = static_cast<std::size_t>(col_offsets_[ui]);
+    const int len = col_offsets_[ui + 1] - col_offsets_[ui];
+    const std::size_t ulen = static_cast<std::size_t>(len);
+    LineScratch& sc = line_scratch();
+    if (sc.rhs.size() < ulen * NV) {
+      sc.rhs.resize(ulen * NV);
+      sc.sol.resize(ulen * NV);
+    }
+    for (int j = 0; j < len; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
+      double* dst = &sc.rhs[NV * uj];
+      for (int k = 0; k < NV; ++k) dst[k] = rhs[NV * c + k];
+      double tmp[NV];
+      const long long c_prev = x_minus_[c].other;
+      if (c_prev >= 0) {
+        m5_vec(line_Lx_[col_off + uj], &out[NV * static_cast<std::size_t>(c_prev)], tmp);
+        for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
+      }
+      const long long c_next = x_plus_[c].other;
+      if (c_next >= 0) {
+        m5_vec(line_Ux_[col_off + uj], &out[NV * static_cast<std::size_t>(c_next)], tmp);
+        for (int k = 0; k < NV; ++k) dst[k] -= tmp[k];
+      }
+    }
+    solve_col(i, sc.rhs.data(), sc.sol.data());
+    for (int j = 0; j < len; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      const std::size_t c = static_cast<std::size_t>(col_cells_[col_off + uj]);
+      for (int k = 0; k < NV; ++k) out[NV * c + k] = sc.sol[NV * uj + k];
+    }
+  });
 }
 
 void LineSgsPreconditioner::rbgs_sweep(const double* rhs, double* out) const {

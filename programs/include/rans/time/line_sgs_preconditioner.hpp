@@ -69,15 +69,18 @@ class LineSgsPreconditioner final : public BlockJacobiPreconditioner {
   // 直接解し、x 隣接列は phase 開始時の最新値で結合项を補正（同色列は互いに独立 →
   // phase 内を列並列化しても決定論的・スレッド数非依存）。
   void rbgs_sweep(const double* rhs, double* out) const;
+  // s == 0 (out == 0 開始) 専用高速 Red-Black スイープ（ゼロ行列ベクトル積を省略）。
+  void rbgs_sweep_first(const double* rhs, double* out) const;
 
   bool streamwise_sgs_ = true;
-  bool parallel_columns_ = false;
+  bool parallel_columns_ = true;
   int nsweeps_ = 1;  // 主流 SGS スイープ数（既定 1・PrecondOptions.nsweeps から）
   StreamScheme scheme_ = StreamScheme::SymmetricLineGS;  // 主流方式（既定＝現行）
   const Mesh* line_cached_mesh_ = nullptr;
   int nx_ = 0;
   int ny_ = 0;
   bool structured_ok_ = false;
+  bool rb_safe_ = false;         // 全 x 隣接が異なる列偶奇なら Red-Black 列並列が厳密無競合
   bool uniform_x_fast_ = false;  // 構造 x-fast 矩形格子なら既存 stride 直接経路を使用
 
   // 非構造 v2 壁法線鎖 CSR（列 i のセルは col_cells_[col_offsets_[i] .. col_offsets_[i+1])）

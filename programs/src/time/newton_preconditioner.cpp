@@ -13,6 +13,8 @@
 
 #include <cmath>
 
+#include "rans/core/parallel_for.hpp"
+
 namespace rans {
 
 void NewtonPreconditioner::apply_scaled(std::span<const double> rhs,
@@ -22,20 +24,22 @@ void NewtonPreconditioner::apply_scaled(std::span<const double> rhs,
                                         std::vector<double>& scratch) const {
   const std::size_t nc = row_weight.size();
   scratch.resize(rhs.size());
-  for (std::size_t cell = 0; cell < nc; ++cell) {
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t cell = static_cast<std::size_t>(ci);
     const double inv_rw = 1.0 / row_weight[cell];
     for (int k = 0; k < 5; ++k) {
       const std::size_t i = 5 * cell + static_cast<std::size_t>(k);
       scratch[i] = rhs[i] * inv_rw;
     }
-  }
+  });
   apply_raw(scratch, out);
-  for (std::size_t cell = 0; cell < nc; ++cell) {
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t cell = static_cast<std::size_t>(ci);
     for (int k = 0; k < 5; ++k) {
       const std::size_t i = 5 * cell + static_cast<std::size_t>(k);
       out[i] /= col_scale[k];
     }
-  }
+  });
 }
 
 ScalarJacobiPreconditioner::ScalarJacobiPreconditioner(PrecondOptions opt) : opt_(opt) {}
@@ -84,7 +88,8 @@ void ScalarJacobiPreconditioner::build_scalar_diags(const Mesh& mesh, const Idea
 
   lc_.assign(nf, 0.0);
   lv_.assign(nf, 0.0);
-  for (std::size_t fi = 0; fi < nf; ++fi) {
+  parallel_for(0, static_cast<long long>(nf), [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const FaceGeom& f = mesh.faces[fi];
     const std::size_t a = static_cast<std::size_t>(f.owner);
     const Primitive& wa = prim[a];
@@ -110,11 +115,12 @@ void ScalarJacobiPreconditioner::build_scalar_diags(const Mesh& mesh, const Idea
       const double visc = std::fmax((4.0 / 3.0) * nu, gamma * alpha) * f.area / mesh.cell_volume[a];
       lv_[fi] = visc * f.area;
     }
-  }
+  });
 
-  diag_.assign(nc, 0.0);
-  diag_inv_.assign(nc, 1.0);
-  for (std::size_t c = 0; c < nc; ++c) {
+  diag_.resize(nc);
+  diag_inv_.resize(nc);
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     double sumc = 0.0, sumv = 0.0;
     for (const CellFace& e : cf_[c]) {
       sumc += lc_[static_cast<std::size_t>(e.face)];
@@ -123,7 +129,7 @@ void ScalarJacobiPreconditioner::build_scalar_diags(const Mesh& mesh, const Idea
     diag_[c] = 0.5 * opt_.diag_mult * sumc + sumv;
     if (!(diag_[c] > 0.0)) diag_[c] = 1.0;
     diag_inv_[c] = 1.0 / (diag_[c] * (1.0 + ptc_diag));
-  }
+  });
 }
 
 void ScalarJacobiPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
@@ -163,7 +169,8 @@ void BlockJacobiPreconditioner::build_block_diags(const Mesh& mesh, const IdealG
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   bdiag_.resize(nc);
   bdiag_inv_.resize(nc);
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     M5 dblk;
     m5_zero(dblk);
     double sumv = 0.0;
@@ -209,7 +216,7 @@ void BlockJacobiPreconditioner::build_block_diags(const Mesh& mesh, const IdealG
         }
       }
     }
-  }
+  });
 }
 
 void BlockJacobiPreconditioner::build(const Mesh& mesh, const IdealGas& gas,
@@ -225,13 +232,14 @@ void BlockJacobiPreconditioner::apply_raw(std::span<const double> rhs,
                                           std::vector<double>& out) const {
   const std::size_t nc = bdiag_inv_.size();
   out.resize(rhs.size());
-  for (std::size_t c = 0; c < nc; ++c) {
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
     double o[5];
     m5_vec(bdiag_inv_[c], &rhs[5 * c], o);
     for (int k = 0; k < 5; ++k) {
       out[5 * c + static_cast<std::size_t>(k)] = o[k];
     }
-  }
+  });
 }
 
 }  // namespace rans
