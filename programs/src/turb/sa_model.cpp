@@ -34,8 +34,8 @@ constexpr double kTiny = std::numeric_limits<double>::min();
 
 }  // namespace
 
-SaModel::SaModel(const TurbField& field, const WallDistanceField& dist)
-    : field_(field) {
+SaModel::SaModel(const TurbField& field, const WallDistanceField& dist, bool use_ft2)
+    : field_(field), use_ft2_(use_ft2) {
   if (field_.n_scalars() < 1) {
     throw SolverError(ErrCode::CountMismatch, "SaModel: ν̂ スカラーが無い");
   }
@@ -107,11 +107,13 @@ void SaModel::evaluate_terms(const TransportCellContext& ctx,
   const double d2 = d * d;
   const double nh = std::max(0.0, ctx.nu_hat);  // ν̂_old（step 入口で凍結）
   const double chi = nh / std::max(ctx.nu, kTiny);              // Eq.(2)
-  const double ft2 = kCt3 * std::exp(-kCt4 * chi * chi);        // Eq.(9)
+  const double ft2 = use_ft2_ ? (kCt3 * std::exp(-kCt4 * chi * chi)) : 0.0;  // Eq.(9)
   const double kappa2_d2 = kKappa * kKappa * d2;
   // temp1.tex Eq.(4),(5): Ŝ = Ω + ν̂f_v2/(κ²d²)。Ω は ctx.omega で供給済み。
   const double fv2 = f_v2(chi);
-  const double s_hat_raw = ctx.omega + nh * fv2 / kappa2_d2;
+  const double s_hat_raw =
+      use_ft2_ ? (ctx.omega + nh * fv2 / kappa2_d2)
+               : std::max(ctx.omega + nh * fv2 / kappa2_d2, 0.3 * ctx.omega);
 
   // temp1.tex Eq.(8): r = min[ν̂/(Ŝκ²d²), 10]。
   // Ŝ ≤ 0 のとき r = 0 とする（tmr_pages noteonrunning の趣旨:

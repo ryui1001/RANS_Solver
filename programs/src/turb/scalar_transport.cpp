@@ -330,12 +330,13 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     const FaceConn& f = faces_[fi];
     const std::size_t o = static_cast<std::size_t>(f.owner);
     const std::size_t n = static_cast<std::size_t>(f.neighbour);
-    const double rho_f = 0.5 * (prim[o].rho + prim[n].rho);
     const double u_f = 0.5 * (prim[o].u + prim[n].u);
     const double v_f = 0.5 * (prim[o].v + prim[n].v);
     const double w_f = 0.5 * (prim[o].w + prim[n].w);
     const double udotn = u_f * f.area_vec[0] + v_f * f.area_vec[1] + w_f * f.area_vec[2];
-    const double mdot = rho_f * udotn;
+    // SA (単一スカラー) は非保存形 ∂ν̂/∂t + u·∇ν̂ = 拡散 + 源項（ρ なし）で定式化しているため、
+    // 対流流束も ρ を掛けない u·n·A を使う（拡散・源項・dt_c と次元整合）。
+    const double mdot = udotn;
     face_mdot_[fi] = mdot;
 
     const double a = f.active;

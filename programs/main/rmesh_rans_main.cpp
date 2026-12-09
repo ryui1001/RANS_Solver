@@ -352,6 +352,7 @@ int main(int argc, char** argv) {
   int transport_steps = 40;
   double turb_cfl = 5.0;
   double sa_ratio = 3.0;
+  bool sa_use_ft2 = true;
   long long report_every = 0;
   bool verbose = false;
   std::map<std::string, std::string> bc_overrides;
@@ -385,6 +386,7 @@ int main(int argc, char** argv) {
     else if (arg == "--transport-steps") transport_steps = std::stoi(next("--transport-steps"));
     else if (arg == "--turb-cfl") turb_cfl = std::stod(next("--turb-cfl"));
     else if (arg == "--sa-ratio") sa_ratio = std::stod(next("--sa-ratio"));
+    else if (arg == "--sa-noft2") sa_use_ft2 = false;
     else if (arg == "--report-every") report_every = std::stoll(next("--report-every"));
     else if (arg == "--verbose") verbose = true;
     else if (arg == "--out") out_json = next("--out");
@@ -571,8 +573,8 @@ int main(int argc, char** argv) {
         bc0.add(p.name, std::make_unique<TurbPreserveBc>());
       }
     }
-    tmodel = std::make_unique<SaModel>(turb, wf);
-    sa_src = std::make_unique<SaModel>(turb, wf);
+    tmodel = std::make_unique<SaModel>(turb, wf, sa_use_ft2);
+    sa_src = std::make_unique<SaModel>(turb, wf, sa_use_ft2);
   } else if (turb_mode == "sst") {
     // TMR bump2d/flatplate SST 標準自由流（turbulence_2d.toml [comparison_protocol].turb_inflow）:
     // k_inf = 9e-9 a_inf^2, omega_inf = 1e-6 rho_inf a_inf^2 / mu_inf（mu_t/mu_inf = 0.009）。

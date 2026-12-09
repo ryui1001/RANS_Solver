@@ -42,7 +42,8 @@ namespace rans {
 class SaModel final : public TurbulenceModel, public TransportSource {
  public:
   // 構築時に壁距離の全定義を検査し、sentinel(-1) が源項へ流入するのを防ぐ。
-  SaModel(const TurbField& field, const WallDistanceField& dist);
+  // use_ft2=true が原典 SA（既定・既存ゲートとビット一致）、false が NASA TMR 標準 SA-noft2。
+  SaModel(const TurbField& field, const WallDistanceField& dist, bool use_ft2 = true);
 
   // μ_t = ρ·ν̂·f_v1(χ)、χ = ν̂/ν（ν = mu_mol/ρ）。κ_t = c_p·μ_t/Pr_t。
   // grad_u / grad_v は Ω 計算用の共通引数。Ω は既に ctx.omega で供給されるため
@@ -89,6 +90,7 @@ class SaModel final : public TurbulenceModel, public TransportSource {
 
  private:
   const TurbField& field_;
+  bool use_ft2_ = true;
 };
 
 }  // namespace rans
