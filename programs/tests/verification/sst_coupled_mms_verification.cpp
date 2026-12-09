@@ -337,18 +337,33 @@ Flux5 gauss4_2d_f5(F f, double cx, double cy, double hx, double hy) {
 class MmsDirichletBc final : public BoundaryCondition {
  public:
   void apply_inviscid(const Mesh& mesh, const BoundaryPatch& patch, const IdealGas& gas,
-                      const InviscidFlux& flux, std::span<const Primitive>,
+                      const InviscidFlux& flux, std::span<const Primitive> prim,
                       const StateField& states, ResidualWorkspace& ws) const override {
-    for (long long fi : patch.face_ids) {
-      const std::size_t idx = static_cast<std::size_t>(fi);
+    const auto& opp = get_opposite(mesh, patch);
+    for (std::size_t pi = 0; pi < patch.face_ids.size(); ++pi) {
+      const std::size_t idx = static_cast<std::size_t>(patch.face_ids[pi]);
       const FaceGeom& f = mesh.faces[idx];
       const std::size_t own = static_cast<std::size_t>(f.owner);
       const ExactPoint ex = eval_exact_base(f.centroid[0], f.centroid[1], gas);
       const Primitive fw{ex.rho, ex.u, ex.v, 0.0, ex.p, ex.T,
                          std::sqrt(gas.gamma() * ex.p / ex.rho)};
       const Conservative fu = gas.to_conservative(fw);
+      Conservative qL = states[own];
+      if (opp[pi] >= 0) {
+        const Primitive& w1 = prim[own];
+        const Primitive& w2 = prim[static_cast<std::size_t>(opp[pi])];
+        const double rho = 1.5 * w1.rho - 0.5 * w2.rho;
+        const double p = 1.5 * w1.p - 0.5 * w2.p;
+        if (rho > 0.0 && p > 0.0) {
+          const double u = 1.5 * w1.u - 0.5 * w2.u;
+          const double v = 1.5 * w1.v - 0.5 * w2.v;
+          const double w = 1.5 * w1.w - 0.5 * w2.w;
+          const double T = p / (rho * gas.R());
+          qL = gas.to_conservative(Primitive{rho, u, v, w, p, T, std::sqrt(gas.gamma() * p / rho)});
+        }
+      }
       double spec = 0.0;
-      const Flux5 fl = flux.evaluate_single(gas, states[own], fu, f.normal, f.area, &spec);
+      const Flux5 fl = flux.evaluate_single(gas, qL, fu, f.normal, f.area, &spec);
       ws.face_spec_rad[idx] = spec;
       ws.residual[own] += fl;
       ws.boundary_flux += fl;
@@ -361,8 +376,9 @@ class MmsDirichletBc final : public BoundaryCondition {
                      std::span<const double> grad_T, std::span<const double>,
                      std::span<const double>, ResidualWorkspace& ws,
                      std::vector<WallMeasure>*) const override {
-    for (long long fi : patch.face_ids) {
-      const std::size_t idx = static_cast<std::size_t>(fi);
+    const auto& opp = get_opposite(mesh, patch);
+    for (std::size_t pi = 0; pi < patch.face_ids.size(); ++pi) {
+      const std::size_t idx = static_cast<std::size_t>(patch.face_ids[pi]);
       const FaceGeom& f = mesh.faces[idx];
       const std::size_t own = static_cast<std::size_t>(f.owner);
       const Primitive& w = prim[own];
@@ -380,11 +396,35 @@ class MmsDirichletBc final : public BoundaryCondition {
       if (d1 > 0.0) {
         const double phi_o[4] = {w.u, w.v, w.w, w.T};
         const double phi_f[4] = {ex.u, ex.v, 0.0, ex.T};
-        for (int i = 0; i < 4; ++i) {
-          const double gn = G[i][0] * n[0] + G[i][1] * n[1] + G[i][2] * n[2];
-          const double gn_face = 2.0 * (phi_f[i] - phi_o[i]) / d1 - gn;
-          const double corr = gn_face - gn;
-          for (int k = 0; k < 3; ++k) G[i][k] += corr * n[k];
+        const long long c2 = opp[pi];
+        if (c2 >= 0) {
+          const std::size_t u2 = static_cast<std::size_t>(c2);
+          const Primitive& w2 = prim[u2];
+          const double phi_2[4] = {w2.u, w2.v, w2.w, w2.T};
+          const double g2[4][3] = {
+              {grad_u[3 * u2], grad_u[3 * u2 + 1], grad_u[3 * u2 + 2]},
+              {grad_v[3 * u2], grad_v[3 * u2 + 1], grad_v[3 * u2 + 2]},
+              {grad_w[3 * u2], grad_w[3 * u2 + 1], grad_w[3 * u2 + 2]},
+              {grad_T[3 * u2], grad_T[3 * u2 + 1], grad_T[3 * u2 + 2]},
+          };
+          const double h = 2.0 * d1;
+          for (int i = 0; i < 4; ++i) {
+            const double gn_face = ((8.0 / 3.0) * phi_f[i] - 3.0 * phi_o[i] + (1.0 / 3.0) * phi_2[i]) / h;
+            const double gn1 = G[i][0] * n[0] + G[i][1] * n[1] + G[i][2] * n[2];
+            const double gn2 = g2[i][0] * n[0] + g2[i][1] * n[1] + g2[i][2] * n[2];
+            for (int k = 0; k < 3; ++k) {
+              const double gt1 = G[i][k] - gn1 * n[k];
+              const double gt2 = g2[i][k] - gn2 * n[k];
+              G[i][k] = (1.5 * gt1 - 0.5 * gt2) + gn_face * n[k];
+            }
+          }
+        } else {
+          for (int i = 0; i < 4; ++i) {
+            const double gn = G[i][0] * n[0] + G[i][1] * n[1] + G[i][2] * n[2];
+            const double gn_face = 2.0 * (phi_f[i] - phi_o[i]) / d1 - gn;
+            const double corr = gn_face - gn;
+            for (int k = 0; k < 3; ++k) G[i][k] += corr * n[k];
+          }
         }
       }
       const double div = G[0][0] + G[1][1] + G[2][2];
@@ -405,6 +445,45 @@ class MmsDirichletBc final : public BoundaryCondition {
       ws.boundary_flux += fv;
     }
   }
+
+ private:
+  const std::vector<long long>& get_opposite(const Mesh& mesh, const BoundaryPatch& patch) const {
+    if (cached_mesh_ == &mesh && cached_patch_ == patch.name &&
+        opp_.size() == patch.face_ids.size()) {
+      return opp_;
+    }
+    cached_mesh_ = &mesh;
+    cached_patch_ = patch.name;
+    opp_.assign(patch.face_ids.size(), -1);
+    std::vector<std::vector<long long>> cell_ifaces(static_cast<std::size_t>(mesh.n_cells));
+    for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+      const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+      cell_ifaces[static_cast<std::size_t>(f.owner)].push_back(fi);
+      cell_ifaces[static_cast<std::size_t>(f.neighbour)].push_back(fi);
+    }
+    for (std::size_t pi = 0; pi < patch.face_ids.size(); ++pi) {
+      const FaceGeom& bf = mesh.faces[static_cast<std::size_t>(patch.face_ids[pi])];
+      const std::size_t own = static_cast<std::size_t>(bf.owner);
+      double best_dot = 0.0;
+      long long best_c2 = -1;
+      for (long long ifi : cell_ifaces[own]) {
+        const FaceGeom& inf = mesh.faces[static_cast<std::size_t>(ifi)];
+        const double sgn = (inf.owner == bf.owner) ? 1.0 : -1.0;
+        const double dot = sgn * (inf.normal[0] * bf.normal[0] +
+                                  inf.normal[1] * bf.normal[1] +
+                                  inf.normal[2] * bf.normal[2]);
+        if (dot < -0.9 && dot < best_dot) {
+          best_dot = dot;
+          best_c2 = (inf.owner == bf.owner) ? inf.neighbour : inf.owner;
+        }
+      }
+      opp_[pi] = best_c2;
+    }
+    return opp_;
+  }
+  mutable const Mesh* cached_mesh_ = nullptr;
+  mutable std::string cached_patch_;
+  mutable std::vector<long long> opp_;
 };
 
 class ShiftDirichletBc final : public TurbBc {
@@ -603,8 +682,9 @@ LevelResult run_level(int n, int max_outer, int mean_steps, int turb_steps,
       });
 
   EquationSystem eq(
-      std::make_unique<InviscidTerm>(std::make_unique<Upwind4Reconstructor>(),
-                                     std::make_unique<SlauFlux>()),
+      std::make_unique<InviscidTerm>(
+          std::make_unique<MusclReconstructor>(std::make_unique<NoLimiter>(), 0.0),
+          std::make_unique<SlauFlux>()),
       std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(mesh),
                                     std::make_unique<ConstantViscosity>(kMuMol),
                                     std::move(turb_model)),

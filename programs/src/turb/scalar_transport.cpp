@@ -181,6 +181,8 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   grad_phi1_.assign(3 * nc, 0.0);
   grad_u_.assign(3 * nc, 0.0);
   grad_v_.assign(3 * nc, 0.0);
+  grad_rho_.assign(3 * nc, 0.0);
+  grad_diff_.assign(3 * nc, 0.0);
   s_src_.assign(nc, 0.0);
   lam_src_.assign(nc, 0.0);
   multi_diff_[0].assign(nc, 0.0);
@@ -330,8 +332,16 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     const FaceConn& f = faces_[fi];
     const std::size_t o = static_cast<std::size_t>(f.owner);
     const std::size_t n = static_cast<std::size_t>(f.neighbour);
-    const double u_f = 0.5 * (prim[o].u + prim[n].u);
-    const double v_f = 0.5 * (prim[o].v + prim[n].v);
+    const double a = f.active;
+    const double dx_of = face_geom_[fi].centroid[0] - mesh_.cell_centroid[3 * o + 0];
+    const double dy_of = face_geom_[fi].centroid[1] - mesh_.cell_centroid[3 * o + 1];
+    const double dz_of = face_geom_[fi].centroid[2] - mesh_.cell_centroid[3 * o + 2];
+    const double u_bnd = prim[o].u + grad_u_[3 * o + 0] * dx_of +
+                         grad_u_[3 * o + 1] * dy_of + grad_u_[3 * o + 2] * dz_of;
+    const double v_bnd = prim[o].v + grad_v_[3 * o + 0] * dx_of +
+                         grad_v_[3 * o + 1] * dy_of + grad_v_[3 * o + 2] * dz_of;
+    const double u_f = a * 0.5 * (prim[o].u + prim[n].u) + (1.0 - a) * u_bnd;
+    const double v_f = a * 0.5 * (prim[o].v + prim[n].v) + (1.0 - a) * v_bnd;
     const double w_f = 0.5 * (prim[o].w + prim[n].w);
     const double udotn = u_f * f.area_vec[0] + v_f * f.area_vec[1] + w_f * f.area_vec[2];
     // SA (単一スカラー) は非保存形 ∂ν̂/∂t + u·∇ν̂ = 拡散 + 源項（ρ なし）で定式化しているため、
@@ -339,7 +349,6 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     const double mdot = udotn;
     face_mdot_[fi] = mdot;
 
-    const double a = f.active;
     const double h = face_bc_[fi];
     // 対流の相手側値は従前どおり（内面 = φ_nb、境界面 = 外部値）。
     const double other_phi = a * phi[n] + (1.0 - a) * face_ext_[fi];
@@ -486,6 +495,7 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
   grad_.compute_scalar_gradients(phi1, grad_phi1_);
   grad_.compute_scalar_gradients(u_scalar_, grad_u_);
   grad_.compute_scalar_gradients(v_scalar_, grad_v_);
+  grad_.compute_scalar_gradients(rho_buf_, grad_rho_);
   parallel_for(0, mesh_.n_cells, [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
     omega_[c] = std::abs(grad_v_[3 * c] - grad_u_[3 * c + 1]);
@@ -555,21 +565,38 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
     });
   }
 
+  grad_.compute_scalar_gradients(diff_c, grad_diff_);
+
   // Pass 1: 面ごとの質量流束・拡散係数を並列計算（面別に一意）。
   parallel_for(0, n_faces, [&](long long fi_ll) {
     const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const FaceConn& f = faces_[fi];
     const std::size_t o = static_cast<std::size_t>(f.owner);
     const std::size_t n = static_cast<std::size_t>(f.neighbour);
-    const double rho_f = 0.5 * (prim[o].rho + prim[n].rho);
-    const double u_f = 0.5 * (prim[o].u + prim[n].u);
-    const double v_f = 0.5 * (prim[o].v + prim[n].v);
+    const double a = f.active;
+    const double dx_of = face_geom_[fi].centroid[0] - mesh_.cell_centroid[3 * o + 0];
+    const double dy_of = face_geom_[fi].centroid[1] - mesh_.cell_centroid[3 * o + 1];
+    const double dz_of = face_geom_[fi].centroid[2] - mesh_.cell_centroid[3 * o + 2];
+    const double rho_bnd = std::max(
+        prim[o].rho + grad_rho_[3 * o + 0] * dx_of + grad_rho_[3 * o + 1] * dy_of +
+            grad_rho_[3 * o + 2] * dz_of,
+        1e-12);
+    const double u_bnd = prim[o].u + grad_u_[3 * o + 0] * dx_of +
+                         grad_u_[3 * o + 1] * dy_of + grad_u_[3 * o + 2] * dz_of;
+    const double v_bnd = prim[o].v + grad_v_[3 * o + 0] * dx_of +
+                         grad_v_[3 * o + 1] * dy_of + grad_v_[3 * o + 2] * dz_of;
+    const double rho_f = a * 0.5 * (prim[o].rho + prim[n].rho) + (1.0 - a) * rho_bnd;
+    const double u_f = a * 0.5 * (prim[o].u + prim[n].u) + (1.0 - a) * u_bnd;
+    const double v_f = a * 0.5 * (prim[o].v + prim[n].v) + (1.0 - a) * v_bnd;
     const double w_f = 0.5 * (prim[o].w + prim[n].w);
     const double udotn = u_f * f.area_vec[0] + v_f * f.area_vec[1] + w_f * f.area_vec[2];
     face_mdot_[fi] = rho_f * udotn;
 
-    const double a = f.active;
-    const double diff_f = a * 0.5 * (diff_c[o] + diff_c[n]) + (1.0 - a) * diff_c[o];
+    const double diff_bnd = std::max(
+        diff_c[o] + grad_diff_[3 * o + 0] * dx_of + grad_diff_[3 * o + 1] * dy_of +
+            grad_diff_[3 * o + 2] * dz_of,
+        1e-30);
+    const double diff_f = a * 0.5 * (diff_c[o] + diff_c[n]) + (1.0 - a) * diff_bnd;
     const double delta = f.d_owner + f.d_neighbour;
     face_coef_[fi] = diff_f * f.area / delta;
   });

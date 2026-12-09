@@ -455,7 +455,7 @@ def main() -> None:
             "detail": "bench_3lev/flatplate2d 未完のため skip。",
         })
 
-    # 5b) bump2d 3-level FMG (4levdn 3,520 -> 3levdn 14,080 -> 2levdn 56,320)
+    # 5b) bump2d 3-level FMG (1levdn 225,280 があれば 3levdn->2levdn->1levdn、無ければ 4levdn->3levdn->2levdn)
     bp3_dir = b3 / "bump2d"
     bp_3lev_ready = all(
         (bp3_dir / f"{m}_{lv}.json").exists()
@@ -470,11 +470,14 @@ def main() -> None:
             ("sa", "bump2d/SA/force_convergence.dat", bump_sa_thr),
             ("sst", "bump2d/SST/force_convergence_sst.dat", bump_sst_thr),
         ):
+            has_1lev = (bp3_dir / f"{m}_1levdn.json").exists()
+            lv_seq = ("3levdn", "2levdn", "1levdn") if has_1lev else ("4levdn", "3levdn", "2levdn")
             levs = {}
-            for lv in ("4levdn", "3levdn", "2levdn"):
+            for lv in lv_seq:
                 jd = json.loads((bp3_dir / f"{m}_{lv}.json").read_text(encoding="utf-8"))
                 levs[lv] = {k: jd[k] for k in ("cells", "CL", "CD", "CDp", "CDv", "yplus_avg", "yplus_max")}
-            fine = levs["2levdn"]
+            fine_lv = lv_seq[-1]
+            fine = levs[fine_lv]
             refs = load_bump_tmr_ref(args.datasets_dir / dat_rel, fine["cells"])
             ref_mid = {k: sum(r[k] for r in refs.values()) / len(refs) for k in ("CL", "CD", "CDp", "CDv")}
             errs = {k: rel_diff(fine[k], ref_mid[k]) for k in ("CL", "CD", "CDp", "CDv")}
@@ -488,13 +491,13 @@ def main() -> None:
             bp_ok = bp_ok and m_ok
             bp_m[m] = {
                 "levels": levs,
-                "tmr_ref_56320": refs,
+                f"tmr_ref_{fine['cells']}": refs,
                 "rel_err_vs_tmr_mid": {k: round(v, 6) for k, v in errs.items()},
-                "richardson": {k: richardson_3lev(levs["4levdn"][k], levs["3levdn"][k], fine[k]) for k in ("CL", "CD", "CDp", "CDv")},
+                "richardson": {k: richardson_3lev(levs[lv_seq[0]][k], levs[lv_seq[1]][k], fine[k]) for k in ("CL", "CD", "CDp", "CDv")},
                 "pass": m_ok,
             }
             bp_notes.append(
-                f"{m.upper()}(56k): CL={fine['CL']:.5f}({errs['CL']*100:.2f}%), "
+                f"{m.upper()}({fine['cells']//1000}k): CL={fine['CL']:.5f}({errs['CL']*100:.2f}%), "
                 f"CD={fine['CD']:.6f}({errs['CD']*100:.2f}%), CDp={fine['CDp']:.6f}({errs['CDp']*100:.2f}%), "
                 f"CDv={fine['CDv']:.6f}({errs['CDv']*100:.2f}%) [{'PASS' if m_ok else 'FAIL'}]"
             )

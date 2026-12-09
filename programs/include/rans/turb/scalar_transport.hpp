@@ -273,6 +273,8 @@ class ScalarTransport {
   mutable std::vector<double> grad_phi1_;
   mutable std::vector<double> grad_u_;
   mutable std::vector<double> grad_v_;
+  mutable std::vector<double> grad_rho_;
+  mutable std::vector<double> grad_diff_;
   mutable std::vector<double> s_src_;
   mutable std::vector<double> lam_src_;
   mutable std::vector<double> multi_diff_[2];
