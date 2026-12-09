@@ -4,7 +4,19 @@
 % ============================================================================
 
 どれだけ美しい支配方程式と離散化・線形ソルバーを実装しても、符号ミスや境界条件の1次落ち、定数の取り違えが1箇所あるだけで、一見もっともらしいが物理的に誤った解が出力されてしまう。
-本章では、CFD 開発における \textbf{Verification（コード検証：方程式を正しく解いているか）} と \textbf{Validation（妥当性確認：正しい方程式を解いているか）} の考え方と、\texttt{RANS\_Solver} の Stage S5--S6 における実測検証結果を整理する。
+本章では、CFD 開発における \textbf{Verification（検証）} と \textbf{Validation（妥当性確認）} の明確な違いを整理したうえで、\texttt{RANS\_Solver} の Stage S5--S6 における MMS および層流・乱流ベンチマークの実測結果を解説する。
+
+\section{Verification と Validation の違い}
+
+CFD における信頼性保証（V\&V）では、次の2つの問いを厳密に区別する~\cite{choudhary2016,rumsey2008}：
+\begin{enumerate}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Verification（検証：「方程式を正しく解いているか」）}：
+    採用した数学モデル（Navier--Stokes / SA / SST 方程式）の離散化・境界条件・線形ソルバーにバグがなく、格子を細かくしたときに設計通りの収束次数 $O(h^p)$ で連続体の厳密解へ収束するかを調べる純粋に数学的な検査。
+  \item \textbf{Validation（妥当性確認：「正しい方程式を解いているか」）}：
+    コードが正しく解いた数値解を風洞実験データ等と比較し、採用した物理モデル（たとえば Boussinesq 仮説や SA / SST モデル）が現実の物理現象をどの程度再現できるかを調べる物理的な検査。
+\end{enumerate}
+
+この順序を飛ばして最初から実験値と比較してはいけない。もしコードにバグ（たとえば境界条件の1次精度落ち）が残ったまま実験値と比較すると、「離散化誤差」と「乱流モデルの誤差」が偶然打ち消し合って見かけ上もっともらしい値が出てしまう（\textbf{誤差相殺}）危険があるからである。
 
 \section{MMS（人工解の方法）による空間2次精度のコード検証}
 
@@ -13,15 +25,21 @@
 
 MMS の手順は驚くほど明快である：
 \begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
-  \item 滑らかで無限回微分可能な任意の解析関数 $\vect{Q}_{\mathrm{exact}}(x, y)$（三角関数などの組み合わせ）を「正解」として勝手に決める。
+  \item 滑らかで無限回微分可能な任意の解析関数 $\vect{Q}_{\mathrm{exact}}(x, y)$（三角関数などの組み合わせ）を「正解」として勝手に決める（物理的に現実的な流れである必要はなく、対流・粘性・生成・破壊・交差拡散のすべての項が非ゼロで活性化する関数を選ぶ）。
   \item 元の連続体偏微分方程式 $\mathcal{L}(\vect{Q}) = \vect{0}$ に $\vect{Q}_{\mathrm{exact}}$ を代入し、余った項を人工源項 $\vect{S}_{\mathrm{MMS}} \equiv \mathcal{L}(\vect{Q}_{\mathrm{exact}})$ として記号微分で厳密に求める。
-  \item ソルバーに $\vect{S}_{\mathrm{MMS}}$ を加えて $\mathcal{L}_h(\vect{Q}_h) = \vect{S}_{\mathrm{MMS}}$ を複数の格子解像度（例：$32^2,\; 64^2,\; 128^2$）で解き、離散解と人工解の $L_2$ 誤差 $E_h = \|\vect{Q}_h - \vect{Q}_{\mathrm{exact}}\|_2$ から実測収束次数
+  \item ソルバーに $\vect{S}_{\mathrm{MMS}}$ を加えて $\mathcal{L}_h(\vect{Q}_h) = \vect{S}_{\mathrm{MMS}}$ を最低3段階の格子解像度（例：$32^2,\; 64^2,\; 128^2$）で解き、離散解と人工解の $L_2$ 誤差 $E_h = \|\vect{Q}_h - \vect{Q}_{\mathrm{exact}}\|_2$ を評価する。
+\end{enumerate}
+
+\begin{derivation}[実測収束次数 $p_{\mathrm{obs}}$ の算出と漸近収束域の確認]
+  格子幅 $h$ が十分小さい漸近域では、離散化誤差は $E_h = C h^p + O(h^{p+1})$ と表せる。
+  格子幅を半分（$2h \to h$）にしたときの誤差比をとると $E_{2h} / E_h \approx 2^p$ となるので、両辺の対数から実測収束次数
   \begin{equation}
     p_{\mathrm{obs}} = \frac{\ln(E_{2h} / E_h)}{\ln 2}
     \label{eq:observed-order}
   \end{equation}
-  を評価する。
-\end{enumerate}
+  が得られる。2次精度スキーム（$p=2$）であれば、格子幅を半分にするたびに誤差が正確に $1/4$ になる。
+  最低3段階の格子（2つの連続ペア $32^2\!\to\!64^2$ と $64^2\!\to\!128^2$）で $p_{\mathrm{obs}} \approx 2.0$ が安定して得られることを確認して初めて、漸近2次精度が実証される。
+\end{derivation}
 
 もし空間2次精度スキーム（MUSCL + 2次粘性 + 2次境界条件）に1箇所でもバグや1次精度落ちが潜んでいれば、$p_{\mathrm{obs}}$ は即座に $1.0$ 付近へ低下する。
 
@@ -41,7 +59,14 @@ MMS の手順は驚くほど明快である：
 \section{層流・乱流ベンチマーク検証（Blasius および NASA TMR）}
 
 コード検証（MMS）で離散化の正しさを確認したうえで、物理的に意味のある流れ場に対するベンチマーク検証を行う。
-\texttt{RANS\_Solver} の S5--S6 では、層流の標準解である \textbf{Blasius 平板境界層} と、NASA Langley の \textbf{Turbulence Modeling Resource（TMR）}~\cite{rumsey2008} が公開している2次元乱流標準ケース（CFL3D / FUN3D とのコード間照合）を用いて検証している。
+\texttt{RANS\_Solver} の S5--S6 では、以下の4つの標準ケースを段階的に検証している（NASA Langley の \textbf{Turbulence Modeling Resource（TMR）}~\cite{rumsey2008} における CFL3D / FUN3D 参照解および実験値との照合）：
+
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Blasius 層流平板境界層（S5）：}圧力勾配ゼロの層流平板では境界層方程式に厳密な相似解が存在し、局所摩擦係数は $C_f(x) = 0.664/\sqrt{\mathrm{Re}_x}$ で与えられる。低マッハ数（$M = 0.1$）での SLAU / Low-Mach Roe の散逸精度と粘性流束・壁面せん断応力の2次収束を直接検証できる。
+  \item \textbf{\texttt{flatplate2d}（ゼロ圧力勾配乱流平板、S6）：}最も基本的な壁面乱流ケース。SA・SST それぞれが対数則（図~\ref{fig:bl-wall}）および平板摩擦係数 $C_f(x)$・抵抗係数 $C_D$ を TMR 参照コード（CFL3D / FUN3D）と $0.1\%$ オーダーで一致するかを検証する。
+  \item \textbf{\texttt{bump2d}（曲壁バンプ流れ、S6）：}滑らかな凸バンプにより加速（順圧力勾配）と減速（逆圧力勾配）が生じる。曲壁の壁距離計算（図~\ref{fig:wall-distance}）、非直交粘性補正（図~\ref{fig:viscous-nonortho}）、バンプ頂部でのスケール不変リミッタ（\texttt{VanAlbadaLimiter}）のすべてが同時に試される。
+  \item \textbf{\texttt{backstep2d}（後方段差剥離流れ、S6）：}段差背後に大規模な剥離再循環渦が形成され、下流で再付着（再付着点 $x_r$）する。逆圧力勾配・自由せん断層における SST の Bradshaw リミッタと SA の違い、および非構造マルチブロック格子上の壁法線 Line-SGS + Newton--Krylov の収束力が試される総合ベンチマークである。
+\end{itemize}
 
 \begin{table}[htbp]
   \centering
@@ -63,7 +88,7 @@ MMS の手順は驚くほど明快である：
 \end{table}
 
 \begin{remark}[理論・離散化・線形ソルバーが噛み合って初めて正しい物理が出る]
-  表~\ref{tab:benchmarks} の \texttt{bump2d}（曲壁バンプ上の乱流境界層）と \texttt{backstep2d}（後方段差の剥離再付着流れ）は、本書で学んだ全要素の総合テストになっている。
+  表~\ref{tab:benchmarks} の \texttt{bump2d} と \texttt{backstep2d} は、本書で学んだ全要素の総合テストになっている。
   実際、\texttt{RANS\_Solver} の開発過程でも、(1) 第4章のスケール不変リミッタ（\texttt{VanAlbadaLimiter}）への切替によってバンプ頂部の過剰クリップが解消され、(2) 第5章の非構造壁法線 Line-SGS ＋ Newton--Krylov による完全収束によって初めて SA / SST ともに TMR 参照値（CFL3D・FUN3D）と $1\%$ 未満で一致し、後方段差の剥離再付着渦も正確に再現された。
   このように、支配方程式・乱流モデル・空間離散化・線形ソルバーのどれか1つでも欠けると正しい物理解に到達できないことが、実データからも明確に見て取れる。
 \end{remark}

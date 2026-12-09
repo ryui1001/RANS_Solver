@@ -1,37 +1,45 @@
-\begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
-  % Skewed / non-orthogonal cells A and B
-  \fill[DocNavyBg] (0.5, 0.7) -- (3.6, 0.4) -- (4.3, 3.1) -- (1.1, 3.4) -- cycle;
-  \fill[DocSoftBg] (3.6, 0.4) -- (6.9, 1.3) -- (7.5, 3.9) -- (4.3, 3.1) -- cycle;
-  \draw[DocInk, thick] (0.5, 0.7) -- (3.6, 0.4) -- (4.3, 3.1) -- (1.1, 3.4) -- cycle;
-  \draw[DocInk, thick] (3.6, 0.4) -- (6.9, 1.3) -- (7.5, 3.9) -- (4.3, 3.1) -- cycle;
+\begin{tikzpicture}[>=latex, font=\sffamily\footnotesize, scale=1.12]
+  % Two skewed cells
+  \fill[DocNavyBg] (0.0, 0.3) -- (3.0, 0.0) -- (3.7, 2.9) -- (0.6, 3.2) -- cycle;
+  \draw[DocNavy, thick] (0.0, 0.3) -- (3.0, 0.0) -- (3.7, 2.9) -- (0.6, 3.2) -- cycle;
 
-  % Shared face f
-  \draw[DocNavy, line width=2.2pt] (3.6, 0.4) -- (4.3, 3.1);
-  \fill[DocNavy] (3.95, 1.75) circle (2.2pt);
-  \node[below right, text=DocNavy, font=\sffamily\scriptsize] at (3.95, 1.72) {面中心 $f$};
+  \fill[DocSoftBg] (3.0, 0.0) -- (6.3, 0.7) -- (6.9, 3.4) -- (3.7, 2.9) -- cycle;
+  \draw[DocSlate, thick] (3.0, 0.0) -- (6.3, 0.7) -- (6.9, 3.4) -- (3.7, 2.9) -- cycle;
 
-  % Cell centroids A and B
-  \fill[DocInk] (2.35, 1.9) circle (2.3pt);
-  \node[below, text=DocInk] at (2.35, 1.88) {セル $a$ ($\vect{x}_a$)};
-  \fill[DocInk] (5.55, 2.2) circle (2.3pt);
-  \node[above, text=DocInk] at (5.55, 2.24) {セル $b$ ($\vect{x}_b$)};
+  % Shared face
+  \draw[DocInk, very thick] (3.0, 0.0) -- (3.7, 2.9);
 
-  % Vector r_ab (e_ab)
-  \draw[->, very thick, FireBrick!85!black] (2.35, 1.9) -- (5.55, 2.2);
-  \node[above, text=FireBrick!85!black, font=\sffamily\scriptsize] at (3.45, 2.08) {$\vect{r}_{ab} = \vect{x}_b - \vect{x}_a$（単位ベクトル $\vect{e}_{ab}$）};
+  % Cell centers
+  \fill[DocNavy] (1.65, 1.55) circle (2.3pt);
+  \node[below left, text=DocNavy] at (1.65, 1.55) {$\vect{x}_a$};
 
-  % Face normal n_f
-  \draw[->, very thick, DocNavy] (3.95, 1.75) -- (5.45, 1.36);
-  \node[below, text=DocNavy, font=\sffamily\scriptsize] at (5.2, 1.35) {面法線 $\vect{n}_f$};
+  \fill[DocSlate] (5.15, 2.15) circle (2.3pt);
+  \node[above right, text=DocSlate] at (5.15, 2.15) {$\vect{x}_b$};
 
-  % Formula card on right
-  \node[draw=DocRule, fill=DocSoftBg, rounded corners=2pt, anchor=west, align=left, text width=5.9cm, inner sep=8pt]
-    at (8.1, 2.1) {
-      \textbf{\color{DocInk}Haselbacher / Blazek 面勾配補正}\\[4pt]
-      1. 単純平均：$\avg{\gradop\phi}_f = \tfrac{1}{2}(\gradop\phi_a + \gradop\phi_b)$\\
-      {\scriptsize\color{DocMuted}（これだけだと $\vect{e}_{ab}$ 方向にチェッカーボード振動）}\\[4pt]
-      2. $\vect{e}_{ab}$ 成分を 2 点差分で差し替え：\\[3pt]
-      $\displaystyle (\gradop\phi)_f = \avg{\gradop\phi}_f + \left(\frac{\phi_b - \phi_a}{|\vect{r}_{ab}|} - \avg{\gradop\phi}_f \cdot \vect{e}_{ab}\right)\vect{e}_{ab}$\\[4pt]
-      {\scriptsize\color{DocNavy}※直交格子では法線微分が厳密な 2 点差分に帰着}
-    };
+  % Vector d_ab
+  \draw[->, thick, DocInk] (1.65, 1.55) -- (5.15, 2.15);
+  \node[above, fill=white, inner sep=1.2pt, text=DocInk, font=\sffamily\scriptsize]
+    at (2.45, 1.85) {$\vect{d}_{ab}$};
+
+  % Face center and unit vectors
+  \fill[FireBrick!85!black] (3.35, 1.45) circle (2.2pt);
+  \draw[->, very thick, FireBrick!85!black] (3.35, 1.45) -- (4.75, 1.12);
+  \node[below, fill=white, inner sep=1pt, text=FireBrick!85!black, font=\sffamily\scriptsize]
+    at (4.55, 1.05) {面法線 $\vect{n}_f$};
+
+  \draw[->, very thick, DocNavy] (3.35, 1.45) -- (4.72, 1.68);
+  \node[above right, fill=white, inner sep=1pt, text=DocNavy, font=\sffamily\scriptsize]
+    at (4.68, 1.62) {$\vect{e}_{ab}$};
+
+  % Angle arc
+  \draw[FireBrick!80!black, thick] (4.05, 1.29) arc (-13:10:0.72);
+  \node[right, font=\sffamily\scriptsize, text=FireBrick!80!black] at (4.12, 1.42) {$\theta$};
+
+  % Formula box on the right
+  \node[draw=DocNavy, fill=DocNavyBg, rounded corners=2pt, align=left,
+        font=\sffamily\scriptsize, inner sep=5pt]
+    at (9.7, 1.75) {\textbf{粘性面勾配の方向補正}\\
+      $\overline{\nabla\phi}_f = \tfrac{1}{2}(\nabla\phi_a + \nabla\phi_b)$\\[3pt]
+      $(\nabla\phi)_f = \overline{\nabla\phi}_f + \left(\dfrac{\phi_b - \phi_a}{|\vect{d}_{ab}|} - \overline{\nabla\phi}_f\!\cdot\!\vect{e}_{ab}\right)\vect{e}_{ab}$\\[4pt]
+      {\color{DocMuted}奇偶分離を防ぎつつ非直交成分を保持}};
 \end{tikzpicture}

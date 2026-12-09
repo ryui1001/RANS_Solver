@@ -4,17 +4,77 @@
 % ============================================================================
 
 第2章の Boussinesq 仮説により、乱流閉包の問題は「空間各点の渦粘性係数 $\mu_t(\vect{x}, t)$ をどう求めるか」に帰着した。
-本章では、乱流境界層の物理構造と壁距離 $d$ の役割を押さえたうえで、\texttt{RANS\_Solver} の Stage S6 で実装されている2つの代表的な輸送方程式モデル——\textbf{Spalart--Allmaras（SA）1方程式モデル}と\textbf{Menter $k$--$\omega$ SST（1994 / SSTm）2方程式モデル}——の定式化、導出の背景、および数値実装上の要点を解説する。
+本章ではまず、なぜ乱流を直接解くのが困難なのか（エネルギーカスケードとスケール分離）と、壁面乱流境界層の普遍的な物理構造（壁則の導出と壁距離 $d$ の役割）を押さえる。
+そのうえで、\texttt{RANS\_Solver} の Stage S6 で実装されている2つの代表的な輸送方程式モデル——\textbf{Spalart--Allmaras（SA）1方程式モデル}と\textbf{Menter $k$--$\omega$ SST（1994 / SSTm）2方程式モデル}——の定式化、各項の物理背景、導出の行間、および数値実装上の要点を解説する。
 
-\section{乱流境界層の構造と壁距離の役割}
+\section{乱流のマルチスケール構造とエネルギーカスケード}
 
-固体壁面に沿う高レイノルズ数乱流境界層では、壁からの無次元距離 $y^+ \equiv \rho u_\tau d / \mu$（ここで $u_\tau \equiv \sqrt{\tau_w / \rho_w}$ は摩擦速度、$d$ は最近傍壁面までの距離）によって流れの支配機構が大きく切り替わる~\cite{pope2000}（図~\ref{fig:bl-wall}）。
+乱流の本質は、3次元の渦引き伸ばし（vortex stretching）によって\textbf{大小さまざまなスケールの渦が連鎖的にエネルギーを受け渡す現象（エネルギーカスケード）}にある~\cite{pope2000}。
+流れ全体の代表長さ $\ell_0$（翼弦長や境界層厚さなど）と同程度の大きな渦は、平均流の速度勾配（せん断）から運動エネルギーを汲み上げる。
+この大きな渦は不安定になってより小さな渦へと分裂し、慣性力が支配的な\textbf{慣性小領域}（Kolmogorov の $-5/3$ 乗則 $E(\kappa) \propto \kappa^{-5/3}$）を経て、最終的に分子粘性が効く最小スケール（\textbf{Kolmogorov マイクロスケール $\eta$}）で熱エネルギーへと不可逆的に散逸する（図~\ref{fig:energy-cascade}）。
 
-\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
-  \item \textbf{粘性底層（$y^+ < 5$）}：壁面の粘着条件により速度変動が強く抑えられ、分子粘性が支配的となる（$u^+ = y^+$）。渦粘性 $\mu_t$ は壁面に向かって急激に $0$ へ減衰する。
-  \item \textbf{緩衝層（$5 < y^+ < 30$）}：分子粘性応力とレイノルズ応力が同程度に競合し、乱流生成が最大となる遷移帯。
-  \item \textbf{対数則領域（$30 < y^+ < 300$）}：分子粘性よりも乱流混合が支配的となり、速度は壁距離の対数に従う（$u^+ = \frac{1}{\kappa}\ln y^+ + B$、$\kappa \approx 0.41,\; B \approx 5.0$）。
-\end{itemize}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.88\textwidth]{figures/fig_energy_cascade.pdf}
+  \caption{乱流のエネルギースペクトル $E(\kappa)$ とエネルギーカスケード。RANS はすべての渦変動をモデル化し、LES は大渦のみを直接解像、DNS は最小の粘性散逸渦 $\eta$ まで格子で直接解像する。}
+  \label{fig:energy-cascade}
+\end{figure}
+
+\begin{derivation}[なぜ DNS は高レイノルズ数で破綻するのか（$N \sim \mathrm{Re}^{9/4}$ の導出）]
+  大渦の代表速度を $u_0$、代表長さを $\ell_0$ とすると、単位質量あたりのエネルギー散逸率 $\varepsilon$ は大渦のエネルギー $u_0^2$ が大渦の回転時間 $\ell_0 / u_0$ で下流のスケールへ送られる率で決まるため、$\varepsilon \sim u_0^3 / \ell_0$ と見積もられる。
+  一方、最小渦スケール $\eta$ は散逸率 $\varepsilon$ と動粘性係数 $\nu$ のみで決まるため、次元解析より
+  \begin{equation*}
+    \eta = \left(\frac{\nu^3}{\varepsilon}\right)^{1/4}
+    \sim \left(\frac{\nu^3 \ell_0}{u_0^3}\right)^{1/4}
+    = \ell_0 \left(\frac{u_0 \ell_0}{\nu}\right)^{-3/4}
+    = \ell_0\,\mathrm{Re}_{\ell}^{-3/4}
+  \end{equation*}
+  となる。3次元空間でサイズ $\ell_0$ の領域を格子幅 $\Delta x \sim \eta$ で埋め尽くすために必要な格子点数 $N$ は、
+  \begin{equation*}
+    N \sim \left(\frac{\ell_0}{\eta}\right)^3 \sim \mathrm{Re}_{\ell}^{9/4}
+  \end{equation*}
+  である。たとえば航空機翼の代表的なレイノルズ数 $\mathrm{Re} = 10^6$ を代入すると、$N \sim (10^6)^{9/4} = 10^{13.5} \approx \num{3e13}$（約30兆点）もの格子が必要になり、さらに時間発展も含めると現代のスーパーコンピュータでも日常的な設計計算には到底使えない。
+  これが、すべての乱流変動を平均化してモデルで閉じる RANS アプローチが工学 CFD の主役であり続ける物理的理由である。
+\end{derivation}
+
+\section{乱流境界層の構造（壁則の導出）と壁距離の役割}
+
+固体壁面に沿う高レイノルズ数乱流境界層では、壁面近傍の物理量を\textbf{壁面せん断応力 $\tau_w$} と\textbf{壁面物性値 $\rho_w, \mu_w$} から作られる内部スケール——\textbf{摩擦速度 $u_\tau \equiv \sqrt{\tau_w / \rho_w}$} と\textbf{粘性長さスケール $\delta_\nu \equiv \nu_w / u_\tau$}——で無次元化すると、主流条件や物体形状によらない普遍的な速度分布（\textbf{壁則 / Law of the Wall}）が現れる~\cite{pope2000,wilcox2006}。
+無次元壁距離と無次元速度を次式で定義する：
+\begin{equation*}
+  y^+ \equiv \frac{d}{\delta_\nu} = \frac{\rho_w u_\tau d}{\mu_w},
+  \qquad
+  u^+ \equiv \frac{u}{u_\tau}.
+\end{equation*}
+
+\begin{derivation}[粘性底層の線形則 $u^+ = y^+$ と対数則 $u^+ = \frac{1}{\kappa}\ln y^+ + B$ の導出]
+  壁面のごく近傍（境界層厚さ $\delta$ に対して $y \ll \delta$）では、主流方向の対流項と圧力勾配が無視でき、壁面に平行な運動量バランスは「全せん断応力（分子粘性応力 $+$ レイノルズ応力）が壁面値 $\tau_w$ でほぼ一定」となる（\textbf{一定応力層}）：
+  \begin{equation*}
+    \mu \dv{u}{y} - \rho \avg{\fluc{u}\fluc{v}} \approx \tau_w = \rho u_\tau^2.
+  \end{equation*}
+  \begin{enumerate}[leftmargin=1.6em, itemsep=3pt]
+    \item \textbf{粘性底層（$y^+ < 5$）：}壁面の粘着条件（$u=v=w=0$）によって速度変動が強く抑えられるため、レイノルズ応力 $-\rho\avg{\fluc{u}\fluc{v}}$ は分子粘性応力に比べて無視できる。よって $\mu\dv{u}{y} = \tau_w$ を壁面 $y=0$（$u=0$）から積分すると
+    \begin{equation*}
+      u = \frac{\tau_w}{\mu} y = \frac{u_\tau^2}{\nu} y
+      \quad\Longrightarrow\quad
+      u^+ = y^+
+    \end{equation*}
+    が得られる。
+    \item \textbf{対数則領域（$30 < y^+ < 300$）：}壁からある程度離れると乱流渦による運動量輸送が支配的になり、分子粘性応力 $\mu\dv{u}{y}$ が無視できる。ここで渦の代表長さ（Prandtl の混合距離）が壁からの距離に比例する（$\ell_m = \kappa y$、von K\'{a}rm\'{a}n 定数 $\kappa \approx 0.41$）と仮定すると、レイノルズ応力は $-\rho\avg{\fluc{u}\fluc{v}} = \rho \ell_m^2 \left(\dv{u}{y}\right)^2 = \rho (\kappa y)^2 \left(\dv{u}{y}\right)^2$ と書ける。これが $\tau_w = \rho u_\tau^2$ に等しいので、
+    \begin{equation*}
+      \kappa y \dv{u}{y} = u_\tau
+      \quad\Longrightarrow\quad
+      \dv{u^+}{y^+} = \frac{1}{\kappa y^+}
+      \quad\Longrightarrow\quad
+      u^+ = \frac{1}{\kappa}\ln y^+ + B \qquad (B \approx 5.0)
+    \end{equation*}
+    が導かれる。積分定数 $B$ は粘性底層と対数則領域のあいだの\textbf{緩衝層（$5 < y^+ < 30$）}での遷移によって決まる。
+  \end{enumerate}
+\end{derivation}
+
+図~\ref{fig:bl-wall} に、これら3つの領域を滑らかにつなぐ Spalding の壁則プロファイルを示す。
+粘性底層では $u^+$ が $y^+$ に対して急激に立ち上がり、$y^+ \approx 1\text{--}30$ のごく薄い領域で壁面せん断応力 $\tau_w = \mu_w \left.\pdv{u}{y}\right|_{y=0}$ が決まる。
+そのため、壁関数（対数則を仮定する近似境界条件）を使わず粘性底層まで直接解像する\textbf{壁解像（wall-resolved）RANS}では、壁隣接第1セルの中心を必ず $y^+ \le 1$（特に $k$--$\omega$ SST では壁面 $\omega_w$ の精度のため $y^+ \le 0.2$ 程度）に配置する必要がある。
 
 \begin{figure}[htbp]
   \centering
@@ -41,15 +101,17 @@
 
 \section{Spalart--Allmaras（SA）1方程式モデル}
 
-ゼロ方程式（代数）モデルでは「上流で生成された乱流が下流へ運ばれる（履歴効果）」を表現できない。
-Spalart と Allmaras~\cite{spalart1994} は、航空空力流れの壁境界層と剥離を少ない計算コストで高精度に捉えるため、渦動粘性 $\nu_t$ に近い作業変数 $\tilde{\nu}$ の\textbf{単一の輸送方程式}を設計した。
+ゼロ方程式（代数）モデルでは、各点の渦粘性を局所的な速度勾配だけで決めてしまうため、「上流で生成された乱流が下流へ運ばれる（対流・拡散の履歴効果）」を表現できない。
+Spalart と Allmaras~\cite{spalart1994} は、航空空力流れの壁境界層と剥離を少ない計算コストで高精度に捉えるため、渦動粘性 $\nu_t$ に近い作業変数 $\tilde{\nu}$ の\textbf{単一の輸送方程式}を物理的要請から段階的に構築した。
 
-なぜ $\nu_t$ そのものではなく $\tilde{\nu}$ を輸送変数にするのか。
-粘性底層では $\nu_t \propto y^3 \text{--} y^4$ と極めて非線形に変化し、格子解像度が少し粗いだけで誤差が大きくなる。
-そこで対数層から壁面まで\textbf{ほぼ線形（$\tilde{\nu} \approx \kappa u_\tau d$）に振る舞う作業変数 $\tilde{\nu}$} を輸送し、最後に粘性減衰関数 $f_{v1}$ を掛けて $\mu_t = \rho \tilde{\nu} f_{v1}$ に変換する工夫がなされている。
+\subsection{なぜ $\nu_t$ ではなく作業変数 $\tilde{\nu}$ を輸送するのか}
+対数則領域では Prandtl の混合距離理論より $\nu_t = \ell_m^2 \dv{u}{y} = (\kappa y)^2 \frac{u_\tau}{\kappa y} = \kappa u_\tau y$ となり、$\nu_t$ は壁距離 $y$ に線形比例する。
+ところが粘性底層（$y^+ < 5$）に入ると、壁面による速度変動の抑制により $\nu_t \propto y^3\text{--}y^4$ と極めて急激かつ非線形にゼロへ落ち込む。
+もし $\nu_t$ そのものを輸送方程式で解くと、壁近傍の強い曲率を捉えるために極めて細かい格子が必要になり、数値的にも不安定になりやすい。
+そこで SA モデルでは、\textbf{対数則領域から壁面（$y=0$）の直前まで一貫してほぼ線形（$\tilde{\nu} \approx \kappa u_\tau d$）に振る舞う作業変数 $\tilde{\nu}$} を輸送し、最後に粘性減衰関数 $f_{v1}(\chi)$ を掛けて $\mu_t = \rho \tilde{\nu} f_{v1}$ に変換する巧妙な設計を採用している。
 
 \begin{model}[Spalart--Allmaras 1方程式モデル][Spalart \& Allmaras (1994); Allmaras et al. (2012)]
-  作業変数 $\tilde{\nu}$ の輸送方程式は次式で与えられる（対流・拡散・生成・破壊・勾配項）：
+  作業変数 $\tilde{\nu}$ の輸送方程式は次式で与えられる（対流・生成・破壊・拡散・勾配項）：
   \begin{equation}
     \pdv{\tilde{\nu}}{t} + u_j \pdv{\tilde{\nu}}{x_j}
     = \underbrace{c_{b1}(1 - f_{t2})\hat{S}\tilde{\nu}}_{\text{生成 } P}
@@ -80,6 +142,15 @@ Spalart と Allmaras~\cite{spalart1994} は、航空空力流れの壁境界層�
   ここで $\Omega = \sqrt{2 W_{ij} W_{ij}}$ は渦度の大きさ（2次元では $|\pdv{v}{x} - \pdv{u}{y}|$）である。
   標準定数は $\sigma = 2/3$、$\kappa = 0.41$、$c_{b1} = 0.1355$、$c_{b2} = 0.622$、$c_{v1} = 7.1$、$c_{w1} = c_{b1}/\kappa^2 + (1+c_{b2})/\sigma$、$c_{w2} = 0.3$、$c_{w3} = 2.0$、$c_{t3} = 1.2$、$c_{t4} = 0.5$（遷移抑制項 $f_{t2}$ を使わない SA-noft2 変種では $f_{t2} \equiv 0$）。
 \end{model}
+
+\subsection{SA 方程式の各項が持つ物理的意味}
+式~\eqref{eq:sa-transport}--\eqref{eq:sa-fw} は一見すると複雑だが、すべての項に明確な物理的役割がある：
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{生成項 $c_{b1}\hat{S}\tilde{\nu}$ と修正渦度 $\hat{S}$：}乱流は平均流のせん断（渦度 $\Omega$）からエネルギーを得て成長する。対数層では $\Omega = u_\tau / (\kappa d)$ だが、粘性底層では $\Omega = u_\tau^2 / \nu$ で一定になる。ここで $\hat{S} = \Omega + \frac{\tilde{\nu}}{\kappa^2 d^2} f_{v2}$ の第2項を足し込むことで、粘性底層から対数層まで一貫して $\hat{S} \approx \frac{u_\tau}{\kappa d}$ を保ち、$\tilde{\nu} = \kappa u_\tau d$ の線形性を壊さないように設計されている。
+  \item \textbf{壁面破壊項 $-c_{w1} f_w (\tilde{\nu}/d)^2$：}固体壁面は壁法線方向の速度変動を物理的に遮断（wall blocking）し、圧力--ひずみ相関を通じてレイノルズ応力を減少させる。壁に近いほどこの効果は強く、次元解析から $(\tilde{\nu}/d)^2$ に比例する。また補助関数 $f_w(r)$ は対数層で $r = 1 \Rightarrow f_w = 1$ となる一方、境界層外縁に向かって $r$ が小さくなると破壊項を急激に弱め、平板の壁面摩擦係数 $C_f$ が実験値と一致するように調整されている。
+  \item \textbf{非保存拡散項 $\frac{c_{b2}}{\sigma}|\gradop\tilde{\nu}|^2$：}通常の拡散項 $\divop((\nu+\tilde{\nu})\gradop\tilde{\nu})$ だけでは自由せん断層（後流や混合層）の広がり速度と乱流／非乱流界面の鋭さを同時に再現できない。$c_{b2} > 0$ の勾配二乗項を加えることで、乱流領域の縁が非物理的にぼやけずに伝播する。
+  \item \textbf{負値領域への拡張（SA-neg~\cite{allmaras2012}）：}境界層外縁の $\tilde{\nu} \to 0$ 付近で粗い格子や高次再構成を使うと、数値的なアンダーシュートで一時的に $\tilde{\nu} < 0$ になることがある。単純に $\tilde{\nu} = 0$ でハードクリップすると残差が微分不可能になり Newton 法の収束を阻害するため、必要に応じて負の $\tilde{\nu}$ 領域でも滑らかに定義された SA-neg 定式化や緩和処理が用いられる。
+\end{itemize}
 
 \begin{derivation}[SA 定数 $c_{w1} = c_{b1}/\kappa^2 + (1+c_{b2})/\sigma$ が対数則と釣り合う仕組み]
   対数則領域（$\chi \gg 1$）では $f_{v1} \to 1,\; f_{v2} \to 0,\; f_{t2} \to 0$ となり、$\tilde{\nu} = \kappa u_\tau d$、速度勾配 $\Omega = \dv{u}{d} = \frac{u_\tau}{\kappa d}$ が成り立つ。
@@ -147,15 +218,34 @@ void SaModel::evaluate(const TransportCellContext& ctx,
 
 \section{\texorpdfstring{$k$--$\omega$}{k-omega} SST 2方程式モデル（1994 / SSTm）}
 
-SA モデルは壁境界層に強い反面、自由剪断流や強い逆圧力勾配を伴う剥離流れでは速度スケールと長さスケールを独立に追跡できる2方程式モデルが有利な場合が多い。
+SA モデルは壁境界層に強い反面、自由剪断流や強い逆圧力勾配を伴う剥離流れでは、乱流の\textbf{速度スケール}（$\sqrt{k}$）と\textbf{時間・長さスケール}（$1/\omega$、$\ell_t = \sqrt{k}/(\beta^*\omega)$）を独立に追跡できる2方程式モデルが有利な場合が多い。
+渦動粘性の次元 $[\mathrm{m^2/s}]$ は「（速度スケール）$\times$（長さスケール）」なので、$k$（$[\mathrm{m^2/s^2}]$）と比散逸率 $\omega \equiv \varepsilon / (\beta^* k)$（$[\mathrm{s}^{-1}]$、乱流の逆時間スケール）から $\nu_t = k/\omega$ が自然に構成される。
+
 従来の2方程式モデルには以下の対照的な長短があった~\cite{menter1992,menter1994}：
 \begin{itemize}[leftmargin=1.6em, itemsep=2pt]
-  \item \textbf{標準 $k$--$\omega$ モデル}：壁近傍の粘性底層まで減衰関数なしで安定に積分でき、逆圧力勾配に強い。しかし、境界層外縁の自由流 $\omega_\infty$ の設定値に解が過敏に依存してしまう。
-  \item \textbf{標準 $k$--$\varepsilon$ モデル}：自由流の境界条件に鈍感で外部流れに適する。しかし、壁近傍で数値的に硬く、複雑な低レイノルズ数減衰関数が必要になる。
+  \item \textbf{標準 $k$--$\omega$ モデル（Wilcox）}：壁近傍の粘性底層まで減衰関数なしで安定に積分でき、逆圧力勾配に強い。しかし、境界層外縁の自由流 $\omega_\infty$ の設定値に解が過敏に依存してしまう。
+  \item \textbf{標準 $k$--$\varepsilon$ モデル}：自由流の境界条件に鈍感で外部流れ・後流に適する。しかし、壁近傍で数値的に硬く、複雑な低レイノルズ数減衰関数が必要になる。
 \end{itemize}
 
 Menter~\cite{menter1994} は、$k$--$\varepsilon$ 方程式を $\varepsilon = \beta^* k \omega$ で $(k, \omega)$ 変数へ書き換えると、\textbf{標準 $k$--$\omega$ 方程式に「交差拡散項 $2\rho\sigma_{\omega 2}\frac{1}{\omega}\gradop k \cdot \gradop\omega$」が1つ加わった形}になることに着目した。
-そこで、壁近傍で $F_1 = 1$、境界層外縁で $F_1 = 0$ となるブレンド関数 $F_1$（図~\ref{fig:turb-functions}(b)）を用いて両モデルを滑らかに接続し、さらに逆圧力勾配での剥離予測精度を高めるため剪断応力輸送（SST）リミッタを導入した。
+
+\begin{derivation}[$k$--$\varepsilon$ モデルから交差拡散項が現れる仕組み]
+  定密度の $\varepsilon$ 輸送方程式 $\Ddv{\varepsilon}{t} = \cdots + \divop(\sigma_\varepsilon \nu_t \gradop\varepsilon)$ に $\varepsilon = \beta^* k \omega$ を代入し、積の微分則で拡散項を展開してみよう（$\beta^*$ は定数）：
+  \begin{align*}
+    \frac{1}{\beta^* k}\divop\!\left(\sigma_\varepsilon \nu_t \gradop(\beta^* k\omega)\right)
+    &= \frac{1}{k}\divop\!\left(\sigma_\varepsilon \nu_t (k\gradop\omega + \omega\gradop k)\right) \\
+    &= \divop(\sigma_\varepsilon \nu_t \gradop\omega)
+       + \underbrace{\frac{2\sigma_\varepsilon \nu_t}{k}\gradop k \cdot \gradop\omega}_{\text{交差拡散項}}
+       + \frac{\omega}{k}\divop(\sigma_\varepsilon \nu_t \gradop k).
+  \end{align*}
+  ここで $\nu_t = k/\omega$ を中央の項に代入すると、$k$ が綺麗に約分されて
+  \begin{equation*}
+    \frac{2\sigma_\varepsilon \nu_t}{k}\gradop k \cdot \gradop\omega
+    = \frac{2\sigma_\varepsilon}{\omega}\gradop k \cdot \gradop\omega
+  \end{equation*}
+  が現れる（左辺の $\Ddv{(k\omega)}{t} = k\Ddv{\omega}{t} + \omega\Ddv{k}{t}$ の展開で生じる $\omega\Ddv{k}{t}$ 項は $k$ 方程式で相殺される）。
+  すなわち、壁近傍で $F_1 = 1$、境界層外縁で $F_1 = 0$ となるブレンド関数 $F_1$ を掛けて $2(1-F_1)\frac{\rho\sigma_{\omega 2}}{\omega}\gradop k\cdot\gradop\omega$ とすれば、\textbf{壁近傍では $k$--$\omega$、境界層外縁・自由流では $k$--$\varepsilon$ に自動切替}する単一の方程式系が得られるのである。
+\end{derivation}
 
 \begin{model}[$k$--$\omega$ SST 2方程式モデル（1994 / NASA TMR SSTm）][Menter (1994), Eqs. (5)--(14)]
   乱流運動エネルギー $k$ と比散逸率 $\omega$ の保存形輸送方程式は次式で与えられる：
@@ -195,11 +285,21 @@ Menter~\cite{menter1994} は、$k$--$\varepsilon$ 方程式を $\varepsilon = \b
     \label{eq:sst-f2}
   \end{gather}
   生成項リミッタは 1994 年版（TMR SSTm）に従い $\widetilde{P}_k = \min(P,\; 20\beta^*\rho\omega k)$ を用いる。
+  代表定数は $\beta^* = 0.09$、内側（Set 1）：$\sigma_{k1} = 0.85,\; \sigma_{\omega 1} = 0.5,\; \beta_1 = 0.075,\; \gamma_1 = \beta_1/\beta^* - \sigma_{\omega 1}\kappa^2/\sqrt{\beta^*}$、外側（Set 2）：$\sigma_{k2} = 1.0,\; \sigma_{\omega 2} = 0.856,\; \beta_2 = 0.0828,\; \gamma_2 = \beta_2/\beta^* - \sigma_{\omega 2}\kappa^2/\sqrt{\beta^*}$ である。
 \end{model}
 
-\begin{remark}[SST リミッタ（式~\eqref{eq:sst-mut}）の物理的意味]
-  境界層内で乱流生成が散逸を大きく上回るとき、標準の $\mu_t = \rho k/\omega$ はレイノルズ剪断応力 $-\avg{\rho u'' v''}$ を過大に見積もり、本来起きるべき剥離を遅らせてしまう。
-  実験的知見である Bradshaw の仮定（主剪断応力は $\rho a_1 k$ に比例する）を満たすように分母へ $\Omega F_2$ を入れることで、$\mu_t \Omega \le \rho a_1 k$ が自動的に保たれ、剥離予測精度が大きく向上する。
+\subsection{ブレンド関数 $F_1, F_2$ と SST リミッタの物理背景}
+式~\eqref{eq:sst-f1} の $\arg_1$ の中身は、それぞれ明確な無次元比になっている：
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item 第1項 $\frac{\sqrt{k}}{\beta^* \omega d} = \frac{\ell_t}{d}$ は\textbf{乱流長さスケール $\ell_t$ と壁距離 $d$ の比}である。対数則領域では $\ell_t \approx 2.5 d$ なので $\arg_1 \approx 2.5 \Rightarrow F_1 = \tanh(2.5^4) \approx 1$ となり $k$--$\omega$ が選ばれる。境界層外縁では $d$ が大きくなるため $\ell_t / d \to 0 \Rightarrow F_1 \to 0$ となり $k$--$\varepsilon$ へ切り替わる。
+  \item 第2項 $\frac{500\nu}{d^2\omega}$ は粘性底層で $k \to 0$ となっても $F_1 = 1$ を確実に維持するための保護項である。
+  \item 第3項 $\frac{4\rho\sigma_{\omega 2} k}{\mathrm{CD}_{k\omega}\, d^2}$ は、自由流の $\omega_\infty$ が極端に小さく設定された場合でも境界層外縁で確実に $F_1 \to 0$ へ落とす役割を持つ。
+\end{itemize}
+
+\begin{remark}[SST リミッタ（式~\eqref{eq:sst-mut}）と Bradshaw の仮定]
+  境界層内で逆圧力勾配がかかり乱流生成 $P_k$ が散逸 $\varepsilon$ を大きく上回るとき、標準の $\mu_t = \rho k/\omega$ はレイノルズ剪断応力 $|\tau_{xy}^R| = \mu_t \Omega$ を過大に見積もり、主流の運動量を壁側へ過剰に輸送して本来起きるべき剥離を遅らせてしまう。
+  実験的知見である\textbf{Bradshaw の仮定}（境界層内の主剪断応力は乱流運動エネルギーに比例し $|\tau_{xy}^R| \approx \rho a_1 k,\; a_1 = 0.31$ で頭打ちになる）を満たすように分母へ $\Omega F_2$ を入れることで、境界層内（$F_2 \approx 1$）では自動的に $\mu_t \Omega \le \rho a_1 k$ が保たれ、翼型やバンプの剥離予測精度が大きく向上する。
+  なお、自由剪断流では $F_2 \to 0$ となるため標準の $\mu_t = \rho k/\omega$ に戻る。
 \end{remark}
 
 \begin{implnote}[$\omega$ 生成項の $1/\mu_t$ 特異点回避と交差拡散の符号別陰化][programs/src/turb/sst\_model.cpp]
@@ -232,6 +332,19 @@ Menter~\cite{menter1994} は、$k$--$\varepsilon$ 方程式を $\varepsilon = \b
   \label{tab:turb-bc}
 \end{table}
 
-特に SST モデルの壁面境界条件 $\omega_w = 60\nu_w / (\beta_1 d_1^2)$ に注目したい。
-壁解像格子（$y^+ \lesssim 0.2$）では $d_1 \sim \num{1e-6}$ 程度になるため、$\omega_w \sim 10^7\text{--}10^8\;\mathrm{s}^{-1}$ という極めて大きな値が壁面に課される。
+\begin{derivation}[SST の壁面境界条件 $\omega_w = 60\nu_w / (\beta_1 d_1^2)$ はどこから来るか]
+  滑らかな固体壁面の極近傍（$y \to 0$）では、$\mu_t \ll \mu$ かつ対流項・生成項は分子拡散項と破壊項に比べて無視できる。
+  よって式~\eqref{eq:sst-omega} は1次元の漸近バランス
+  \begin{equation*}
+    \nu_w \dv{^2\omega}{y^2} = \beta_1 \omega^2
+  \end{equation*}
+  に帰着する。ここにべき乗解 $\omega(y) = C y^{-2}$ を代入すると $\nu_w (6 C y^{-4}) = \beta_1 C^2 y^{-4}$ より $C = 6\nu_w/\beta_1$、すなわち
+  \begin{equation*}
+    \omega(y) = \frac{6\nu_w}{\beta_1 y^2} \quad (y \to 0)
+  \end{equation*}
+  という厳密な漸近解が得られる。壁面 $y = 0$ では $\omega \to \infty$ に発散するため数値計算では直接与えられない。
+  そこで Menter~\cite{menter1994} は、第1セル中心 $y = d_1$ での漸近値の10倍である $\omega_w = 10 \cdot \frac{6\nu_w}{\beta_1 d_1^2} = \frac{60\nu_w}{\beta_1 d_1^2}$ を壁面 Dirichlet 値として課す方法を提案した（$y^+ \lesssim 1$ の範囲では係数10の選択に解はほとんど依存しない）。
+\end{derivation}
+
+壁解像格子（$y^+ \lesssim 0.2$）では $d_1 \sim \SI{1e-6}{m}$ 程度になるため、$\omega_w \sim 10^7\text{--}10^8\;\mathrm{s}^{-1}$ という極めて大きな値が壁面に課される。
 この巨大な壁面 $\omega$ と $d_1$ の小ささによる強い拡散結合が、第5章で詳しく扱う「点緩和（LU-SGS）の停滞と壁法線 Line-SGS 三重対角陰緩和の必要性」を生む直接の原因になる。

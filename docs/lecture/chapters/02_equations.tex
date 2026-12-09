@@ -3,20 +3,43 @@
 \label{ch:equations}
 % ============================================================================
 
-本章では、圧縮性流体の運動を記述する Navier--Stokes 方程式を「検査体積（制御体積）における保存則」という物理的出発点から組み立て、理想気体の状態方程式・粘性法則を補ったうえで、乱流解析のための Favre 平均 RANS 方程式を導出する。
+本章では、圧縮性流体の運動を記述する Navier--Stokes 方程式を「流体塊に対する力学・熱力学の基本法則」から出発して、固定検査体積における積分形保存則へと導く。
+さらに、理想気体の状態方程式・粘性法則・無次元数の物理的意味を整理したうえで、乱流解析のための Favre 平均 RANS 方程式と Boussinesq の渦粘性仮説を途中式を省かずに導出する。
 
-\section{検査体積からの保存則の立式}
+\section{Lagrange 視点から Euler 視点へ：Reynolds の輸送定理}
 
-流体力学の支配方程式は、突き詰めると以下の3つの基本法則に集約される~\cite{blazek2015,hirsch2007}。
-\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
-  \item \textbf{質量保存則}：検査体積内の質量変化は、境界面を通過する正味の質量流入量に等しい。
-  \item \textbf{運動量保存則（Newton の第2法則）}：検査体積内の運動量変化は、境界面を通過する運動量の出入りと、境界面に働く圧力・粘性応力の合力に等しい。
-  \item \textbf{エネルギー保存則（熱力学第1法則）}：検査体積内の全エネルギー変化は、流れによるエネルギー輸送、圧力・粘性応力のなす仕事、および熱伝導による入熱の和に等しい。
-\end{enumerate}
+高校や大学初年度の力学で学ぶ Newton の第2法則（$\vect{F} = \mathrm{d}(m\vect{u})/\mathrm{d}t$）や熱力学第1法則は、すべて\textbf{「同じ流体粒子の集まり（物質体積 $\Omega_{\mathrm{mat}}(t)$）を追いかけながら」}記述された法則（\textbf{Lagrange 視点}）である。
+ところが、翼や管路のまわりの流れを数値計算するとき、流体粒子を1つずつ追跡すると粒子同士が激しく変形・混合して格子が破綻してしまう。
+そこで CFD では、空間に固定された領域（\textbf{検査体積 / 制御体積 $\Omega$}）を通り抜ける流体の出入りを数える\textbf{Euler 視点}を採用する。
 
-空間に固定された任意の検査体積 $\Omega$（境界面 $\partial\Omega$、外向き単位法線ベクトル $\vect{n}$）を考える（図~\ref{fig:control-volume}）。
-なぜ最初から微分形ではなく\textbf{積分形}で立式するのかというと、圧縮性流れには衝撃波や接触不連続のような「微分が存在しない不連続面」が現れるためである。
-積分形保存則であれば不連続面を跨いでも物理的収支が厳密に成り立ち、しかも第4章で扱う有限体積法（FVM）へそのまま直結する。
+Lagrange 視点の保存則を Euler 視点へ翻訳する橋渡しが、\textbf{Reynolds の輸送定理（Reynolds Transport Theorem）}である~\cite{hirsch2007,blazek2015}。
+単位質量あたりの任意の物理量（たとえば質量なら $1$、運動量なら $\vect{u}$、全エネルギーなら $E$）を $\psi(\vect{x}, t)$ とすると、物質体積 $\Omega_{\mathrm{mat}}(t)$ 内に含まれる総量 $\Psi = \int_{\Omega_{\mathrm{mat}}(t)} \rho \psi\,\mathrm{d}V$ の時間変化率は、空間に固定された検査体積 $\Omega$（時刻 $t$ で $\Omega_{\mathrm{mat}}(t)$ と一致する）に対して次式で与えられる：
+\begin{equation}
+  \dv{}{t} \int_{\Omega_{\mathrm{mat}}(t)} \rho \psi\,\mathrm{d}V
+  = \dv{}{t} \int_{\Omega} \rho \psi\,\mathrm{d}V
+  + \oint_{\partial\Omega} \rho \psi (\vect{u} \cdot \vect{n})\,\mathrm{d}S.
+  \label{eq:rtt}
+\end{equation}
+
+\begin{derivation}[Reynolds の輸送定理の物理的意味]
+  微小時間 $\Delta t$ のあいだに物質体積が移動すると、固定された検査体積 $\Omega$ の境界面 $\partial\Omega$ の微小面積 $\mathrm{d}S$ を通って、体積 $(\vect{u}\cdot\vect{n})\,\Delta t\,\mathrm{d}S$ の流体が外へ流出する（$\vect{u}\cdot\vect{n} > 0$ のとき流出、$< 0$ のとき流入）。
+  したがって、
+  \begin{equation*}
+    \underbrace{\text{物質体積内の総量変化}}_{\text{Lagrange 視点}}
+    = \underbrace{\text{固定体積 } \Omega \text{ 内部での蓄積率}}_{\dv{}{t}\int_\Omega \rho\psi\,\mathrm{d}V}
+    + \underbrace{\text{境界面 } \partial\Omega \text{ からの正味流出率}}_{\oint_{\partial\Omega} \rho\psi(\vect{u}\cdot\vect{n})\,\mathrm{d}S}
+  \end{equation*}
+  という直感的な「口座残高の収支式」そのものである。
+  なお、式~\eqref{eq:rtt} の右辺第2項に Gauss の発散定理を適用して体積積分をまとめ、$\Omega$ が任意であることから被積分関数を比べると、おなじみの\textbf{物質微分（実質微分）}
+  \begin{equation*}
+    \Ddv{\psi}{t} \equiv \pdv{\psi}{t} + (\vect{u}\cdot\gradop)\psi
+  \end{equation*}
+  との関係 $\pdv{(\rho\psi)}{t} + \divop(\rho\psi\vect{u}) = \rho \Ddv{\psi}{t} + \psi\left[\pdv{\rho}{t} + \divop(\rho\vect{u})\right] = \rho\Ddv{\psi}{t}$ が直ちに導かれる（最後の等号で質量保存則を用いた）。
+\end{derivation}
+
+\section{検査体積からの圧縮性 Navier--Stokes 方程式の立式}
+
+式~\eqref{eq:rtt} に $\psi = 1, \vect{u}, E$ を順に代入し、それぞれに自然界の3大保存則を当てはめよう（図~\ref{fig:control-volume}）。
 
 \begin{figure}[htbp]
   \centering
@@ -24,6 +47,66 @@
   \caption{固定検査体積 $\Omega_i$ における保存量 $\vect{Q}_i$ の収支。境界面 $f$ の外向き法線 $\vect{n}_f$ に対して、対流流束 $\vect{F}_c$ と粘性・熱流束 $\vect{F}_v$ の差が体積内部の時間変化を決める。}
   \label{fig:control-volume}
 \end{figure}
+
+\subsection{質量保存則（$\psi = 1$）}
+化学反応や核反応がない限り、同じ流体塊の質量は変化しない（左辺 $= 0$）。よって直ちに
+\begin{equation*}
+  \dv{}{t}\int_\Omega \rho\,\mathrm{d}V + \oint_{\partial\Omega} \rho (\vect{u}\cdot\vect{n})\,\mathrm{d}S = 0
+\end{equation*}
+を得る。
+
+\subsection{運動量保存則（$\psi = \vect{u}$）と Cauchy 応力テンソル}
+Newton の第2法則より、物質体積の運動量変化率は外力の合力に等しい。
+重力を無視すると、流体塊に働く外力は境界面 $\partial\Omega$ を通して周囲の流体から受ける\textbf{面積力（表面力）}のみである。
+単位面積あたりに境界面へ働く表面力ベクトル $\vect{t}(\vect{n})$ は、Cauchy の応力定理により2階テンソル（\textbf{Cauchy 応力テンソル $\tens{\sigma}$}）を用いて $\vect{t} = \tens{\sigma}\cdot\vect{n}$（成分で $t_i = \sigma_{ij} n_j$）と表される。
+
+ここで $\tens{\sigma}$ は物理的性質の異なる2つの部分に分解される：
+\begin{equation*}
+  \sigma_{ij} = -p\,\delta_{ij} + \tau_{ij}.
+\end{equation*}
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \textbf{等方的な静圧項 $-p\,\delta_{ij}$：}流体が静止していても分子の熱運動による衝突で必ず働く垂直圧縮力である（外向き法線 $\vect{n}$ に対して内向きに押すためマイナス符号がつく）。
+  \item \textbf{粘性応力テンソル $\tau_{ij}$：}流体に速度勾配（変形）が生じたときにだけ現れる分子間摩擦の寄与である。微小立方体に働く角運動量保存則（トルクの釣合い）から、内部偶応力がない通常流体では必ず対称テンソル $\tau_{ij} = \tau_{ji}$ となる。
+\end{itemize}
+これを式~\eqref{eq:rtt} に代入し、圧力項を左辺（対流流束側）へ移項すると、
+\begin{equation*}
+  \dv{}{t}\int_\Omega \rho u_i\,\mathrm{d}V
+  + \oint_{\partial\Omega} (\rho u_i u_j + p\delta_{ij}) n_j\,\mathrm{d}S
+  = \oint_{\partial\Omega} \tau_{ij} n_j\,\mathrm{d}S
+\end{equation*}
+を得る。
+
+\subsection{エネルギー保存則（$\psi = E$）と粘性散逸}
+流体単位質量あたりの全エネルギーは、分子のランダムな熱運動を表す比内部エネルギー $e$ と、巨視的な流れの運動エネルギー $\frac{1}{2}|\vect{u}|^2$ の和
+\begin{equation*}
+  E = e + \frac{1}{2}|\vect{u}|^2
+\end{equation*}
+である。熱力学第1法則より、物質体積内の全エネルギー変化率は「境界面に働く表面力が単位時間になす仕事（仕事率）」と「境界面を通した熱伝導による流入熱量」の和に等しい：
+\begin{equation*}
+  \dv{}{t}\int_\Omega \rho E\,\mathrm{d}V
+  + \oint_{\partial\Omega} \rho E u_n\,\mathrm{d}S
+  = \oint_{\partial\Omega} \underbrace{(-p\delta_{ij} + \tau_{ij}) u_i n_j}_{\text{圧力・粘性応力の仕事率}} \,\mathrm{d}S
+    - \oint_{\partial\Omega} \underbrace{q_{\mathrm{heat}, j} n_j}_{\text{熱伝導流出}} \,\mathrm{d}S.
+\end{equation*}
+
+\begin{derivation}[比全エンタルピー $H$ の出現と機械エネルギー／内部エネルギーの分離]
+  上のエネルギー式で、右辺の圧力仕事率 $-p u_n$ を左辺の対流流束側へ移項すると、
+  \begin{align*}
+    \rho E u_n + p u_n
+    &= \rho \left(E + \frac{p}{\rho}\right) u_n \\
+    &= \rho H u_n
+  \end{align*}
+  となり、対流流束には比全エネルギー $E$ ではなく\textbf{比全エンタルピー} $H \equiv E + p/\rho = h + \frac{1}{2}|\vect{u}|^2$ が現れる。
+  熱力学で「流動系（開いた系）のエネルギー収支にエンタルピー $h = e + p/\rho$ が現れる」のと全く同じ物理であり、流体が押し出し仕事（flow work）$p/\rho$ を伴って境界面を通過することを反映している。
+
+  さらに、運動量方程式~\eqref{eq:ns-diff-mom} に速度 $u_i$ を内積して得られる\textbf{機械エネルギー方程式}を全エネルギー方程式から差し引くと、内部エネルギー $e$ の方程式
+  \begin{equation*}
+    \rho \Ddv{e}{t} = -p (\divop\vect{u}) + \underbrace{\tau_{ij}\pdv{u_i}{x_j}}_{\Phi \ge 0} - \divop \vect{q}_{\mathrm{heat}}
+  \end{equation*}
+  が得られる。右辺第1項 $-p(\divop\vect{u})$ は圧縮による可逆的な昇温（膨張なら冷却）、第2項 $\Phi = \tau_{ij}\pdv{u_i}{x_j}$ は\textbf{粘性散逸関数}と呼ばれ、摩擦によって運動エネルギーが不可逆的に熱へ変わる量を表す。高マッハ数流れで境界層内の壁面温度が主流温度より大きく上昇する（空力加熱）のは、まさにこの $\Phi$ によるものである。
+\end{derivation}
+
+以上を1つの5成分ベクトル方程式にまとめると、圧縮性 Navier--Stokes 方程式の標準形が得られる。
 
 \begin{governing}[圧縮性 Navier--Stokes 方程式（積分形・保存形）][Blazek (2015), Ch. 2; Hirsch (2007), Ch. 1]
   体積力および外部熱源を無視できる圧縮性流体に対し、保存変数ベクトル $\vect{Q}$、対流（非粘性）流束 $\vect{F}_c$、粘性（拡散）流束 $\vect{F}_v$ を用いて、保存則は次式で表される：
@@ -45,33 +128,43 @@
   ただし $u_n = \vect{u} \cdot \vect{n}$ は面法線速度、$H = E + p/\rho$ は比全エンタルピー、$\Theta_j = u_i \tau_{ij} - q_{\mathrm{heat}, j}$ は粘性応力の仕事と熱伝導の合流束である。
 \end{governing}
 
-\begin{derivation}[エネルギー式の対流流束に比全エンタルピー $H$ が現れる理由]
-  検査体積の境界面を通って運ばれるエネルギーは $\rho E u_n$ であり、さらに周囲流体が検査体積に対してなす圧力仕事の単位面積あたり仕事率は $-p \vect{u} \cdot \vect{n} = -p u_n$（右辺）である。
-  これを左辺の対流流束側へ移項すると、
-  \begin{align*}
-    \rho E u_n + p u_n
-    &= \rho \left(E + \frac{p}{\rho}\right) u_n \\
-    &= \rho H u_n
-  \end{align*}
-  となり、エネルギー方程式の対流流束は $E$ ではなく $H = E + p/\rho$ で簡潔に書ける。
-  数値流束（第4章の Roe や SLAU）でも、エネルギーの移流成分は質量流束 $\dot{m} = \rho u_n$ に全エンタルピー $H$ を掛けて計算する。
-\end{derivation}
-
-滑らかな流れ場に対して Gauss の発散定理を適用すれば、式~\eqref{eq:ns-integral} はよく知られた微分形（保存形）になる：
+滑らかな流れ場に対して Gauss の発散定理を適用すれば、式~\eqref{eq:ns-integral} は微分形（保存形）になる：
 \begin{gather}
   \pdv{\rho}{t} + \pdv{(\rho u_j)}{x_j} = 0, \label{eq:ns-diff-mass} \\
   \pdv{(\rho u_i)}{t} + \pdv{(\rho u_i u_j + p \delta_{ij})}{x_j} = \pdv{\tau_{ij}}{x_j}, \label{eq:ns-diff-mom} \\
   \pdv{(\rho E)}{t} + \pdv{(\rho H u_j)}{x_j} = \pdv{}{x_j}\left(u_i \tau_{ij} - q_{\mathrm{heat}, j}\right). \label{eq:ns-diff-eng}
 \end{gather}
 
+\begin{remark}[なぜ非保存形ではなく「保存形」で解かなければならないのか]
+  数学的には滑らかな解に対して、たとえば1次元 Burgers 方程式の保存形 $\pdv{u}{t} + \pdv{}{x}(\frac{1}{2}u^2) = 0$ と非保存形 $\pdv{u}{t} + u\pdv{u}{x} = 0$ は同値である。
+  しかし衝撃波のような不連続面を跨ぐと、微分 $\pdv{u}{x}$ が発散して非保存形は意味を失う。
+  実際に非保存形をそのまま差分化すると、衝撃波の伝播速度が物理的に正しい Rankine--Hugoniot 関係式 $S = [F]/[Q]$ からずれ、\textbf{誤った位置に衝撃波が立つ}ことが知られている（Lax--Wendroff の定理~\cite{hirsch2007}）。
+  圧縮性 CFD で「質量・運動量・全エネルギー」を保存変数 $\vect{Q}$ として積分形~\eqref{eq:ns-integral} から離散化するのは、衝撃波や接触不連続が存在しても離散レベルで厳密な物理保存と正しい波速を保証するためである。
+\end{remark}
+
 \section{構成則・状態方程式と保存量／原始変数の変換}
 
-式~\eqref{eq:ns-diff-mass}--\eqref{eq:ns-diff-eng} には未知数として $\rho, u, v, w, E, p, T, \tau_{ij}, q_{\mathrm{heat}, j}$ が含まれており、このままでは方程式の数が足りない。
-これらを閉じるために、\textbf{状態方程式}と\textbf{粘性・熱伝導の構成則}を導入する。
+式~\eqref{eq:ns-diff-mass}--\eqref{eq:ns-diff-eng} には未知数として $\rho, u, v, w, E, p, T, \tau_{ij}, q_{\mathrm{heat}, j}$ が含まれており、方程式5本に対して未知数が多すぎる。
+これらを閉じるために、\textbf{熱力学的な状態方程式}と\textbf{粘性・熱伝導の構成則}を導入する。
 
 \begin{assumption}[熱量完全理想気体と Newton 流体]
-  本ソルバーでは作動流体を比熱比 $\gamma = 1.4$（定数）の熱量完全理想気体、かつ Stokes の仮説（体積粘性率 $\lambda + \frac{2}{3}\mu = 0$）を満たす Newton 流体と仮定する。
+  本ソルバーでは作動流体を比熱比 $\gamma = c_p / c_v = 1.4$（定数）の熱量完全理想気体、かつ Stokes の仮説（体積粘性率 $\mu_b = \lambda + \frac{2}{3}\mu = 0$）を満たす Newton 流体と仮定する。
 \end{assumption}
+
+\subsection{粘性応力テンソルの構成則と Stokes の仮説の物理背景}
+速度勾配テンソル $\pdv{u_i}{x_j}$ は、流体の変形を表す対称な\textbf{ひずみ速度テンソル} $S_{ij} = \frac{1}{2}\left(\pdv{u_i}{x_j} + \pdv{u_j}{x_i}\right)$ と、剛体回転を表す反対称な\textbf{回転テンソル} $\Omega_{ij} = \frac{1}{2}\left(\pdv{u_i}{x_j} - \pdv{u_j}{x_i}\right)$ に一意に分解できる。
+剛体回転だけでは流体粒子間の相対ずれが生じないため粘性応力は発生しない。
+よって、等方的な Newton 流体では $\tau_{ij}$ は $S_{ij}$ の1次関数として $\tau_{ij} = 2\mu S_{ij} + \lambda S_{kk}\delta_{ij}$ の形に一意に決まる（ここで $\mu$ はせん断粘性係数、$\lambda$ は第2粘性係数である）。
+
+ここで対角和（トレース）をとると、$\frac{1}{3}\tau_{kk} = (\lambda + \frac{2}{3}\mu)\divop\vect{u}$ となる。
+つまり、平均垂直応力 $-\frac{1}{3}\sigma_{kk} = p - (\lambda + \frac{2}{3}\mu)\divop\vect{u}$ が熱力学的静圧 $p$ と一致する条件が \textbf{Stokes の仮説 $\lambda = -\frac{2}{3}\mu$} である。
+単原子理想気体では気体分子運動論から厳密に $\lambda + \frac{2}{3}\mu = 0$ が導かれ、通常の空気（2原子気体）でも極端な超音波吸収や衝撃波内部構造を直接解像しない限り極めて良い近似となる。
+
+\subsection{Sutherland の粘性法則の物理背景}
+液体では温度が上がると分子間結合が弱まり粘性が下がるが、気体では逆に\textbf{温度が上がると粘性係数 $\mu$ が増加する}。
+これは、気体の粘性が「隣り合う流速の異なる層の間を、熱運動する分子が行き来して運動量を交換する現象」だからである。
+剛体球分子モデルでは分子の平均熱速度が $\sqrt{T}$ に比例するため $\mu \propto T^{1/2}$ となるが、現実の気体分子には弱い引力（Sutherland ポテンシャル）が働くため、低温ほど衝突断面積が実効的に大きくなり粘性が下がる。
+この引力補正 $(1 + S/T)^{-1}$ を加えたものが次式の \textbf{Sutherland 則}~\cite{sutherland1896} である。
 
 \begin{model}[理想気体の状態方程式・粘性応力・Fourier の法則][Sutherland (1896); Blazek (2015), Ch. 2]
   比内部エネルギー $e = c_v T$、比全エネルギー $E = e + \frac{1}{2}|\vect{u}|^2$ に対し、静圧 $p$・温度 $T$・音速 $a$ は次式で結ばれる：
@@ -94,6 +187,36 @@
   \end{gather}
   空気の標準定数は $\gamma = 1.4$、$R = \SI{287.05}{J/(kg\cdot K)}$、$\mathrm{Pr} = 0.72$、$\mu_{\mathrm{ref}} = \SI{1.716e-5}{Pa\cdot s}$、$T_{\mathrm{ref}} = \SI{273.15}{K}$、$S = \SI{110.4}{K}$ である。
 \end{model}
+
+\begin{derivation}[静圧 $p$ と音速 $a$ の導出確認]
+  理想気体の状態方程式 $p = \rho R T$ と Mayer の関係式 $c_p - c_v = R$ および $\gamma = c_p / c_v$ より、$c_v = R / (\gamma - 1)$ である。したがって
+  \begin{equation*}
+    \rho e = \rho c_v T = \frac{\rho R T}{\gamma - 1} = \frac{p}{\gamma - 1}
+    \quad \Longrightarrow \quad
+    p = (\gamma - 1)\rho e = (\gamma - 1)\left(\rho E - \frac{1}{2}\rho|\vect{u}|^2\right)
+  \end{equation*}
+  となる。また音波はエントロピー一定の微小圧力波（$p/\rho^\gamma = \text{const.}$）として伝播するため、その伝播速度（音速）は
+  \begin{equation*}
+    a = \sqrt{\left(\pdv{p}{\rho}\right)_s} = \sqrt{\frac{\gamma p}{\rho}} = \sqrt{\gamma R T}
+  \end{equation*}
+  で与えられる。常温（$T = \SI{300}{K}$）の空気では $a \approx \SI{347}{m/s}$ である。
+\end{derivation}
+
+\subsection{圧縮性粘性流れを支配する3つの無次元数}
+代表長さ $L$、代表流速 $U_\infty$、代表密度 $\rho_\infty$、代表粘性 $\mu_\infty$、代表音速 $a_\infty$ で Navier--Stokes 方程式を無次元化すると、流れの物理的性格を決定づける3つの無次元数が現れる：
+\begin{equation*}
+  \mathrm{Re} = \frac{\rho_\infty U_\infty L}{\mu_\infty}
+  \;\text{（慣性力 / 粘性力）},\qquad
+  \mathrm{Ma} = \frac{U_\infty}{a_\infty}
+  \;\text{（流速 / 音速）},\qquad
+  \mathrm{Pr} = \frac{\mu c_p}{\kappa}
+  \;\text{（運動量拡散 / 熱拡散）}.
+\end{equation*}
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \textbf{レイノルズ数 $\mathrm{Re}$：}$\mathrm{Re}$ が大きいほど粘性の影響は壁面近傍の薄い\textbf{境界層}（厚さ $\delta/L \sim \mathrm{Re}^{-1/2}$［層流］、$\sim \mathrm{Re}^{-1/5}$［乱流］）に押し込められ、やがて層流が不安定化して乱流へ遷移する。
+  \item \textbf{マッハ数 $\mathrm{Ma}$：}密度変化の相対大きさは $\Delta\rho/\rho \sim \mathrm{Ma}^2$ でスケールするため、$\mathrm{Ma} \lesssim 0.3$ では物理的にはほぼ非圧縮に近い。しかし圧縮性方程式で解く限り、系には常に速度 $u$ と $u \pm a$ の波が共存するため、$\mathrm{Ma} \ll 1$ では波速の比 $(u+a)/u = 1 + 1/\mathrm{Ma}$ が極めて大きくなり、数値流束の散逸設計や時間積分の収束性が悪化する（\textbf{音響剛性}）。
+  \item \textbf{プラントル数 $\mathrm{Pr}$：}速度境界層と温度境界層の厚さの比を決める。空気では $\mathrm{Pr} = 0.72 \approx 1$ なので、両境界層の厚さはほぼ同程度となる。
+\end{itemize}
 
 \begin{implnote}[保存変数 \texttt{Conservative} と原始変数 \texttt{Primitive} の分離][programs/include/rans/core/state.hpp, src/core/ideal\_gas.cpp]
   時間発展で更新するのは厳密保存が保証される保存変数 $\vect{Q}$ だが、MUSCL 再構成・数値流束・境界条件・粘性応力の評価には速度 $\vect{u}$・圧力 $p$・温度 $T$・音速 $a$（原始変数 $\vect{q}$）が直接必要になる。
@@ -119,10 +242,18 @@ Primitive IdealGas::to_primitive(const Conservative& Q) const {
 \section{乱流の時間平均：Reynolds 平均から Favre 平均へ}
 
 高レイノルズ数の乱流では、主流スケールの大きな渦から粘性散逸スケールの極めて小さな渦（Kolmogorov スケール $\eta \propto \mathrm{Re}^{-3/4}$）までが3次元非定常に共存する。
-これらをすべて格子で解像する直接数値計算（DNS）は、計算格子点数が $\mathrm{Re}^{9/4}$ に比例して増大するため、実用的な航空・流体機器の設計解析には現実的でない。
+これらをすべて格子で解像する直接数値計算（DNS）は、3次元空間の格子点数が $(L/\eta)^3 \sim \mathrm{Re}^{9/4}$ に比例して増大するため、実用的な航空・流体機器の設計解析には現実的でない（具体的な計算量の見積もりは第3章冒頭で行う）。
 
 そこで工学解析では、瞬時の物理量 $\phi(\vect{x}, t)$ を平均成分と変動成分に分解し、平均場だけを求める\textbf{RANS アプローチ}をとる~\cite{wilcox2006,pope2000}。
-非圧縮性流れでは通常の時間平均（Reynolds 平均）$\phi = \avg{\phi} + \fluc{\phi}$（$\avg{\fluc{\phi}} = 0$）だけで十分だが、圧縮性流れでは密度 $\rho$ も変動する（$\rho = \avg{\rho} + \fluc{\rho}$）。
+非圧縮性流れでは通常の時間平均（\textbf{Reynolds 平均}）
+\begin{equation*}
+  \avg{\phi}(\vect{x}) = \lim_{T \to \infty} \frac{1}{T} \int_0^T \phi(\vect{x}, t)\,\mathrm{d}t,
+  \qquad
+  \phi = \avg{\phi} + \fluc{\phi},
+  \qquad
+  \avg{\fluc{\phi}} = 0
+\end{equation*}
+だけで十分だが、圧縮性流れでは密度 $\rho$ も時間的に変動する（$\rho = \avg{\rho} + \fluc{\rho}$）。
 
 \begin{figure}[htbp]
   \centering
@@ -131,33 +262,36 @@ Primitive IdealGas::to_primitive(const Conservative& Q) const {
   \label{fig:reynolds-favre}
 \end{figure}
 
-もし圧縮性連続の式に単純な Reynolds 平均を適用すると、
+もし圧縮性連続の式~\eqref{eq:ns-diff-mass} に単純な Reynolds 平均を適用すると、積の平均 $\avg{\rho u_j} = \avg{(\avg{\rho}+\fluc{\rho})(\avg{u}_j+\fluc{u}_j)} = \avg{\rho}\avg{u}_j + \avg{\fluc{\rho}\fluc{u}_j}$ より、
 \begin{equation*}
   \pdv{\avg{\rho}}{t} + \pdv{}{x_j}\left(\avg{\rho}\avg{u}_j + \avg{\fluc{\rho}\fluc{u}_j}\right) = 0
 \end{equation*}
-となり、連続の式にすら未知の密度--速度相関 $\avg{\fluc{\rho}\fluc{u}_j}$ が現れ、さらに運動量式には三重相関 $\avg{\fluc{\rho}\fluc{u}_i\fluc{u}_j}$ まで出現して式が著しく煩雑になる。
+となり、連続の式にすら未知の密度--速度相関 $\avg{\fluc{\rho}\fluc{u}_j}$ が現れる。
+さらに運動量式には三重相関 $\avg{\fluc{\rho}\fluc{u}_i\fluc{u}_j}$ まで出現し、モデル化すべき未知項が爆発的に増えてしまう。
 
-この問題を綺麗に解消するのが\textbf{Favre 平均（密度重み付け平均）}である：
+この問題を数学的に極めて綺麗に解消するのが\textbf{Favre 平均（密度重み付け平均）}である：
 \begin{equation}
   \favre{\phi} \equiv \frac{\avg{\rho \phi}}{\avg{\rho}},
   \qquad
   \phi = \favre{\phi} + \ffluc{\phi}.
   \label{eq:favre-def}
 \end{equation}
-ここで注意すべき点は、Favre 変動 $\ffluc{\phi}$ の通常平均 $\avg{\ffluc{\phi}}$ は一般には $0$ でないが、\textbf{密度を掛けた平均 $\avg{\rho \ffluc{\phi}}$ が厳密に $0$ になる}ことである：
+物理的には「体積あたりの平均」ではなく「\textbf{質量あたりの平均}（単位時間にある面を通過する平均質量流束を平均密度で割った実効速度）」と解釈できる。
+ここで重要な恒等式は、Favre 変動 $\ffluc{\phi}$ の通常平均 $\avg{\ffluc{\phi}}$ は一般には $0$ でない（$\avg{\ffluc{\phi}} = -\avg{\fluc{\rho}\fluc{\phi}}/\avg{\rho}$）が、\textbf{密度を掛けた平均 $\avg{\rho \ffluc{\phi}}$ が厳密に $0$ になる}ことである：
 \begin{equation*}
   \avg{\rho \ffluc{\phi}} = \avg{\rho(\phi - \favre{\phi})} = \avg{\rho \phi} - \avg{\rho}\favre{\phi} = 0.
 \end{equation*}
 
-\begin{derivation}[Favre 平均による圧縮性連続の式と運動量式の導出]
-  連続の式~\eqref{eq:ns-diff-mass} の全体に時間平均をとり、$\rho u_j = \rho (\favre{u}_j + \ffluc{u}_j)$ を代入すると、
+\begin{derivation}[Favre 平均による圧縮性連続の式・運動量式・エネルギー式の導出]
+  \textbf{(1) 連続の式：}式~\eqref{eq:ns-diff-mass} の全体に時間平均をとり、$\rho u_j = \rho (\favre{u}_j + \ffluc{u}_j)$ を代入すると、
   \begin{align*}
     \pdv{\avg{\rho}}{t} + \pdv{\avg{\rho u_j}}{x_j}
     &= \pdv{\avg{\rho}}{t} + \pdv{}{x_j}\left(\avg{\rho}\favre{u}_j + \underbrace{\avg{\rho\ffluc{u}_j}}_{=0}\right) \\
     &= \pdv{\avg{\rho}}{t} + \pdv{(\avg{\rho}\favre{u}_j)}{x_j} = 0
   \end{align*}
   となり、非圧縮性や層流と全く同じ形式を保つ。
-  同様に、運動量式の対流項 $\avg{\rho u_i u_j}$ を展開すると、
+
+  \textbf{(2) 運動量式：}対流項 $\avg{\rho u_i u_j}$ を展開すると、
   \begin{align*}
     \avg{\rho u_i u_j}
     &= \avg{\rho (\favre{u}_i + \ffluc{u}_i)(\favre{u}_j + \ffluc{u}_j)} \\
@@ -167,10 +301,22 @@ Primitive IdealGas::to_primitive(const Conservative& Q) const {
        + \avg{\rho\ffluc{u}_i\ffluc{u}_j} \\
     &= \avg{\rho}\favre{u}_i\favre{u}_j + \avg{\rho\ffluc{u}_i\ffluc{u}_j}
   \end{align*}
-  となる。三重相関は一切現れず、未知の乱流輸送項は単一の Favre 平均レイノルズ応力テンソル $\tau_{ij}^R \equiv -\avg{\rho\ffluc{u}_i\ffluc{u}_j}$ に集約される。
-\end{derivation}
+  となる。三重相関は一切現れず、未知の乱流運動量輸送は単一の\textbf{Favre 平均レイノルズ応力テンソル}
+  \begin{equation*}
+    \tau_{ij}^R \equiv -\avg{\rho\ffluc{u}_i\ffluc{u}_j}
+  \end{equation*}
+  に集約される。これを右辺へ移項すれば、見かけの応力が $\avg{\tau}_{ij} + \tau_{ij}^R$ となる。
 
-エネルギー方程式に対しても同様に Favre 平均を施すと、比全エネルギーは $\favre{E} = \favre{e} + \frac{1}{2}\favre{u}_i\favre{u}_i + k$（ここで $k \equiv \frac{1}{2}\avg{\rho\ffluc{u}_i\ffluc{u}_i}/\avg{\rho}$ は乱流運動エネルギー）と分解され、乱流熱流束 $q_{\mathrm{heat}, j}^t \equiv \avg{\rho \ffluc{u}_j \ffluc{h}}$ が現れる。
+  \textbf{(3) エネルギー式：}瞬時の比全エネルギー $E = e + \frac{1}{2}u_i u_i$ に密度を掛けて平均すると、
+  \begin{align*}
+    \avg{\rho E}
+    &= \avg{\rho e} + \frac{1}{2}\avg{\rho(\favre{u}_i + \ffluc{u}_i)(\favre{u}_i + \ffluc{u}_i)} \\
+    &= \avg{\rho}\favre{e} + \frac{1}{2}\avg{\rho}\favre{u}_i\favre{u}_i + \underbrace{\frac{1}{2}\avg{\rho\ffluc{u}_i\ffluc{u}_i}}_{\equiv\,\avg{\rho}k}
+    = \avg{\rho}\favre{E}
+  \end{align*}
+  となり、平均全エネルギーには平均流の運動エネルギーに加えて\textbf{乱流運動エネルギー} $k \equiv \frac{1}{2}\avg{\rho\ffluc{u}_i\ffluc{u}_i}/\avg{\rho}$ が自然に含まれる。
+  対流項 $\avg{\rho H u_j}$ の展開からは平均輸送 $\avg{\rho}\favre{H}\favre{u}_j$ に加え、乱流エンタルピー輸送（乱流熱流束）$q_{\mathrm{heat}, j}^t \equiv \avg{\rho \ffluc{u}_j \ffluc{h}}$ とレイノルズ応力のなす仕事 $-\favre{u}_i \tau_{ij}^R$ が現れる。
+\end{derivation}
 
 \begin{governing}[Favre 平均圧縮性 RANS 方程式][Wilcox (2006), Ch. 5; Blazek (2015), Ch. 2]
   密度・圧力には Reynolds 平均、速度・エネルギー・エンタルピーには Favre 平均を適用すると、圧縮性 RANS 方程式は以下で与えられる：
@@ -181,18 +327,25 @@ Primitive IdealGas::to_primitive(const Conservative& Q) const {
     \pdv{(\avg{\rho}\favre{E})}{t} + \pdv{(\avg{\rho}\favre{H}\favre{u}_j)}{x_j}
       = \pdv{}{x_j}\left[\favre{u}_i\left(\avg{\tau}_{ij} + \tau_{ij}^R\right) - \left(\avg{q}_{\mathrm{heat}, j} + q_{\mathrm{heat}, j}^t\right)\right]. \label{eq:rans-eng}
   \end{gather}
-  （分子拡散・乱流輸送の微小な高次相関項は標準的圧縮性 RANS 近似に従い省略している。）
+  （分子拡散・乱流輸送の微小な高次相関項 $\avg{\tau_{ij}\ffluc{u}_i} - \frac{1}{2}\avg{\rho\ffluc{u}_i\ffluc{u}_i\ffluc{u}_j}$ は、標準的圧縮性 RANS 近似に従い省略している。）
 \end{governing}
 
 \section{閉包問題と Boussinesq の渦粘性仮説}
 
-式~\eqref{eq:rans-mass}--\eqref{eq:rans-eng} には未知のレイノルズ応力テンソル $\tau_{ij}^R = -\avg{\rho\ffluc{u}_i\ffluc{u}_j}$（対称テンソルなので6成分）と乱流熱流束 $q_{\mathrm{heat}, j}^t$ が新たに現れた。
-平均操作によって失われた変動成分の情報を既知の平均量から近似して方程式系を閉じることを\textbf{乱流閉包（turbulence closure）}と呼ぶ。
+式~\eqref{eq:rans-mass}--\eqref{eq:rans-eng} は、層流 Navier--Stokes 方程式と見た目はそっくりだが、未知のレイノルズ応力テンソル $\tau_{ij}^R = -\avg{\rho\ffluc{u}_i\ffluc{u}_j}$（対称テンソルなので独立成分は6個）と乱流熱流束 $q_{\mathrm{heat}, j}^t$（3成分）が新たに現れている。
+平均操作によって失われた変動成分の情報を既知の平均量から近似し、方程式の数と未知数の数を一致させることを\textbf{乱流閉包（turbulence closure）}と呼ぶ。
 
-もっとも広く使われる枠組みが、乱流の渦による運動量混合を分子粘性による拡散とアナロジーで結び付ける\textbf{Boussinesq の渦粘性仮説}である~\cite{wilcox2006}。
+\subsection{レイノルズ応力の物理的意味と Boussinesq 仮説}
+レイノルズ応力 $\tau_{xy}^R = -\avg{\rho \ffluc{u}\ffluc{v}}$ は、本質的には「応力」ではなく\textbf{乱流渦による運動量輸送（乱流混合）}である。
+たとえば壁面境界層のように上側ほど主流速度 $u$ が速い場（$\pdv{\favre{u}}{y} > 0$）を考える。
+下向きに飛び込む渦（$\ffluc{v} < 0$）は上側の速い流体（$\ffluc{u} > 0$）を運んでくるため $\ffluc{u}\ffluc{v} < 0$ となり、上向きに吹き上がる渦（$\ffluc{v} > 0$）は壁側の遅い流体（$\ffluc{u} < 0$）を運ぶためやはり $\ffluc{u}\ffluc{v} < 0$ となる。
+したがって平均値 $-\avg{\rho\ffluc{u}\ffluc{v}} > 0$ となり、平均速度勾配 $\pdv{\favre{u}}{y} > 0$ と同じ符号の「見かけのせん断応力」が生じる。
+
+この現象は「分子の熱運動による層間運動量交換（分子粘性 $\tau_{xy} = \mu \pdv{u}{y}$）」と物理的にそっくりである。
+そこで Boussinesq（1877）は、乱流渦による運動量輸送も平均ひずみ速度テンソルに比例すると仮定した~\cite{wilcox2006}。
 
 \begin{model}[Boussinesq 渦粘性仮説と有効粘性・有効熱伝導率][Wilcox (2006), Ch. 5]
-  レイノルズ応力テンソル $\tau_{ij}^R$ と乱流熱流束 $q_{\mathrm{heat}, j}^t$ を、スカラーの渦粘性係数 $\mu_t \ge 0$ および乱流プラントル数 $\mathrm{Pr}_t = 0.90$ を用いて次のようにモデル化する：
+  レイノルズ応力テンソル $\tau_{ij}^R$ と乱流熱流束 $q_{\mathrm{heat}, j}^t$ を、スカラーの\textbf{渦粘性係数} $\mu_t \ge 0$ および乱流プラントル数 $\mathrm{Pr}_t = 0.90$ を用いて次のようにモデル化する：
   \begin{gather}
     \tau_{ij}^R = \mu_t \left(\pdv{\favre{u}_i}{x_j} + \pdv{\favre{u}_j}{x_i} - \frac{2}{3}\pdv{\favre{u}_k}{x_k}\delta_{ij}\right) - \frac{2}{3}\avg{\rho}k\,\delta_{ij}, \label{eq:boussinesq} \\
     q_{\mathrm{heat}, j}^t = -\kappa_t \pdv{\favre{T}}{x_j},
@@ -209,9 +362,19 @@ Primitive IdealGas::to_primitive(const Conservative& Q) const {
   \end{equation}
 \end{model}
 
-\begin{remark}[式~\eqref{eq:boussinesq} の第2項 $-\frac{2}{3}\avg{\rho}k\,\delta_{ij}$ の扱い]
-  Spalart--Allmaras のような1方程式モデルでは $k$ を解かないため、$-\frac{2}{3}\avg{\rho}k\,\delta_{ij}$ は省略される（あるいは平均静圧 $\avg{p}$ に吸収される）。
-  また、\texttt{RANS\_Solver} の S6 における $k$--$\omega$ SST 実装でも、NASA TMR の標準圧縮性定式化（SSTm）に従い、平均流の粘性流束は式~\eqref{eq:mu-eff} の $\mu_{\mathrm{eff}}, \kappa_{\mathrm{eff}}$ を介して結合している。
+\begin{derivation}[なぜ $-\frac{2}{3}\avg{\rho}k\,\delta_{ij}$ の項が必要なのか（トレースの一致）]
+  式~\eqref{eq:boussinesq} の両辺で対角和（$i = j$ について縮約）をとってみよう。
+  右辺第1項の括弧内は $\left(\pdv{\favre{u}_i}{x_i} + \pdv{\favre{u}_i}{x_i} - \frac{2}{3}\pdv{\favre{u}_k}{x_k}\cdot 3\right) = 0$ と恒等的に消える（偏差テンソルだからである）。
+  一方、左辺の定義から $\tau_{ii}^R = -\avg{\rho\ffluc{u}_i\ffluc{u}_i} = -2\avg{\rho}k$ である。
+  もし $-\frac{2}{3}\avg{\rho}k\,\delta_{ij}$ がなければ、対角和が $0 = -2\avg{\rho}k$ となり矛盾してしまう。
+  この項を補うことで初めて、$\tau_{ii}^R = -\frac{2}{3}\avg{\rho}k\cdot 3 = -2\avg{\rho}k$ という定義と整合する。
+\end{derivation}
+
+\begin{remark}[Boussinesq 仮説の限界と $\frac{2}{3}\avg{\rho}k$ の実務上の扱い]
+  Boussinesq 仮説は「渦粘性 $\mu_t$ が方向に依存しないスカラー量である（等方性渦粘性）」と仮定しているため、強い旋回流・強い流線曲率・角部二次流れ（管路断面の隅の渦）など、レイノルズ応力の非等方性が本質的な流れでは精度が落ちる。
+  それでも、境界層・翼型・剥離を伴う多くの外部・内部流れで圧倒的な計算効率と実用精度を示すため、工業 CFD の標準となっている。
+  なお、Spalart--Allmaras のような1方程式モデルでは $k$ を解かないため式~\eqref{eq:boussinesq} の $-\frac{2}{3}\avg{\rho}k\,\delta_{ij}$ は省略される（あるいは平均静圧 $\avg{p}$ に吸収される）。
+  \texttt{RANS\_Solver} の S6 における $k$--$\omega$ SST 実装でも、NASA TMR の標準圧縮性定式化（SSTm）に従い、平均流の粘性流束は式~\eqref{eq:mu-eff} の $\mu_{\mathrm{eff}}, \kappa_{\mathrm{eff}}$ を介して結合している。
 \end{remark}
 
 \begin{implnote}[有効粘性・有効熱伝導率の合成][programs/src/terms/viscous\_term.cpp]
@@ -220,4 +383,4 @@ Primitive IdealGas::to_primitive(const Conservative& Q) const {
 \end{implnote}
 
 これ以降、記号の煩雑さを避けるため、平均記号 $\avg{\cdot}, \favre{\cdot}$ は明示が必要な場合を除き省略し、単に $\rho, \vect{u}, p, T, E, H$ と表記する。
-次章では、渦粘性係数 $\mu_t$ を具体的に決定するための乱流モデル（SA および $k$--$\omega$ SST）を詳しく解説する。
+次章では、渦粘性係数 $\mu_t$ を具体的に決定するための乱流モデル（SA および $k$--$\omega$ SST）を、物理背景と各項の役割から詳しく解説する。

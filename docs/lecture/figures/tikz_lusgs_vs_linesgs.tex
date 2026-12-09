@@ -1,29 +1,36 @@
 \begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
   % Left: LU-SGS point sweep
-  \node[font=\sffamily\bfseries\small, text=DocInk] at (2.8, 4.1) {(a) 点型 LU-SGS（前進・後退スイープ）};
+  \node[font=\sffamily\bfseries\small, text=DocInk] at (2.8, 4.35) {(a) 点型 LU-SGS（前進・後退スイープ）};
   \foreach \i in {0,1,2,3} {
     \foreach \j in {0,1,2} {
-      \draw[DocRule, thick, fill=DocSoftBg] (0.5+\i*1.15, 0.7+\j*0.95) rectangle (1.65+\i*1.15, 1.65+\j*0.95);
+      \draw[DocRule, thick, fill=DocSoftBg] (0.5+\i*1.15, 0.85+\j*0.98) rectangle (1.65+\i*1.15, 1.83+\j*0.98);
     }
   }
-  % Sweeps
-  \draw[->, very thick, DocNavy] (0.85, 1.0) -- (4.7, 3.2);
-  \node[above, text=DocNavy, font=\sffamily\scriptsize, sloped] at (2.7, 2.25) {前進スイープ $i=0 \to N-1$};
-  \draw[->, very thick, FireBrick!80!black, dashed] (4.7, 2.8) -- (0.85, 0.8);
-  \node[below, text=FireBrick!80!black, font=\sffamily\scriptsize, sloped] at (2.9, 1.75) {後退スイープ $N-1 \to 0$};
-  \node[align=center, text=DocMuted, font=\sffamily\scriptsize] at (2.8, 0.1) {各セルを点（$5\times 5$ スカラ対角）で順次更新\\依存関係が密で並列化しにくく高 AR で停滞};
+  % Sweeps with clean white-backed labels
+  \draw[->, very thick, DocNavy] (0.8, 1.35) -- (4.75, 3.55);
+  \node[fill=white, inner sep=1.5pt, text=DocNavy, font=\sffamily\scriptsize, sloped]
+    at (2.65, 2.75) {前進スイープ $i=0 \to N-1$};
+
+  \draw[->, very thick, FireBrick!80!black, dashed] (4.75, 2.85) -- (0.8, 0.95);
+  \node[fill=white, inner sep=1.5pt, text=FireBrick!80!black, font=\sffamily\scriptsize, sloped]
+    at (2.95, 1.62) {後退スイープ $N-1 \to 0$};
+
+  \node[align=center, text=DocMuted, font=\sffamily\scriptsize]
+    at (2.8, 0.22) {各セルを点（スカラ対角）で順次更新\\依存関係が密で並列化しにくく高 AR で停滞};
 
   % Right: Wall-normal Line-SGS + Red-Black columns
-  \node[font=\sffamily\bfseries\small, text=DocInk] at (10.3, 4.1) {(b) 壁法線 Line-SGS ＋ Red-Black 列並列};
+  \node[font=\sffamily\bfseries\small, text=DocInk] at (10.35, 4.35) {(b) 壁法線 Line-SGS ＋ Red-Black 列並列};
   \foreach \i/\col/\lbl in {0/DocNavyBg/{Red}, 1/DocSoftBg/{Black}, 2/DocNavyBg/{Red}, 3/DocSoftBg/{Black}} {
     \foreach \j in {0,1,2} {
-      \draw[DocSlate, thick, fill=\col] (7.6+\i*1.35, 0.7+\j*0.95) rectangle (8.75+\i*1.35, 1.65+\j*0.95);
+      \draw[DocSlate, thick, fill=\col] (7.6+\i*1.4, 0.85+\j*0.98) rectangle (8.75+\i*1.4, 1.83+\j*0.98);
     }
     % Vertical tridiagonal solve arrow inside each column
-    \draw[<->, very thick, DocNavy] (8.175+\i*1.35, 0.85) -- (8.175+\i*1.35, 3.4);
-    \node[above, text=DocNavy, font=\sffamily\scriptsize] at (8.175+\i*1.35, 3.55) {\lbl};
+    \draw[<->, very thick, DocNavy] (8.175+\i*1.4, 1.00) -- (8.175+\i*1.4, 3.62);
+    \node[above, yshift=2pt, text=DocNavy, font=\sffamily\scriptsize] at (8.175+\i*1.4, 3.78) {\lbl};
   }
   % Wall line at bottom
-  \draw[DocInk, very thick] (7.4, 0.7) -- (13.0, 0.7);
-  \node[align=center, text=DocMuted, font=\sffamily\scriptsize] at (10.3, 0.1) {壁法線の鎖を $5\times 5$ Block-Thomas で一括直接求解\\偶数列（Red）・奇数列（Black）ごとに独立並列実行};
+  \draw[DocInk, very thick] (7.4, 0.85) -- (13.2, 0.85);
+  \node[right, text=DocInk, font=\sffamily\scriptsize] at (13.25, 0.85) {壁面};
+  \node[align=center, text=DocMuted, font=\sffamily\scriptsize]
+    at (10.35, 0.22) {壁法線の鎖を $5\times 5$ Block-Thomas で一括直接求解\\偶数列（Red）・奇数列（Black）ごとに独立並列実行};
 \end{tikzpicture}

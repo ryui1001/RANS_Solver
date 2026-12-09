@@ -1,45 +1,52 @@
 \begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
   % Outer CoupledSolver frame
   \draw[DocRule, thick, dashed, rounded corners=3pt, fill=DocSoftBg!55]
-    (-0.4, -3.5) rectangle (14.4, 2.35);
+    (-0.4, -4.15) rectangle (14.4, 2.55);
   \node[anchor=north west, font=\sffamily\bfseries\footnotesize, text=DocNavy]
-    at (-0.2, 2.25) {\texttt{CoupledSolver}（外側弱連成ループ：平均流 $\leftrightarrow$ 乱流輸送）};
+    at (-0.2, 2.42) {\texttt{CoupledSolver}（外側弱連成ループ：平均流 $\leftrightarrow$ 乱流輸送）};
 
   % Row 1: Mean-flow pipeline
-  \node[draw=DocInk, fill=white, rounded corners=2pt, minimum width=2.1cm, minimum height=1.05cm, align=center]
-    (state) at (1.0, 0.9) {\textbf{状態量変換}\\$Q \to q$\\{\scriptsize\color{DocMuted}\texttt{IdealGas}}};
+  \node[draw=DocInk, fill=white, rounded corners=2pt, minimum width=2.1cm, minimum height=1.1cm, align=center]
+    (state) at (1.0, 1.05) {\textbf{状態量変換}\\$Q \to q$\\{\scriptsize\color{DocMuted}\texttt{IdealGas}}};
 
-  \node[draw=DocSlate, fill=white, rounded corners=2pt, minimum width=2.3cm, minimum height=1.05cm, align=center]
-    (recon) at (3.9, 0.9) {\textbf{勾配・再構成}\\WLSQ / MUSCL\\{\scriptsize\color{DocMuted}\texttt{Reconstructor}}};
+  \node[draw=DocSlate, fill=white, rounded corners=2pt, minimum width=2.3cm, minimum height=1.1cm, align=center]
+    (recon) at (3.9, 1.05) {\textbf{勾配・再構成}\\WLSQ / MUSCL\\{\scriptsize\color{DocMuted}\texttt{Reconstructor}}};
 
-  \node[draw=DocSlate, fill=white, rounded corners=2pt, minimum width=2.3cm, minimum height=1.05cm, align=center]
-    (flux) at (6.9, 0.9) {\textbf{流束・境界評価}\\SLAU + 粘性 + BC\\{\scriptsize\color{DocMuted}\texttt{EquationSystem}}};
+  \node[draw=DocSlate, fill=white, rounded corners=2pt, minimum width=2.3cm, minimum height=1.1cm, align=center]
+    (flux) at (6.9, 1.05) {\textbf{流束・境界評価}\\SLAU + 粘性 + BC\\{\scriptsize\color{DocMuted}\texttt{EquationSystem}}};
 
-  \node[draw=DocNavy, fill=DocNavyBg, thick, rounded corners=2pt, minimum width=2.7cm, minimum height=1.05cm, align=center]
-    (solver) at (10.2, 0.9) {\textbf{線形ソルバー}\\LU-SGS / NK+GMRES\\{\scriptsize\color{DocNavy}\texttt{LineSgsPreconditioner}}};
+  \node[draw=DocNavy, fill=DocNavyBg, thick, rounded corners=2pt, minimum width=2.7cm, minimum height=1.1cm, align=center]
+    (solver) at (10.2, 1.05) {\textbf{線形ソルバー}\\LU-SGS / NK+GMRES\\{\scriptsize\color{DocNavy}\texttt{LineSgsPreconditioner}}};
 
-  \node[draw=DocInk, fill=white, rounded corners=2pt, minimum width=1.8cm, minimum height=1.05cm, align=center]
-    (update) at (13.1, 0.9) {\textbf{平均流更新}\\$Q^{n+1}$\\{\scriptsize\color{DocMuted}$Q^n + \alpha\Delta Q$}};
+  \node[draw=DocInk, fill=white, rounded corners=2pt, minimum width=1.8cm, minimum height=1.1cm, align=center]
+    (update) at (13.1, 1.05) {\textbf{平均流更新}\\$Q^{n+1}$\\{\scriptsize\color{DocMuted}$Q^n + \alpha\Delta Q$}};
 
   % Row 2: Turbulence transport pipeline
-  \node[draw=DocNavy, fill=white, rounded corners=2pt, minimum width=2.7cm, minimum height=1.05cm, align=center]
-    (turb_src) at (3.9, -1.7) {\textbf{乱流源項・拡散係数}\\SA / $k$--$\omega$ SST\\{\scriptsize\color{DocMuted}\texttt{SaModel} / \texttt{SstModel}}};
+  \node[draw=DocNavy, fill=white, rounded corners=2pt, minimum width=2.8cm, minimum height=1.1cm, align=center]
+    (turb_src) at (3.9, -2.05) {\textbf{乱流源項・拡散係数}\\SA / $k$--$\omega$ SST\\{\scriptsize\color{DocMuted}\texttt{SaModel} / \texttt{SstModel}}};
 
-  \node[draw=DocNavy, fill=DocNavyBg, thick, rounded corners=2pt, minimum width=3.1cm, minimum height=1.05cm, align=center]
-    (turb_tr) at (8.3, -1.7) {\textbf{スカラー輸送求解}\\MUSCL + 陰源項 + Line-SGS\\{\scriptsize\color{DocNavy}\texttt{ScalarTransport} / \texttt{ScalarLineSgs}}};
+  \node[draw=DocNavy, fill=DocNavyBg, thick, rounded corners=2pt, minimum width=3.2cm, minimum height=1.1cm, align=center]
+    (turb_tr) at (8.35, -2.05) {\textbf{スカラー輸送求解}\\MUSCL + 陰源項 + Line-SGS\\{\scriptsize\color{DocNavy}\texttt{ScalarTransport} / \texttt{ScalarLineSgs}}};
 
-  \node[draw=DocInk, fill=white, rounded corners=2pt, minimum width=2.3cm, minimum height=1.05cm, align=center]
-    (mut) at (12.6, -1.7) {\textbf{渦粘性更新}\\$\mu_t, \kappa_t$\\{\scriptsize\color{DocMuted}\texttt{TurbField}}};
+  \node[draw=DocInk, fill=white, rounded corners=2pt, minimum width=2.3cm, minimum height=1.1cm, align=center]
+    (mut) at (12.6, -2.05) {\textbf{渦粘性更新}\\$\mu_t, \kappa_t$\\{\scriptsize\color{DocMuted}\texttt{TurbField}}};
 
   % Arrows Row 1
   \draw[->, thick, DocInk] (state) -- (recon);
   \draw[->, thick, DocInk] (recon) -- (flux);
-  \draw[->, thick, DocInk] (flux) -- node[above, font=\sffamily\scriptsize, text=DocMuted] {$R(Q)$} (solver);
-  \draw[->, thick, DocInk] (solver) -- node[above, font=\sffamily\scriptsize, text=DocMuted] {$\Delta Q$} (update);
+  \draw[->, thick, DocInk] (flux) -- node[above, yshift=2pt, font=\sffamily\scriptsize, text=DocMuted] {$R(Q)$} (solver);
+  \draw[->, thick, DocInk] (solver) -- node[above, yshift=2pt, font=\sffamily\scriptsize, text=DocMuted] {$\Delta Q$} (update);
 
-  % Coupling arrows between mean flow and turbulence
-  \draw[->, thick, DocNavy] (update.south) |- (13.1, -0.35) -| node[pos=0.25, above, font=\sffamily\scriptsize, text=DocNavy] {更新済み平均流 $\vect{u}, \rho, \nabla\vect{u}, \Omega$ を凍結供給} (turb_src.north);
+  % Coupling arrows between mean flow and turbulence (well separated)
+  \draw[->, thick, DocNavy] (update.south) -- (13.1, -0.50) -- (3.9, -0.50) -- (turb_src.north);
+  \node[fill=DocSoftBg!55, inner sep=2pt, font=\sffamily\scriptsize, text=DocNavy]
+    at (8.5, -0.50) {更新済み平均流 $\vect{u}, \rho, \nabla\vect{u}, \Omega$ を凍結供給};
+
   \draw[->, thick, DocNavy] (turb_src) -- (turb_tr);
-  \draw[->, thick, DocNavy] (turb_tr) -- node[above, font=\sffamily\scriptsize, text=DocMuted] {$\tilde{\nu}$ / $k,\omega$} (mut);
-  \draw[->, thick, FireBrick!80!black] (mut.south) -- (12.6, -2.95) -| node[pos=0.25, below, font=\sffamily\scriptsize, text=FireBrick!80!black] {更新済み $\mu_t, \kappa_t$ を次反復の \texttt{ViscousTerm} へ反映} (6.9, -2.95) -- (6.9, 0.37);
+  \draw[->, thick, DocNavy] (turb_tr) -- node[above, yshift=2pt, font=\sffamily\scriptsize, text=DocMuted] {$\tilde{\nu}$ / $k,\omega$} (mut);
+
+  % Feedback arrow along bottom & up left of turb_tr
+  \draw[->, thick, FireBrick!80!black] (mut.south) -- (12.6, -3.55) -- (6.15, -3.55) -- (6.15, 0.50) -- (flux.south west);
+  \node[fill=DocSoftBg!55, inner sep=2pt, font=\sffamily\scriptsize, text=FireBrick!80!black]
+    at (9.4, -3.55) {更新済み $\mu_t, \kappa_t$ を次反復の \texttt{ViscousTerm} へ反映};
 \end{tikzpicture}

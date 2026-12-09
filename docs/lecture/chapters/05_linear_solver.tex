@@ -9,11 +9,11 @@
   \label{eq:semi-discrete-ch5}
 \end{equation}
 へ帰着した。定常解を求めることは、非線形連立方程式 $\vect{R}(\vect{Q}) = \vect{0}$ の根を見つけることに等しい。
-本章では、なぜ陽解法だけでは高レイノルズ数乱流計算が現実的に解けないのかを出発点として、\textbf{LU-SGS 法}、\textbf{行列フリー Newton--Krylov（JFNK + GMRES）法}、および高アスペクト比格子での収束を支える\textbf{壁法線 Line-SGS 前処理}の理論と実装を解説する。
+本章では、なぜ陽解法だけでは高レイノルズ数乱流計算が現実的に解けないのかを具体的な数値見積もりから確認したうえで、\textbf{LU-SGS 法}、\textbf{行列フリー Newton--Krylov（JFNK + GMRES）法}、および高アスペクト比格子での収束を支える\textbf{壁法線 Line-SGS 前処理}の理論と実装を解説する。
 
 \section{高アスペクト比格子における CFL 制約と陰解法の必要性}
 
-時間微分を陽的 Runge--Kutta 法（たとえば \texttt{SspRk2Integrator} の 2 段 SSP-RK2）で進める場合、数値安定性のために各セルの時間刻み $\Delta t_i$ は\textbf{CFL 条件}と粘性拡散条件で厳しく制限される~\cite{blazek2015}：
+時間微分を陽的 Runge--Kutta 法（たとえば \texttt{SspRk2Integrator} の 2 段 SSP-RK2）で進める場合、物理的な情報伝播領域（依存領域）が数値ステンシルを超えないように、各セルの時間刻み $\Delta t_i$ は\textbf{CFL 条件}と粘性拡散条件で厳しく制限される~\cite{blazek2015}：
 \begin{equation}
   \Delta t_i = \mathrm{CFL} \cdot \frac{V_i}{\sum_{f \in \mathcal{F}(i)} \left(\lambda_{c,f} + \lambda_{v,f}\right)},
   \qquad
@@ -23,6 +23,7 @@
   \label{eq:local-dt}
 \end{equation}
 ここで $\lambda_{c,f}, \lambda_{v,f}$ は面 $f$ の対流・拡散スペクトル半径であり、\texttt{TimeTerm} がセルごとの\textbf{局所時間刻み（Local Time Stepping）}として算出する。
+定常解だけを求める場合、すべてのセルで同じ物理時間刻み $\Delta t_{\min}$ を使う必要はなく、各セルが許容できる最大の $\Delta t_i$ で進めることで粗い遠方セルの情報伝達を劇的に速められる（定常状態 $\vect{R}_i = \vect{0}$ では $\Delta t_i$ の違いは解に一切影響しない）。
 
 \begin{figure}[htbp]
   \centering
@@ -31,22 +32,38 @@
   \label{fig:high-ar-cfl}
 \end{figure}
 
-第3章で見たように、壁解像 RANS 格子では $y^+ \lesssim 1$ を満たすため壁面第1セルの高さが $\Delta y_{\min} \sim \num{1e-6}\;\mathrm{m}$ となる（図~\ref{fig:high-ar-cfl}）。
-陽解法では $\mathrm{CFL} \lesssim 1$ に縛られるため、主流方向に計算領域を1回通り抜けるだけでも数百万ステップ以上が必要になり、実用にならない。
+\begin{derivation}[陽解法が乱流境界層で破綻する具体的オーダー見積もり]
+  代表長さ $L = \SI{1}{m}$ の平板上を主流速度 $U_\infty = \SI{70}{m/s}$（$M = 0.2,\; a \approx \SI{350}{m/s}$）で流れる高レイノルズ数乱流境界層を考える。
+  第3章で見たように、壁解像 RANS では第1セル中心を $y^+ \le 1$ に置く必要があり、壁面第1セル高さは $\Delta y_1 \approx \SI{1e-6}{m}$ 程度になる（図~\ref{fig:high-ar-cfl}）。
+  このとき陽解法（$\mathrm{CFL} = 1$）が許す音響時間刻みは、
+  \begin{equation*}
+    \Delta t_{\mathrm{exp}} \approx \frac{\Delta y_1}{a} \approx \frac{\SI{1e-6}{m}}{\SI{350}{m/s}} \approx \SI{2.9e-9}{s}
+  \end{equation*}
+  である。一方、主流が平板全長 $L = \SI{1}{m}$ を1回通過する物理時間（flow-through time）は $T_{\mathrm{flow}} = L / U_\infty \approx \SI{1.4e-2}{s}$ なので、わずか1通過だけでも
+  \begin{equation*}
+    \frac{T_{\mathrm{flow}}}{\Delta t_{\mathrm{exp}}} \approx \frac{\SI{1.4e-2}{s}}{\SI{2.9e-9}{s}} \approx 5 \times 10^6\;\text{ステップ}
+  \end{equation*}
+  もの反復が必要になってしまう。さらに分子粘性・渦粘性の拡散安定条件 $\Delta t_{\mathrm{visc}} \le \Delta y_1^2 / (2\nu_{\mathrm{eff}})$ は格子幅の2乗に比例して厳しくなる。
+  これが、定常 RANS ソルバーで$\mathrm{CFL} \gg 1$（数十〜数万）を許容できる\textbf{陰解法}が不可欠な理由である。
+\end{derivation}
 
-そこで時間微分を\textbf{後退 Euler 陰解法}で離散化し、$\vect{R}(\vect{Q}^{n+1})$ を現在状態 $\vect{Q}^n$ の周りで1次 Taylor 展開（線形化）する：
+そこで時間微分を\textbf{後退 Euler 陰解法}で離散化し、未知の次ステップ残差 $\vect{R}(\vect{Q}^{n+1})$ を現在状態 $\vect{Q}^n$ の周りで1次 Taylor 展開（線形化）する：
 \begin{derivation}[後退 Euler 陰解法から線形システム $A\Delta\vect{Q} = -\vect{R}$ への線形化]
-  後退 Euler 法の離散式に $\Delta\vect{Q} \equiv \vect{Q}^{n+1} - \vect{Q}^n$ を導入し、$\vect{R}(\vect{Q}^{n+1}) \approx \vect{R}(\vect{Q}^n) + \pdv{\vect{R}}{\vect{Q}}\Delta\vect{Q}$ と線形化すると、
+  後退 Euler 法の離散式に増分 $\Delta\vect{Q} \equiv \vect{Q}^{n+1} - \vect{Q}^n$ を導入し、$\vect{R}(\vect{Q}^{n+1}) \approx \vect{R}(\vect{Q}^n) + \pdv{\vect{R}}{\vect{Q}}\Delta\vect{Q}$ と線形化すると、
   \begin{align*}
     \frac{V}{\Delta t}\Delta\vect{Q} + \vect{R}(\vect{Q}^n) + \left.\pdv{\vect{R}}{\vect{Q}}\right|_{\vect{Q}^n}\Delta\vect{Q} &= \vect{0} \\
     \Longrightarrow\qquad
     \underbrace{\left(\frac{V}{\Delta t}I + \pdv{\vect{R}}{\vect{Q}}\right)}_{A}\Delta\vect{Q} &= -\vect{R}(\vect{Q}^n)
   \end{align*}
-  を得る。$\Delta t \to \infty$（$\mathrm{CFL} \to \infty$）の極限では、これは非線形方程式 $\vect{R}(\vect{Q}) = \vect{0}$ に対する\textbf{Newton 法}そのものになる。
-  逆に初期段階では有限の $\Delta t$（擬似時間項 $\frac{V}{\Delta t}I$）を残して対角優位性を強め、残差が下がるにつれて $\mathrm{CFL}$ を拡大していく手法を\textbf{擬似時間継続法（PTC：Pseudo-Transient Continuation）}と呼ぶ。
+  を得る。ここで2つの極限の振る舞いに注目しよう：
+  \begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+    \item $\Delta t \to \infty$（$\mathrm{CFL} \to \infty$）の極限では左辺の擬似時間項 $\frac{V}{\Delta t}I$ が消え、非線形方程式 $\vect{R}(\vect{Q}) = \vect{0}$ に対する\textbf{Newton 法}（解の近傍で2次収束）そのものになる。
+    \item 計算初期の一様場のように解から遠く離れた段階では、有限の $\Delta t$ を残すことで対角成分 $\frac{V}{\Delta t}I$ が行列 $A$ の対角優位性と正則性を保ち、非線形発散を防ぐ。
+  \end{itemize}
+  このように初期は小さい $\mathrm{CFL}$ で安全に進め、残差が下がるにつれて $\mathrm{CFL}$ を拡大し Newton 法へ滑らかに移行する戦略を\textbf{擬似時間継続法（PTC：Pseudo-Transient Continuation）}と呼ぶ。
 \end{derivation}
 
-\section{LU-SGS 法——対角近似と前進・後退スイープ}
+\section{LU-SGS 法——スカラー対角近似と前進・後退スイープ}
 
 線形システム $A \Delta\vect{Q} = -\vect{R}$ を最も少ないメモリで近似求解する古典的手法が、Yoon と Jameson~\cite{yoon1988} による \textbf{LU-SGS（Lower-Upper Symmetric Gauss--Seidel）法}である。
 
@@ -55,12 +72,27 @@
   (L + D)\, D^{-1}\, (D + U)\,\Delta\vect{Q} = -\vect{R}(\vect{Q}^n).
   \label{eq:lusgs-factor}
 \end{equation}
-LU-SGS の最大の工夫は、数値流束のヤコビアンを Rusanov 型のスペクトル半径で近似し、\textbf{対角ブロック $D_i$ をスカラー倍の単位行列 $d_i I_5$ にしてしまう}点にある：
-\begin{equation}
-  d_i = \frac{V_i}{\Delta t_i} + \sum_{f \in \mathcal{F}(i)} \left(\frac{\omega_{\mathrm{rel}}}{2}\lambda_{c,f} + \lambda_{v,f}\right).
-  \label{eq:lusgs-diag}
-\end{equation}
-これにより $5\times 5$ の逆行列計算が不要になり、式~\eqref{eq:lusgs-factor} は次の2回のスイープだけで解ける（$\Delta\vect{Q}^*$ は中間解）：
+左辺を展開すると $(L+D)D^{-1}(D+U) = L + D + U + L D^{-1} U = A + L D^{-1} U$ となり、真の行列 $A$ との差は $L D^{-1} U = O(\Delta t^2)$ の近似誤差のみである。定常状態に近づくと $\Delta\vect{Q} \to \vect{0}$ なので、この近似因数分解誤差は定常解の精度には一切影響しない。
+
+\begin{derivation}[なぜ LU-SGS では $5\times 5$ の逆行列計算が一切不要になるのか]
+  各面 $f$ の非粘性流束ヤコビアン $A_f = \pdv{(\vect{F}_c\cdot\vect{n}_f)}{\vect{Q}} A_f$ を、Rusanov（Lax--Friedrichs）型の正負分離
+  \begin{equation*}
+    A_f^{\pm} = \frac{1}{2}\left(A_f \pm \omega_{\mathrm{rel}}\,\lambda_{c,f}\,I_5\right)
+  \end{equation*}
+  で近似する（$\omega_{\mathrm{rel}} \ge 1$ は過緩和係数、通常 $1.0\text{--}1.2$）。
+  セル $i$ の対角ブロック $D_i$ には、セルを囲むすべての面 $f \in \mathcal{F}(i)$ の外向き成分 $A_f^+$ が集まる：
+  \begin{equation*}
+    D_i = \frac{V_i}{\Delta t_i} I_5 + \sum_{f \in \mathcal{F}(i)} \left[\frac{1}{2}\left(A_f + \omega_{\mathrm{rel}}\lambda_{c,f} I_5\right) + \lambda_{v,f} I_5\right].
+  \end{equation*}
+  ここで $A_f$ はセル $i$ の同じ状態 $\vect{Q}_i$ で評価された流束ヤコビアンと面面積ベクトル $\vect{n}_f A_f$ の内積なので、第4章で述べた\textbf{幾何閉合則 $\sum_{f \in \mathcal{F}(i)} \vect{n}_f A_f = \vect{0}$} により、行列部分 $\sum_{f \in \mathcal{F}(i)} A_f$ が恒等的にゼロとして消滅する！
+  その結果、対角ブロック $D_i$ は\textbf{単なるスカラー倍の単位行列 $d_i I_5$} へ劇的に簡約される：
+  \begin{equation}
+    d_i = \frac{V_i}{\Delta t_i} + \sum_{f \in \mathcal{F}(i)} \left(\frac{\omega_{\mathrm{rel}}}{2}\lambda_{c,f} + \lambda_{v,f}\right).
+    \label{eq:lusgs-diag}
+  \end{equation}
+\end{derivation}
+
+対角ブロックがスカラー $d_i$ になったことで $5\times 5$ の逆行列計算が完全に不要になり、式~\eqref{eq:lusgs-factor} は次の2回のスイープ（前進・後退代入）だけで解ける（$\Delta\vect{Q}^*$ は中間解）：
 \begin{gather}
   \text{前進スイープ（$i = 0 \to N_{\mathrm{cell}}-1$）：}\qquad
   \Delta\vect{Q}_i^* = \frac{1}{d_i}\left[-\vect{R}_i - \sum_{j \in \mathcal{N}_L(i)} \vect{\delta F}_{ij}(\Delta\vect{Q}_j^*)\right],
@@ -69,11 +101,11 @@ LU-SGS の最大の工夫は、数値流束のヤコビアンを Rusanov 型の�
   \Delta\vect{Q}_i = \Delta\vect{Q}_i^* - \frac{1}{d_i}\sum_{j \in \mathcal{N}_U(i)} \vect{\delta F}_{ij}(\Delta\vect{Q}_j).
   \label{eq:lusgs-bwd}
 \end{gather}
-ここで $\mathcal{N}_L(i) = \{j \in \mathcal{N}(i) \mid j < i\}$、$\mathcal{N}_U(i) = \{j \in \mathcal{N}(i) \mid j > i\}$ であり、非対角の流束増分 $\vect{\delta F}_{ij}(\Delta\vect{Q}_j)$ は解析的 Euler ヤコビアン・ベクトル積 $A_c(\vect{Q}_j)\Delta\vect{Q}_j \cdot \Delta\vect{S}_f$ から行列を組まずに直接計算する。
+ここで $\mathcal{N}_L(i) = \{j \in \mathcal{N}(i) \mid j < i\}$、$\mathcal{N}_U(i) = \{j \in \mathcal{N}(i) \mid j > i\}$ であり、非対角の流束増分 $\vect{\delta F}_{ij}(\Delta\vect{Q}_j)$ は解析的 Euler ヤコビアン・ベクトル積 $A_c(\vect{Q}_j)\Delta\vect{Q}_j \cdot \Delta\vect{S}_f$（または差分 $\vect{F}_c(\vect{Q}_j+\Delta\vect{Q}_j)-\vect{F}_c(\vect{Q}_j)$）から行列を一切組まずに直接計算する。
 
 \begin{remark}[なぜ LU-SGS 単独は高アスペクト比境界層で頭打ちになるのか]
-  LU-SGS はメモリ消費が小さく初期段階の頑健性に優れるため、\texttt{RANS\_Solver} でも Newton 法の予備進行（ウォームスタート）として不可欠である。
-  しかし、1ステップあたりの情報伝達距離が限られる点緩和であり、さらに $D_i$ をスカラー近似しているため、図~\ref{fig:high-ar-cfl} のような高アスペクト比格子（壁法線方向に数百セルが強く結合している場）では収束が極端に遅くなる。
+  LU-SGS はメモリ消費が極めて小さく初期段階の頑健性に優れるため、\texttt{RANS\_Solver} でも Newton 法の予備進行（ウォームスタート）として不可欠である。
+  しかし、(1) 1ステップあたりの情報伝達距離が限られる点緩和であること、(2) 非対角を1次精度スペクトル半径で荒く近似し対角をスカラー化しているため、図~\ref{fig:high-ar-cfl} のような高アスペクト比格子（壁法線方向に数百セルが強く結合している場）では真のヤコビアンとの乖離が大きく収束が極端に遅くなること、の2点から、残差を機械精度近くまで落とすのは困難である。
   実際に \texttt{RANS\_Solver} の平板検証（$64\times 48$）でも、LU-SGS 単独は 2000 ステップ後に残差比 $0.48\text{--}0.77$ で頭打ちとなった（図~\ref{fig:solver-convergence}）。
 \end{remark}
 
@@ -83,10 +115,10 @@ LU-SGS の最大の工夫は、数値流束のヤコビアンを Rusanov 型の�
 
 \subsection{行列フリー方向微分（JFNK）の考え方}
 
-2次精度の MUSCL 再構成・制限関数・SLAU 流束・非直交粘性補正を含む厳密ヤコビアン行列 $J = \pdv{\vect{R}}{\vect{Q}}$ を解析的に組み立てて記憶しようとすると、ステンシルが広くなり実装もメモリ消費も膨大になる。
-一方、GMRES のような Krylov 部分空間法は、行列 $J$ の各成分そのものを必要とせず、\textbf{任意のベクトル $\vect{v}$ に対する積 $J\vect{v}$ さえ評価できれば動作する}。
+2次精度の MUSCL 再構成・制限関数・SLAU 流束・非直交粘性補正を含む厳密ヤコビアン行列 $J = \pdv{\vect{R}}{\vect{Q}}$ を解析的に組み立てて記憶しようとすると、隣接のさらに隣接（2nd neighbor）まで非ゼロブロックが広がるため、実装が極めて複雑になりメモリ消費も膨大になる。
+一方、GMRES のような Krylov 部分空間法は、行列 $J$ の各成分そのものを必要とせず、\textbf{任意のベクトル $\vect{v}$ に対する行列ベクトル積 $J\vect{v}$ さえ評価できれば動作する}。
 
-JFNK では、この積を有限差分の方向微分で直接近似する：
+JFNK では、この積を Gateaux 方向微分の有限差分で直接近似する：
 \begin{equation}
   J\vect{v} = \left.\pdv{\vect{R}}{\vect{Q}}\right|_{\vect{Q}^n}\vect{v}
   \approx \frac{\vect{R}(\vect{Q}^n + \varepsilon\,\vect{v}) - \vect{R}(\vect{Q}^n)}{\varepsilon},
@@ -94,11 +126,33 @@ JFNK では、この積を有限差分の方向微分で直接近似する：
   \varepsilon = \frac{\sqrt{\epsilon_{\mathrm{mach}}}}{\|\vect{v}\|_2}\max\!\left(\|\vect{Q}^n\|_2,\; 1\right).
   \label{eq:jfnk-fd}
 \end{equation}
-つまり、既存の残差評価関数 \texttt{EquationSystem::evaluate\_residual\_only()} を1回呼ぶだけで、厳密な2次精度離散化（SLAU + MUSCL + 粘性）のヤコビアン作用を完全に反映できる。
+ここで摂動幅 $\varepsilon$ に計算機イプシロンの平方根 $\sqrt{\epsilon_{\mathrm{mach}}} \approx \num{1.5e-8}$（倍精度）を選ぶ理由は、前進差分の打ち切り誤差 $O(\varepsilon)$ と桁落ち丸め誤差 $O(\epsilon_{\mathrm{mach}}/\varepsilon)$ のバランスが最小になる最適点だからである。
+この仕組みにより、既存の残差評価関数 \texttt{EquationSystem::evaluate\_residual\_only()} を1回呼ぶだけで、厳密な2次精度離散化（SLAU + MUSCL + 粘性）のヤコビアン作用を完全に反映できる。
 
-\subsection{右前処理付き GMRES と CGS2 再直交化}
+\subsection{右前処理付き GMRES・Arnoldi 法・Eisenstat--Walker 則}
 
-Krylov 部分空間 $\mathcal{K}_m(A M^{-1}, \vect{r}_0) = \mathrm{span}\{\vect{r}_0, (AM^{-1})\vect{r}_0, \dots, (AM^{-1})^{m-1}\vect{r}_0\}$ 上で残差ノルム $\| \vect{b} - A M^{-1}\vect{y} \|_2$ を最小化する反復法が右前処理付き GMRES である~\cite{saad1986}（最終解は $\Delta\vect{Q} = M^{-1}\vect{y}$）。
+GMRES（Generalized Minimal Residual）法は、前処理済み線形系 $(A M^{-1})\vect{y} = -\vect{R}(\vect{Q}^n)$（ここで $\Delta\vect{Q} = M^{-1}\vect{y}$）の解を、$m$ 次元の Krylov 部分空間
+\begin{equation*}
+  \mathcal{K}_m(A M^{-1}, \vect{r}_0) = \mathrm{span}\left\{\vect{r}_0,\; (AM^{-1})\vect{r}_0,\; \dots,\; (AM^{-1})^{m-1}\vect{r}_0\right\}
+\end{equation*}
+の中から残差ノルム $\|\vect{r}_0 - A M^{-1}\vect{y}\|_2$ が最小になるように選ぶ最適反復法である~\cite{saad1986}。
+
+\begin{derivation}[Arnoldi 直交化による巨大連立系の小型最小二乗問題への圧縮]
+  Arnoldi 過程は、Krylov 空間の正規直交基底 $V_m = [\vect{v}_1, \dots, \vect{v}_m]$（$\vect{v}_1 = \vect{r}_0/\beta,\; \beta = \|\vect{r}_0\|_2$）を Gram--Schmidt 直交化で逐次構成し、行列関係
+  \begin{equation*}
+    (A M^{-1}) V_m = V_{m+1} \bar{H}_m
+  \end{equation*}
+  を組み立てる（$\bar{H}_m$ は $(m+1)\times m$ の上 Hessenberg 行列）。
+  解を $\vect{y} = V_m \vect{c}$ と置くと、$V_{m+1}$ の列が正規直交であることからノルムが保たれ、
+  \begin{equation*}
+    \|\vect{r}_0 - A M^{-1} V_m \vect{c}\|_2
+    = \|V_{m+1}(\beta\vect{e}_1 - \bar{H}_m\vect{c})\|_2
+    = \|\beta\vect{e}_1 - \bar{H}_m\vect{c}\|_2
+  \end{equation*}
+  となる。すなわち、未知数 $5 N_{\mathrm{cell}} \sim 10^6$ 個の巨大な連立方程式が、わずか $m \sim 80\text{--}120$ 次元の小型最小二乗問題へ圧縮され、Givens 回転によって各反復で $O(m)$ コストで厳密に最小化できる。
+  また\textbf{右前処理}を採用する理由は、最小化される残差が前処理後の歪んだ残差ではなく真の線形残差 $\|\vect{R} + A\Delta\vect{Q}\|_2$ そのものに一致するため、外側 Newton 反復の収束判定と厳密に整合するからである。
+\end{derivation}
+
 内側線形求解の許容誤差 $\eta_n$ を最初から厳しくしすぎると、まだ解が遠い段階で無駄な GMRES 反復を費やす（oversolving）。そのため、外側残差の減り方に応じて $\eta_n$ を自動調整する \textbf{Eisenstat--Walker 則}~\cite{eisenstat1996}と、CFL 数を残差比の逆数に比例させて拡大する \textbf{SER（Switched Evolution Relaxation）則}を併用する：
 \begin{equation}
   \mathrm{CFL}^{n+1} = \min\!\left(\mathrm{CFL}_{\max},\; \mathrm{CFL}^n \cdot \frac{\|\vect{R}(\vect{Q}^{n-1})\|_2}{\|\vect{R}(\vect{Q}^n)\|_2}\right).
@@ -120,9 +174,12 @@ Krylov 部分空間 $\mathcal{K}_m(A M^{-1}, \vect{r}_0) = \mathrm{span}\{\vect{
 
 \section{壁法線 Line-SGS 前処理と非構造格子での鎖検出}
 
-JFNK + GMRES の成否は、右前処理 $M^{-1}$ が「高アスペクト比格子の硬いモードをどれだけ的確に打ち消せるか」で決まる。
-壁近傍の極薄セル（図~\ref{fig:high-ar-cfl}）では、壁法線方向の隣接セル同士の結合係数が主流方向より数桁大きい。
+JFNK + GMRES の成否は、右前処理 $M^{-1}$ が「高アスペクト比格子の硬いモードをどれだけ的確に打ち消せるか（つまり $AM^{-1} \approx I$ にどれだけ近づけられるか）」で決まる。
+壁近傍の極薄セル（図~\ref{fig:high-ar-cfl}）では、壁法線方向の隣接セル同士の結合係数が主流方向より $10^3\text{--}10^4$ 倍も大きい。
+点緩和（Block-Jacobi や LU-SGS）では情報が1回に1セルしか進まないため、壁面から境界層外縁まで情報を伝えるのに膨大な反復を要する。
+
 そこで、\textbf{壁法線方向に連なるセル1列をまとめて $5\times 5$ ブロック三重対角連立方程式として直接解く（Block-Thomas 法）}前処理が \textbf{Line-SGS 前処理}（\texttt{LineSgsPreconditioner}）である（図~\ref{fig:lusgs-vs-linesgs}）。
+列全体を一括で直接解くことで、1回の前処理適用で壁面から境界層外縁まで瞬時に情報が伝達し、アスペクト比に起因する剛性が劇的に解消される。
 
 \begin{figure}[htbp]
   \centering
@@ -137,7 +194,7 @@ JFNK + GMRES の成否は、右前処理 $M^{-1}$ が「高アスペクト比格
   \label{eq:block-tridiag}
 \end{equation}
 と書ける。ここで $D_k, L_k, U_k$ は1次精度近似ヤコビアン（解析的 Euler ヤコビアン＋粘性拡散対角・非対角）の $5\times 5$ ブロックである。
-これを Block-Thomas 法（ブロック LU 分解）で前処理構築時に分解しておけば、GMRES の各反復では前進・後退代入だけで $O(m)$ コストで厳密に列全体を解ける。
+これを Block-Thomas 法（ブロック LU 分解：$\widetilde{D}_0 = D_0,\; \widetilde{D}_k = D_k - L_k \widetilde{D}_{k-1}^{-1} U_{k-1}$）で前処理構築時に分解しておけば、GMRES の各反復では前進・後退代入だけで $O(m)$ コストで厳密に列全体を解ける。
 
 \begin{codeblock}[language=C++]{$5\times 5$ Block-Thomas 法による壁法線 1 列の求解（本質抜粋）}
 // 構築時: 各列 k = 0..m-1 のブロック LU 分解 (M5 は 5x5 行列)
