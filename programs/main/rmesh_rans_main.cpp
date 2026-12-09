@@ -352,6 +352,8 @@ int main(int argc, char** argv) {
   int transport_steps = 40;
   double turb_cfl = 5.0;
   double sa_ratio = 3.0;
+  long long report_every = 0;
+  bool verbose = false;
   std::map<std::string, std::string> bc_overrides;
 
   for (int i = 1; i < argc; ++i) {
@@ -383,6 +385,8 @@ int main(int argc, char** argv) {
     else if (arg == "--transport-steps") transport_steps = std::stoi(next("--transport-steps"));
     else if (arg == "--turb-cfl") turb_cfl = std::stod(next("--turb-cfl"));
     else if (arg == "--sa-ratio") sa_ratio = std::stod(next("--sa-ratio"));
+    else if (arg == "--report-every") report_every = std::stoll(next("--report-every"));
+    else if (arg == "--verbose") verbose = true;
     else if (arg == "--out") out_json = next("--out");
     else if (arg == "--wall-csv") wall_csv = next("--wall-csv");
     else if (arg == "--init-solution") init_solution_path = next("--init-solution");
@@ -630,9 +634,25 @@ int main(int argc, char** argv) {
   outer.transport_spec.cfl = turb_cfl;
   outer.transport_spec.line_implicit = true;
   outer.transport_spec.line_implicit_sweeps = 2;
+  outer.residual_probe = verbose;
 
-  const CoupledReport rep =
-      coupled.run(states, turb, {.max_steps = steps, .residual_tol = 1e-8}, outer);
+  const double mean_res_start = solver.evaluate_residual_l2(states);
+  const CoupledReport rep = coupled.run(
+      states, turb,
+      {.max_steps = steps, .residual_tol = 1e-8, .report_every = report_every}, outer);
+  const double mean_res_end = solver.evaluate_residual_l2(states);
+  if (verbose) {
+    for (const auto& pr : rep.residual_probes) {
+      std::cerr << "  outer=" << pr.iteration << " before_mean=" << pr.before_mean
+                << " after_mean=" << pr.after_mean
+                << " after_turb=" << pr.after_transport << "\n";
+    }
+  }
+  if (rep.mean_flow.aborted) {
+    std::cerr << "rmesh_rans_main: WARNING mean flow aborted at step " << rep.mean_flow.abort_step
+              << " cell=" << rep.mean_flow.abort_cell << " detail=" << rep.mean_flow.abort_detail
+              << "\n";
+  }
 
   const ViscousTerm* viscous = solver.equation().viscous();
   double mut_ratio_max = 0.0;
@@ -650,8 +670,7 @@ int main(int argc, char** argv) {
             << "rmesh_rans_main: mesh=" << mesh_path << " cells=" << mesh.n_cells
             << " turb=" << turb_mode << " mean_solver=" << mean_solver
             << " outer=" << rep.outer_iterations
-            << " mean_res=" << rep.mean_flow.initial_residual_l2 << "->"
-            << rep.mean_flow.final_residual_l2
+            << " mean_res=" << mean_res_start << "->" << mean_res_end
             << " CL=" << fs_out.cl << " CD=" << fs_out.cd
             << " CDp=" << fs_out.cd_p << " CDv=" << fs_out.cd_v
             << " y+_avg=" << fs_out.yplus_avg
@@ -675,8 +694,8 @@ int main(int argc, char** argv) {
        << ",\"s_ref\":" << s_ref
        << ",\"outer_iterations\":" << rep.outer_iterations
        << ",\"converged\":" << (rep.converged ? "true" : "false")
-       << ",\"mean_initial_res\":" << rep.mean_flow.initial_residual_l2
-       << ",\"mean_final_res\":" << rep.mean_flow.final_residual_l2
+       << ",\"mean_initial_res\":" << mean_res_start
+       << ",\"mean_final_res\":" << mean_res_end
        << ",\"CL\":" << fs_out.cl << ",\"CD\":" << fs_out.cd
        << ",\"CDp\":" << fs_out.cd_p << ",\"CDv\":" << fs_out.cd_v
        << ",\"yplus_min\":" << fs_out.yplus_min << ",\"yplus_avg\":" << fs_out.yplus_avg
