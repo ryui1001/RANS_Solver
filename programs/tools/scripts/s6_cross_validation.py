@@ -390,8 +390,10 @@ def main() -> None:
             ("sa", "FlatPlate/SA/cf_convergence.dat", "FlatPlate/SA/drag_convergence.dat", "yplus_max_sa"),
             ("sst", "FlatPlate/SST/cf_convergence_sstv.dat", "FlatPlate/SST/drag_convergence_sstv.dat", "yplus_max_sst"),
         ):
+            has_0lev = (fp3_dir / f"{m}_0levdn.json").exists() and (fp3_dir / f"{m}_0levdn_wall.csv").exists()
+            lv_seq = ("2levdn", "1levdn", "0levdn") if has_0lev else ("3levdn", "2levdn", "1levdn")
             levs = {}
-            for lv in ("3levdn", "2levdn", "1levdn"):
+            for lv in lv_seq:
                 jd = json.loads((fp3_dir / f"{m}_{lv}.json").read_text(encoding="utf-8"))
                 cf97 = interp_cf_at_x(fp3_dir / f"{m}_{lv}_wall.csv")
                 levs[lv] = {
@@ -401,7 +403,8 @@ def main() -> None:
                     "yplus_avg": jd["yplus_avg"],
                     "yplus_max": jd["yplus_max"],
                 }
-            fine = levs["1levdn"]
+            lv_c, lv_m, lv_f = lv_seq
+            fine = levs[lv_f]
             n_fine = fine["cells"]
             cf_refs = load_scalar_tmr_ref(args.datasets_dir / "flatplate2d" / cf_dat, n_fine)
             cd_refs = load_scalar_tmr_ref(args.datasets_dir / "flatplate2d" / cd_dat, n_fine)
@@ -417,14 +420,15 @@ def main() -> None:
             fp_ok = fp_ok and m_ok
             fp_m[m] = {
                 "levels": levs,
-                "tmr_ref_52224": {"Cf_097": cf_refs, "CD": cd_refs},
+                f"tmr_ref_{n_fine}": {"Cf_097": cf_refs, "CD": cd_refs},
                 "rel_err_vs_tmr_mid": {"Cf_097": round(cf_err, 6), "CD": round(cd_err, 6)},
-                "richardson_CD": richardson_3lev(levs["3levdn"]["CD"], levs["2levdn"]["CD"], fine["CD"]),
-                "richardson_Cf_097": richardson_3lev(levs["3levdn"]["Cf_097"], levs["2levdn"]["Cf_097"], fine["Cf_097"]),
+                "richardson_CD": richardson_3lev(levs[lv_c]["CD"], levs[lv_m]["CD"], fine["CD"]),
+                "richardson_Cf_097": richardson_3lev(levs[lv_c]["Cf_097"], levs[lv_m]["Cf_097"], fine["Cf_097"]),
                 "pass": m_ok,
             }
+            tag = f"{n_fine // 1000}k"
             fp_notes.append(
-                f"{m.upper()}(52k): Cf={fine['Cf_097']:.6f}({cf_err*100:.2f}%), "
+                f"{m.upper()}({tag}): Cf={fine['Cf_097']:.6f}({cf_err*100:.2f}%), "
                 f"CD={fine['CD']:.6f}({cd_err*100:.2f}%), y+_max={fine['yplus_max']:.3f}<={yp_tol} [{'PASS' if m_ok else 'FAIL'}]"
             )
         cross["cases"]["flatplate2d_3lev"] = fp_m
