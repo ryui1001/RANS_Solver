@@ -104,8 +104,8 @@ class MusclReconstructor final : public Reconstructor {
   const Mesh* cached_mesh_ = nullptr;
   long long cached_cells_ = -1;
   long long cached_int_faces_ = -1;
-  // 幾何ステンシルは共通部品 build_ls_stencils の出力（Task 5・重複実装の解消）。
-  std::vector<LsStencil> grad_stencils_;
+  // 幾何ステンシルは共通部品 build_ls_stencils_csr の出力（平坦 CSR 配列）。
+  LsStencilCsr grad_stencils_;
   std::vector<double> cell_grad_;
   std::vector<double> phi_;
 };

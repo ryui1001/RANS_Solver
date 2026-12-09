@@ -285,6 +285,12 @@ class ScalarTransport {
   mutable std::vector<double> phi_R_;
   // step / prepare で使い回す作業バッファ（毎 step のヒープ確保を排除）。
   mutable std::vector<double> dt_denom_;
+  mutable std::vector<double> face_flux_buf_;
+  // セル→隣接面 CSR（faces_ 添字昇順）。prepare_multi_scalar / accumulate_residual の
+  // 並列セル集約で直列面ループとビット同一の加算順を保証する。
+  std::vector<std::size_t> cell_face_ptr_;
+  std::vector<std::size_t> cell_face_idx_;
+  std::vector<unsigned char> cell_face_is_owner_;
   std::vector<double> step_diag_;
   std::vector<double> step_residual_;
   std::vector<std::vector<double>> step_lower_;

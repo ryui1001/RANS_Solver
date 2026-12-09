@@ -141,19 +141,64 @@ WallThermal WallThermal::Isothermal(double T_w) {
   return WallThermal{true, T_w};
 }
 
+bool SlipWallBc::has_unique_owners(const Mesh& mesh, const BoundaryPatch& patch) const {
+  for (const auto& entry : patch_cache_) {
+    if (entry.mesh == &mesh && entry.n_cells == mesh.n_cells &&
+        entry.patch_name == patch.name && entry.face_count == patch.face_ids.size()) {
+      return entry.unique_owners;
+    }
+  }
+  std::vector<unsigned char> seen(static_cast<std::size_t>(mesh.n_cells), 0);
+  bool unique = true;
+  for (long long fi : patch.face_ids) {
+    const std::size_t own = static_cast<std::size_t>(mesh.faces[static_cast<std::size_t>(fi)].owner);
+    if (seen[own]) {
+      unique = false;
+      break;
+    }
+    seen[own] = 1;
+  }
+  patch_cache_.push_back(CachedSlipPatch{&mesh, mesh.n_cells, patch.name, patch.face_ids.size(), unique});
+  return unique;
+}
+
 void SlipWallBc::apply_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
                                 const IdealGas& gas, const InviscidFlux& flux,
                                 std::span<const Primitive> prim,
                                 const StateField& states, ResidualWorkspace& ws) const {
   // 1) 面ごとの流束・スペクトル半径評価を流束側のパッチ一括カーネルへ委譲。
   flux.compute_slip_patch(mesh, patch, gas, prim, states, ws);
-  // 2) セル残差・境界流束への加算はパッチ面順のまま逐次集約（スレッド数非依存・ビット一致）。
-  for (long long fi : patch.face_ids) {
-    const std::size_t idx = static_cast<std::size_t>(fi);
-    const std::size_t own = static_cast<std::size_t>(mesh.faces[idx].owner);
-    const Flux5& fl = ws.face_flux[idx];
-    ws.residual[own] += fl;
-    ws.boundary_flux += fl;
+  // 2) セル残差・境界流束への加算。全面の owner が互いに素なパッチ（zmin/zmax や構造境界）は
+  //    固定ブロック並列集約でスレッド数非依存・ビット決定的に加算する。
+  const std::size_t nf = patch.face_ids.size();
+  if (nf >= 1024 && has_unique_owners(mesh, patch)) {
+    constexpr std::size_t kBlock = 2048;
+    const std::size_t nb = (nf + kBlock - 1) / kBlock;
+    std::vector<Flux5> partial(nb);
+    parallel_for(0, nb, [&](std::size_t b) {
+      const std::size_t lo = b * kBlock;
+      const std::size_t hi = std::min(nf, lo + kBlock);
+      Flux5 sum{};
+      for (std::size_t k = lo; k < hi; ++k) {
+        const std::size_t idx = static_cast<std::size_t>(patch.face_ids[k]);
+        const std::size_t own = static_cast<std::size_t>(mesh.faces[idx].owner);
+        const Flux5& fl = ws.face_flux[idx];
+        ws.residual[own] += fl;
+        sum += fl;
+      }
+      partial[b] = sum;
+    });
+    for (std::size_t b = 0; b < nb; ++b) {
+      ws.boundary_flux += partial[b];
+    }
+  } else {
+    for (long long fi : patch.face_ids) {
+      const std::size_t idx = static_cast<std::size_t>(fi);
+      const std::size_t own = static_cast<std::size_t>(mesh.faces[idx].owner);
+      const Flux5& fl = ws.face_flux[idx];
+      ws.residual[own] += fl;
+      ws.boundary_flux += fl;
+    }
   }
 }
 

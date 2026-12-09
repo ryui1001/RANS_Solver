@@ -30,6 +30,15 @@ struct LsStencil {
   int rank = 0;
 };
 
+// Contiguous CSR representation of LsStencil (zero per-cell heap allocations).
+struct LsStencilCsr {
+  std::vector<std::size_t> row_ptr;  // size n_cells + 1
+  std::vector<long long> neighbours; // size nnz
+  std::vector<double> dx;            // size 3 * nnz, packed [dx, dy, dz]
+  std::vector<double> inv;           // size 9 * n_cells
+  std::vector<int> rank;             // size n_cells
+};
+
 // 対称 3x3 の Jacobi 対角化擬似逆。戻り値は有効ランク。
 // 丸め順序は旧 LeastSquaresGradient::jacobi_sym3_pinv と同一（ビット一致契約）。
 int sym3_pseudoinverse(const double a[3][3], double inv[3][3]);
@@ -39,5 +48,8 @@ int sym3_pseudoinverse(const double a[3][3], double inv[3][3]);
 // neighbour→owner、その後に周期ペア昇順で cell_a→cell_b、cell_b→cell_a）。
 // cell_a == cell_b の周期ペア（自己隣接）は除外する。
 std::vector<LsStencil> build_ls_stencils(const Mesh& mesh);
+
+// Same geometry/ordering as build_ls_stencils, stored in flat CSR arrays.
+LsStencilCsr build_ls_stencils_csr(const Mesh& mesh);
 
 }  // namespace rans

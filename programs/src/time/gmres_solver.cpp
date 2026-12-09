@@ -164,6 +164,8 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
       matvec(std::span<const double>(v(static_cast<std::size_t>(k)), n), w_);
       ++res_out.matvecs;
 
+      bool have_hn = false;
+      double hn_fused = 0.0;
       if (!par) {
         for (int pass = 0; pass < reorth; ++pass) {
           for (int i = 0; i <= k; ++i) {
@@ -174,17 +176,22 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
           }
         }
       } else {
-        // Blocked 4-way unrolled CGS2 with single OpenMP parallel region across passes.
-        // Uses fixed block partitioning (independent of thread count) for bit-exact
-        // thread-count determinism while saturating multi-core L3/DRAM bandwidth.
+        // Blocked 4-way unrolled CGS2 with DGKS selective reorthogonalization and
+        // single OpenMP parallel region across passes. Uses fixed block partitioning
+        // (independent of thread count) for bit-exact thread-count determinism.
         const std::size_t nvecs = static_cast<std::size_t>(k) + 1;
         const std::size_t work = nvecs * n;
         const bool use_omp = (work >= 65536 && n >= 2048);
         htmp_.resize(nvecs);
 
         auto dot4_range = [&](std::size_t lo, std::size_t hi_idx, std::size_t b_idx,
-                              std::size_t nb_stride) {
+                              std::size_t nb_stride, double* w_sq_out) {
           const double* __restrict__ wp = w_.data();
+          if (w_sq_out != nullptr) {
+            double wsq = 0.0;
+            for (std::size_t j = lo; j < hi_idx; ++j) wsq += wp[j] * wp[j];
+            *w_sq_out = wsq;
+          }
           std::size_t i = 0;
           for (; i + 3 < nvecs; i += 4) {
             const double* __restrict__ v0 = v(i);
@@ -212,7 +219,7 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
           }
         };
 
-        auto axpy4_range = [&](std::size_t lo, std::size_t hi_idx) {
+        auto axpy4_range = [&](std::size_t lo, std::size_t hi_idx, double* w_sq_out) {
           double* __restrict__ wp = w_.data();
           std::size_t i = 0;
           for (; i + 3 < nvecs; i += 4) {
@@ -233,38 +240,64 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
             const double* __restrict__ vi = v(i);
             for (std::size_t j = lo; j < hi_idx; ++j) wp[j] += ai * vi[j];
           }
+          if (w_sq_out != nullptr) {
+            double wsq = 0.0;
+            for (std::size_t j = lo; j < hi_idx; ++j) wsq += wp[j] * wp[j];
+            *w_sq_out = wsq;
+          }
         };
 
         if (!use_omp) {
           part_all_.resize(nvecs);
           for (int pass = 0; pass < reorth; ++pass) {
-            dot4_range(0, n, 0, 1);
+            double w_before_sq = 0.0;
+            double w_after_sq = 0.0;
+            const bool check_dgks = (pass == 0 && reorth >= 2);
+            dot4_range(0, n, 0, 1, check_dgks ? &w_before_sq : nullptr);
             for (std::size_t i = 0; i < nvecs; ++i) {
               htmp_[i] = part_all_[i];
               h(i)[static_cast<std::size_t>(k)] += htmp_[i];
             }
-            axpy4_range(0, n);
+            axpy4_range(0, n, check_dgks ? &w_after_sq : nullptr);
+            if (check_dgks && w_after_sq >= 0.49 * w_before_sq) {
+              hn_fused = std::sqrt(w_after_sq);
+              have_hn = true;
+              break;
+            }
           }
         } else {
-          // Fixed block size (2048 doubles = 16 KB, fits in L1 cache) independent of thread count.
-          constexpr std::size_t kCgsBlock = 2048;
+          // Fixed block size (1024 doubles = 8 KB, keeps v(0..k) hot in L2 cache).
+          constexpr std::size_t kCgsBlock = 1024;
           const std::size_t nb = std::min<std::size_t>(kDotMaxBlocks, (n + kCgsBlock - 1) / kCgsBlock);
           const std::size_t chunk = (n + nb - 1) / nb;
           part_all_.resize(nvecs * nb);
+          double w_norm_part[kDotMaxBlocks];
+          double w_before_sq = 0.0;
+          double w_after_sq = 0.0;
+          bool stop_reorth = false;
           int nt = max_threads();
           if (nt > static_cast<int>(nb)) nt = static_cast<int>(nb);
 #ifdef RANS_HAVE_OPENMP
 #pragma omp parallel num_threads(nt) if (nt > 1)
           {
             for (int pass = 0; pass < reorth; ++pass) {
+              if (pass > 0 && stop_reorth) break;
+              const bool need_before = (pass == 0 && reorth >= 2);
+              const bool need_after = (pass == 0 && reorth >= 2) || (pass == reorth - 1);
 #pragma omp for schedule(static)
               for (long long b_idx = 0; b_idx < static_cast<long long>(nb); ++b_idx) {
                 const std::size_t lo = static_cast<std::size_t>(b_idx) * chunk;
                 const std::size_t hi_idx = std::min(n, lo + chunk);
-                dot4_range(lo, hi_idx, static_cast<std::size_t>(b_idx), nb);
+                dot4_range(lo, hi_idx, static_cast<std::size_t>(b_idx), nb,
+                           need_before ? &w_norm_part[b_idx] : nullptr);
               }
 #pragma omp single
               {
+                if (need_before) {
+                  double s = 0.0;
+                  for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) s += w_norm_part[b_idx];
+                  w_before_sq = s;
+                }
                 for (std::size_t i = 0; i < nvecs; ++i) {
                   double s = 0.0;
                   const double* row = part_all_.data() + i * nb;
@@ -277,16 +310,36 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
               for (long long b_idx = 0; b_idx < static_cast<long long>(nb); ++b_idx) {
                 const std::size_t lo = static_cast<std::size_t>(b_idx) * chunk;
                 const std::size_t hi_idx = std::min(n, lo + chunk);
-                axpy4_range(lo, hi_idx);
+                axpy4_range(lo, hi_idx, need_after ? &w_norm_part[b_idx] : nullptr);
+              }
+#pragma omp single
+              {
+                if (need_after) {
+                  double s = 0.0;
+                  for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) s += w_norm_part[b_idx];
+                  w_after_sq = s;
+                  hn_fused = std::sqrt(w_after_sq);
+                  have_hn = true;
+                  if (pass == 0 && reorth >= 2 && w_after_sq >= 0.49 * w_before_sq) {
+                    stop_reorth = true;
+                  }
+                }
               }
             }
           }
 #else
           for (int pass = 0; pass < reorth; ++pass) {
+            const bool need_before = (pass == 0 && reorth >= 2);
+            const bool need_after = (pass == 0 && reorth >= 2) || (pass == reorth - 1);
             for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) {
               const std::size_t lo = b_idx * chunk;
               const std::size_t hi_idx = std::min(n, lo + chunk);
-              dot4_range(lo, hi_idx, b_idx, nb);
+              dot4_range(lo, hi_idx, b_idx, nb, need_before ? &w_norm_part[b_idx] : nullptr);
+            }
+            if (need_before) {
+              double s = 0.0;
+              for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) s += w_norm_part[b_idx];
+              w_before_sq = s;
             }
             for (std::size_t i = 0; i < nvecs; ++i) {
               double s = 0.0;
@@ -295,13 +348,25 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
               htmp_[i] = s;
               h(i)[static_cast<std::size_t>(k)] += s;
             }
-            axpy4_range(0, n);
+            for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) {
+              const std::size_t lo = b_idx * chunk;
+              const std::size_t hi_idx = std::min(n, lo + chunk);
+              axpy4_range(lo, hi_idx, need_after ? &w_norm_part[b_idx] : nullptr);
+            }
+            if (need_after) {
+              double s = 0.0;
+              for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) s += w_norm_part[b_idx];
+              w_after_sq = s;
+              hn_fused = std::sqrt(w_after_sq);
+              have_hn = true;
+              if (pass == 0 && reorth >= 2 && w_after_sq >= 0.49 * w_before_sq) break;
+            }
           }
 #endif
         }
       }
 
-      const double hn = norm2(w_, par);
+      const double hn = have_hn ? hn_fused : norm2(w_, par);
       h(static_cast<std::size_t>(k) + 1)[static_cast<std::size_t>(k)] = hn;
       if (hn > 0.0) {
         const double inv_hn = 1.0 / hn;

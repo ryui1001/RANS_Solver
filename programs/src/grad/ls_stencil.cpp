@@ -113,4 +113,69 @@ std::vector<LsStencil> build_ls_stencils(const Mesh& mesh) {
   return out;
 }
 
+LsStencilCsr build_ls_stencils_csr(const Mesh& mesh) {
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  LsStencilCsr csr;
+  csr.row_ptr.assign(nc + 1, 0);
+
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    ++csr.row_ptr[static_cast<std::size_t>(f.owner) + 1];
+    ++csr.row_ptr[static_cast<std::size_t>(f.neighbour) + 1];
+  }
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    if (pp.cell_a == pp.cell_b) continue;
+    ++csr.row_ptr[static_cast<std::size_t>(pp.cell_a) + 1];
+    ++csr.row_ptr[static_cast<std::size_t>(pp.cell_b) + 1];
+  }
+  for (std::size_t c = 0; c < nc; ++c) csr.row_ptr[c + 1] += csr.row_ptr[c];
+
+  const std::size_t nnz = csr.row_ptr[nc];
+  csr.neighbours.resize(nnz);
+  csr.dx.resize(3 * nnz);
+  std::vector<std::size_t> cursor(csr.row_ptr.begin(), csr.row_ptr.begin() + nc);
+
+  auto add_edge = [&](long long c, long long other, long long face_c, long long face_o) {
+    const std::size_t pos = cursor[static_cast<std::size_t>(c)]++;
+    csr.neighbours[pos] = other;
+    for (int k = 0; k < 3; ++k) {
+      const std::size_t ic = 3 * static_cast<std::size_t>(c) + static_cast<std::size_t>(k);
+      const std::size_t io = 3 * static_cast<std::size_t>(other) + static_cast<std::size_t>(k);
+      csr.dx[3 * pos + static_cast<std::size_t>(k)] =
+          (mesh.faces[static_cast<std::size_t>(face_c)].centroid[k] - mesh.cell_centroid[ic]) +
+          (mesh.cell_centroid[io] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[k]);
+    }
+  };
+
+  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
+    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+    add_edge(f.owner, f.neighbour, fi, fi);
+    add_edge(f.neighbour, f.owner, fi, fi);
+  }
+  for (const PeriodicPair& pp : mesh.periodic_pairs) {
+    if (pp.cell_a == pp.cell_b) continue;
+    add_edge(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b);
+    add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a);
+  }
+
+  csr.inv.resize(9 * nc);
+  csr.rank.resize(nc);
+  for (std::size_t c = 0; c < nc; ++c) {
+    const std::size_t b = csr.row_ptr[c];
+    const std::size_t e = csr.row_ptr[c + 1];
+    double ata[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    for (std::size_t p = b; p < e; ++p) {
+      const double* d = &csr.dx[3 * p];
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) ata[i][j] += d[i] * d[j];
+    }
+    double inv[3][3];
+    csr.rank[c] = sym3_pseudoinverse(ata, inv);
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        csr.inv[9 * c + static_cast<std::size_t>(3 * i + j)] = inv[i][j];
+  }
+  return csr;
+}
+
 }  // namespace rans

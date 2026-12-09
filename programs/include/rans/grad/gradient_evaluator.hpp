@@ -46,8 +46,8 @@ class LeastSquaresGradient final : public GradientEvaluator {
 
  private:
   long long n_cells_ = 0;
-  // 幾何ステンシルは共通部品 build_ls_stencils の出力（docs/s5_perf_design.md §6 Task 5）。
-  std::vector<LsStencil> stencils_;
+  // 幾何ステンシルは共通部品 build_ls_stencils_csr の出力（平坦 CSR 配列）。
+  LsStencilCsr stencils_;
 };
 
 }  // namespace rans

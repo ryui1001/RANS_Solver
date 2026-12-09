@@ -194,6 +194,32 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   phi_L_.assign(faces_.size(), 0.0);
   phi_R_.assign(faces_.size(), 0.0);
   dt_denom_.assign(nc, 0.0);
+  face_flux_buf_.assign(faces_.size(), 0.0);
+  // セル→隣接面 CSR を faces_ 添字昇順で構築（直列面ループと同一の加算順を保持）。
+  cell_face_ptr_.assign(nc + 1, 0);
+  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+    const FaceConn& f = faces_[fi];
+    ++cell_face_ptr_[static_cast<std::size_t>(f.owner) + 1];
+    if (f.active > 0.0) {
+      ++cell_face_ptr_[static_cast<std::size_t>(f.neighbour) + 1];
+    }
+  }
+  for (std::size_t c = 0; c < nc; ++c) cell_face_ptr_[c + 1] += cell_face_ptr_[c];
+  const std::size_t cf_nnz = cell_face_ptr_[nc];
+  cell_face_idx_.resize(cf_nnz);
+  cell_face_is_owner_.resize(cf_nnz);
+  std::vector<std::size_t> cf_cur(cell_face_ptr_.begin(), cell_face_ptr_.begin() + nc);
+  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+    const FaceConn& f = faces_[fi];
+    const std::size_t po = cf_cur[static_cast<std::size_t>(f.owner)]++;
+    cell_face_idx_[po] = fi;
+    cell_face_is_owner_[po] = 1;
+    if (f.active > 0.0) {
+      const std::size_t pn = cf_cur[static_cast<std::size_t>(f.neighbour)]++;
+      cell_face_idx_[pn] = fi;
+      cell_face_is_owner_[pn] = 0;
+    }
+  }
   step_diag_.assign(nc, 0.0);
   step_residual_.assign(nc, 0.0);
   step_lower_.resize(nc);
@@ -518,15 +544,19 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
     const TurbBc* resolved = (bc_set != nullptr) ? bc_set->find(patch.name) : nullptr;
     const TurbBc& effective = (resolved != nullptr) ? *resolved : kPreserve;
     const double flag = (resolved != nullptr) ? 1.0 : 0.0;
-    for (long long fid : patch.face_ids) {
+    const long long npf = static_cast<long long>(patch.face_ids.size());
+    parallel_for(0, npf, [&](long long k) {
+      const long long fid = patch.face_ids[static_cast<std::size_t>(k)];
       const std::size_t ci = bnd_face_conn_[static_cast<std::size_t>(fid)];
       const std::size_t o = static_cast<std::size_t>(faces_[ci].owner);
       face_ext_[ci] = effective.face_value(phi[o], nu_[o], dist_.at(static_cast<long long>(o)));
       face_bc_[ci] = flag;
-    }
+    });
   }
 
-  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
+  // Pass 1: 面ごとの質量流束・拡散係数を並列計算（面別に一意）。
+  parallel_for(0, n_faces, [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
     const FaceConn& f = faces_[fi];
     const std::size_t o = static_cast<std::size_t>(f.owner);
     const std::size_t n = static_cast<std::size_t>(f.neighbour);
@@ -535,43 +565,58 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
     const double v_f = 0.5 * (prim[o].v + prim[n].v);
     const double w_f = 0.5 * (prim[o].w + prim[n].w);
     const double udotn = u_f * f.area_vec[0] + v_f * f.area_vec[1] + w_f * f.area_vec[2];
-    const double mdot = rho_f * udotn;
-    face_mdot_[fi] = mdot;
+    face_mdot_[fi] = rho_f * udotn;
 
     const double a = f.active;
-    const double h = face_bc_[fi];
     const double diff_f = a * 0.5 * (diff_c[o] + diff_c[n]) + (1.0 - a) * diff_c[o];
     const double delta = f.d_owner + f.d_neighbour;
-    const double coef = diff_f * f.area / delta;
-    face_coef_[fi] = coef;
+    face_coef_[fi] = diff_f * f.area / delta;
+  });
 
-    const double wpos = std::max(mdot, 0.0);
-    const double wneg = std::min(mdot, 0.0);
-    const double active_bc = a + (1.0 - a) * h;
-    const double conv_o = wpos + (1.0 - a) * (1.0 - h) * wneg;
-    const double conv_e = active_bc * wneg;
-    const double diff_coef = active_bc * coef;
-    const double face_dt = std::abs(mdot) + coef;
-
-    dt_denom_[o] += face_dt;
-    dt_denom_[n] += a * face_dt;
-
-    diag_spatial_[o] += conv_o + diff_coef;
-    off_coef_[o][f.owner_k] += conv_e - diff_coef;
-    diag_spatial_[n] += a * (-conv_e + diff_coef);
-    off_coef_[n][f.neighbour_k] += a * (-conv_o - diff_coef);
-
-    const double lam_f = std::abs(mdot) + 2.0 * coef;
-    lam_sum_[o] += a * lam_f;
-    lam_sum_[n] += a * lam_f;
-    lam_off_[o][f.owner_k] += a * lam_f;
-    lam_off_[n][f.neighbour_k] += a * lam_f;
-  }
-
+  // Pass 2: セル並列集約（faces_ 添字昇順 → 直列面ループとビット同一）＋局所時間刻み。
   parallel_for(0, mesh_.n_cells, [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
+    const std::size_t pb = cell_face_ptr_[c];
+    const std::size_t pe = cell_face_ptr_[c + 1];
+    double dt_den = 0.0;
+    double diag_s = 0.0;
+    double l_sum = 0.0;
+    auto& off_c = off_coef_[c];
+    auto& lam_c = lam_off_[c];
+    for (std::size_t p = pb; p < pe; ++p) {
+      const std::size_t fi = cell_face_idx_[p];
+      const FaceConn& f = faces_[fi];
+      const double mdot = face_mdot_[fi];
+      const double coef = face_coef_[fi];
+      const double a = f.active;
+      const double h = face_bc_[fi];
+      const double wpos = std::max(mdot, 0.0);
+      const double wneg = std::min(mdot, 0.0);
+      const double active_bc = a + (1.0 - a) * h;
+      const double conv_o = wpos + (1.0 - a) * (1.0 - h) * wneg;
+      const double conv_e = active_bc * wneg;
+      const double diff_coef = active_bc * coef;
+      const double face_dt = std::abs(mdot) + coef;
+      const double lam_f = std::abs(mdot) + 2.0 * coef;
+      if (cell_face_is_owner_[p]) {
+        dt_den += face_dt;
+        diag_s += conv_o + diff_coef;
+        off_c[f.owner_k] += conv_e - diff_coef;
+        l_sum += a * lam_f;
+        lam_c[f.owner_k] += a * lam_f;
+      } else {
+        dt_den += a * face_dt;
+        diag_s += a * (-conv_e + diff_coef);
+        off_c[f.neighbour_k] += a * (-conv_o - diff_coef);
+        l_sum += a * lam_f;
+        lam_c[f.neighbour_k] += a * lam_f;
+      }
+    }
+    dt_denom_[c] = dt_den;
+    diag_spatial_[c] = diag_s;
+    lam_sum_[c] = l_sum;
     dt_c_[c] = spec.cfl * mesh_.cell_volume[c] * prim[c].rho /
-               std::max(dt_denom_[c], std::numeric_limits<double>::min());
+               std::max(dt_den, std::numeric_limits<double>::min());
   });
 
   recon_->reconstruct(mesh_, face_geom_, phi, grad_s, face_ext_, face_bc_, phi_L_, phi_R_);
@@ -697,21 +742,30 @@ double ScalarTransport::face_flux_at(std::size_t fi, std::span<const double> phi
 
 void ScalarTransport::accumulate_residual(std::span<const double> phi,
                                           std::span<double> residual) const {
-  const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
-  std::fill(residual.begin(), residual.end(), 0.0);
-
-  // 面ループ 1 本: 準備済みの凍結係数から空間残差を組み立てる。
-  // prepare() と同じ分岐なしの係数で、内部・BC 境界・preserve を扱う。
-  for (std::size_t fi = 0; fi < faces_.size(); ++fi) {
-    const FaceConn& f = faces_[fi];
-    const double face_flux = face_flux_at(fi, phi);
-    residual[static_cast<std::size_t>(f.owner)] += face_flux;
-    residual[static_cast<std::size_t>(f.neighbour)] += -f.active * face_flux;
-  }
-  for (std::size_t c = 0; c < nc; ++c) {
+  const long long n_faces = static_cast<long long>(faces_.size());
+  // Pass 1: 面流束を並列評価（面別に一意）。
+  parallel_for(0, n_faces, [&](long long fi_ll) {
+    const std::size_t fi = static_cast<std::size_t>(fi_ll);
+    face_flux_buf_[fi] = face_flux_at(fi, phi);
+  });
+  // Pass 2: セル並列集約（faces_ 添字昇順 → 直列版とビット同一）＋体積源項。
+  parallel_for(0, mesh_.n_cells, [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    const std::size_t pb = cell_face_ptr_[c];
+    const std::size_t pe = cell_face_ptr_[c + 1];
+    double r = 0.0;
+    for (std::size_t p = pb; p < pe; ++p) {
+      const std::size_t fi = cell_face_idx_[p];
+      if (cell_face_is_owner_[p]) {
+        r += face_flux_buf_[fi];
+      } else {
+        r += -faces_[fi].active * face_flux_buf_[fi];
+      }
+    }
     const double vol = mesh_.cell_volume[c];
-    residual[c] += vol * (lam_src_[c] * phi[c] - s_src_[c]);
-  }
+    r += vol * (lam_src_[c] * phi[c] - s_src_[c]);
+    residual[c] = r;
+  });
 }
 
 TransportCellContext ScalarTransport::make_context(std::size_t c, std::span<const double> phi,

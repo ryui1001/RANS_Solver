@@ -51,6 +51,17 @@ class SlipWallBc final : public BoundaryCondition {
                      std::span<const double> kappa_eff,
                      ResidualWorkspace& ws,
                      std::vector<WallMeasure>* wall_measures_out = nullptr) const override;
+
+ private:
+  struct CachedSlipPatch {
+    const Mesh* mesh = nullptr;
+    long long n_cells = -1;
+    std::string patch_name;
+    std::size_t face_count = 0;
+    bool unique_owners = false;
+  };
+  bool has_unique_owners(const Mesh& mesh, const BoundaryPatch& patch) const;
+  mutable std::vector<CachedSlipPatch> patch_cache_;
 };
 
 class NoSlipWallBc final : public BoundaryCondition {

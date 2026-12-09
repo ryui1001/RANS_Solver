@@ -253,10 +253,8 @@ MusclReconstructor::MusclReconstructor(std::unique_ptr<SlopeLimiter> limiter,
 void MusclReconstructor::ensure_cache(const Mesh& mesh) {
   if (cached_mesh_ == &mesh && cached_cells_ == mesh.n_cells &&
       cached_int_faces_ == mesh.n_interior_faces) return;
-  // 幾何ステンシル・擬似逆は共通部品 build_ls_stencils に統一
-  // （LeastSquaresGradient と同一の隣接順序・同一演算。周期ペアの cell_a==cell_b
-  //   は自己隣接のため除外 — 除外前后的寄与は厳密に 0 で全メッシュビット不変）。
-  grad_stencils_ = build_ls_stencils(mesh);
+  // 幾何ステンシル・擬似逆は共通部品 build_ls_stencils_csr に統一（平坦 CSR 配列）。
+  grad_stencils_ = build_ls_stencils_csr(mesh);
   cached_mesh_ = &mesh;
   cached_cells_ = mesh.n_cells;
   cached_int_faces_ = mesh.n_interior_faces;
@@ -285,8 +283,7 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
 
   // セル別の出力（cell_grad_[15c..15c+14]）が一意 → 並列化してもビット一致。
   parallel_for(0, nc, [&](std::size_t c) {
-    const LsStencil& gs = grad_stencils_[c];
-    if (gs.rank <= 0) {
+    if (grad_stencils_.rank[c] <= 0) {
       for (int m = 0; m < 5; ++m) {
         for (int i = 0; i < 3; ++i) {
           cell_grad_[15 * c + 3 * static_cast<std::size_t>(m) + static_cast<std::size_t>(i)] = 0.0;
@@ -295,21 +292,23 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
       return;
     }
     const Primitive& qc = prim[c];
+    const std::size_t pb = grad_stencils_.row_ptr[c];
+    const std::size_t pe = grad_stencils_.row_ptr[c + 1];
     double b[3][5] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
-    for (std::size_t k = 0; k < gs.neighbours.size(); ++k) {
-      if (gs.neighbours[k] == static_cast<long long>(c)) continue;
-      const Primitive& qn = prim[static_cast<std::size_t>(gs.neighbours[k])];
+    for (std::size_t p = pb; p < pe; ++p) {
+      const Primitive& qn = prim[static_cast<std::size_t>(grad_stencils_.neighbours[p])];
       const double dq[5] = {qn.rho - qc.rho, qn.u - qc.u, qn.v - qc.v, qn.w - qc.w, qn.p - qc.p};
-      const std::array<double, 3>& d = gs.offsets[k];
+      const double* d = &grad_stencils_.dx[3 * p];
       for (int i = 0; i < 3; ++i)
-        for (int m = 0; m < 5; ++m) b[i][m] += d[static_cast<std::size_t>(i)] * dq[m];
+        for (int m = 0; m < 5; ++m) b[i][m] += d[i] * dq[m];
     }
+    const double* inv = &grad_stencils_.inv[9 * c];
     for (int m = 0; m < 5; ++m) {
       for (int i = 0; i < 3; ++i) {
         cell_grad_[15 * c + 3 * static_cast<std::size_t>(m) + static_cast<std::size_t>(i)] =
-            gs.inv[static_cast<std::size_t>(3 * i + 0)] * b[0][m] +
-            gs.inv[static_cast<std::size_t>(3 * i + 1)] * b[1][m] +
-            gs.inv[static_cast<std::size_t>(3 * i + 2)] * b[2][m];
+            inv[3 * i + 0] * b[0][m] +
+            inv[3 * i + 1] * b[1][m] +
+            inv[3 * i + 2] * b[2][m];
       }
     }
   });

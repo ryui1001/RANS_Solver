@@ -35,15 +35,23 @@ void ResidualWorkspace::resize(long long n_cells, long long n_faces) {
 }
 
 void ResidualWorkspace::clear() {
-  std::fill(residual.begin(), residual.end(), Flux5{});
-  // face_flux / face_flux_visc は 0 化しない: 集約（accumulate_*_to_cells）が読む
-  // 内面・周期面エントリは流束カーネルが毎回必ず書く契約（Task 6/7 2-pass 化）。
-  // 0 化は毎評価 n_faces×40B×2 の無駄な memset になるため意図的に省略している。
-  std::fill(face_spec_rad.begin(), face_spec_rad.end(), 0.0);
-  std::fill(cell_diag_add.begin(), cell_diag_add.end(), 0.0);
-  std::fill(cell_dt.begin(), cell_dt.end(), 0.0);
-  // cell_scratch_a / cell_scratch_b は意図的に初期化しない。
-  // 使用前に該当部品が必ず埋め直す（time_term.cpp が該当）。
+  const std::size_t nc = residual.size();
+  const std::size_t nf = face_spec_rad.size();
+  if (nc >= 4096) {
+    parallel_for(0, nc, [&](std::size_t c) {
+      residual[c] = Flux5{};
+      cell_diag_add[c] = 0.0;
+      cell_dt[c] = 0.0;
+    });
+    parallel_for(0, nf, [&](std::size_t f) {
+      face_spec_rad[f] = 0.0;
+    });
+  } else {
+    std::fill(residual.begin(), residual.end(), Flux5{});
+    std::fill(face_spec_rad.begin(), face_spec_rad.end(), 0.0);
+    std::fill(cell_diag_add.begin(), cell_diag_add.end(), 0.0);
+    std::fill(cell_dt.begin(), cell_dt.end(), 0.0);
+  }
   boundary_flux = Flux5{};
   wall_heat_flux = 0.0;
   wall_work_flux = 0.0;
