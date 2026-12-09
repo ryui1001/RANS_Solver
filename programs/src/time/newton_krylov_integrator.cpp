@@ -15,6 +15,7 @@
 #include <cmath>
 #include <limits>
 
+#include "rans/core/profiler.hpp"
 #include "rans/time/line_sgs_preconditioner.hpp"
 
 namespace rans {
@@ -259,14 +260,22 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
       ptc_diag = (cfl_used > 0.0) ? (1.0 / cfl_used) : 0.0;
     }
 
-    precond_->build(mesh, gas, states, prim_, mu_eff, kappa_eff, ptc_diag);
+    {
+      ScopedPhaseTimer t("nk.precond_build");
+      precond_->build(mesh, gas, states, prim_, mu_eff, kappa_eff, ptc_diag);
+    }
 
     const bool use_cd =
         (cfg_.cd_mode == 1) || force_cd_retry ||
         (cfg_.cd_mode < 0 && ((norm / residual0_) < 1e-6 || last_lin_res_ > 0.5));
+    if (PhaseProfiler::enabled()) {
+      PhaseProfiler::instance().count("nk.linear_solves", 1);
+      if (use_cd) PhaseProfiler::instance().count("nk.cd_solves", 1);
+    }
     const double step_eps_rel = use_cd ? cfg_.eps_rel_cd : cfg_.eps_rel_fd;
 
     auto eval_j_dir = [&](std::span<const double> dir, std::vector<double>& out) -> bool {
+      ScopedPhaseTimer t("nk.eval_j_dir");
       double amax = 0.0;
       for (std::size_t c = 0; c < nc; ++c) {
         for (int k = 0; k < kNV; ++k) {
@@ -317,6 +326,7 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
     };
 
     auto papply = [&](std::span<const double> v, std::vector<double>& out) {
+      ScopedPhaseTimer t("nk.precond_apply");
       const auto t0 = std::chrono::steady_clock::now();
       precond_->apply_scaled(v, row_w_, scale, out, pre_scratch_);
       precond_apply_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -345,7 +355,14 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
       ew_etas_.push_back(gcfg.tol);  // 記録は clamp 込みの実効線形 tol（S5.5 観測）
     }
 
-    const GmresResult gres = gmres_.solve(b_, dx_, matvec, papply, gcfg);
+    GmresResult gres;
+    {
+      ScopedPhaseTimer t("nk.gmres_solve");
+      gres = gmres_.solve(b_, dx_, matvec, papply, gcfg);
+    }
+    if (PhaseProfiler::enabled()) {
+      PhaseProfiler::instance().count("nk.gmres_matvecs", gres.matvecs);
+    }
     last_gmres_matvecs_ = gres.matvecs;
     total_gmres_matvecs_ += gres.matvecs;
     matvecs_max_step_ = std::max(matvecs_max_step_, gres.matvecs);

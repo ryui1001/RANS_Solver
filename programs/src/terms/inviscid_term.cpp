@@ -7,6 +7,7 @@
 //    - docs/architecture_design.md §6.2, §7.1
 //    - 立石敦 博士論文 (2015) 第4章 §4.1.2
 // ============================================================================
+#include "rans/core/profiler.hpp"
 #include "rans/terms/inviscid_term.hpp"
 
 namespace rans {
@@ -23,8 +24,14 @@ InviscidTerm::InviscidTerm(std::unique_ptr<Reconstructor> recon,
 void InviscidTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
                               const StateField& states, std::span<const Primitive> prim,
                               ResidualWorkspace& ws) {
-  recon_->reconstruct_faces(mesh, gas, states, prim, qL_, qR_, wL_, wR_);
-  flux_->compute_faces(mesh, gas, qL_, qR_, wL_, wR_, ws);
+  {
+    ScopedPhaseTimer t("inv.reconstruct");
+    recon_->reconstruct_faces(mesh, gas, states, prim, qL_, qR_, wL_, wR_);
+  }
+  {
+    ScopedPhaseTimer t("inv.flux");
+    flux_->compute_faces(mesh, gas, qL_, qR_, wL_, wR_, ws);
+  }
 }
 
 }  // namespace rans

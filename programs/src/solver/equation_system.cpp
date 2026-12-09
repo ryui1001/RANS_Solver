@@ -13,6 +13,7 @@
 #include <span>
 
 #include "rans/core/parallel_for.hpp"
+#include "rans/core/profiler.hpp"
 
 namespace rans {
 
@@ -67,26 +68,43 @@ void EquationSystem::evaluate(const Mesh& mesh, const IdealGas& gas,
 
   // セルの保存量→基本状態量の変換は 1 残差評価につきここ 1 回だけ行う。
   // 非粘性項・境界条件・粘性項は同じ prim_ を span で受け取る（docs/s5_perf_design.md §5 A3）。
-  gas.to_primitive_batch(states, prim_);
+  {
+    ScopedPhaseTimer t("eq.to_primitive");
+    gas.to_primitive_batch(states, prim_);
+  }
   const std::span<const Primitive> prim{prim_};
 
-  inviscid_->accumulate(mesh, gas, states, prim, ws);
-  bcs_.apply_inviscid(mesh, gas, inviscid_->flux(), prim, states, ws);
+  {
+    ScopedPhaseTimer t("eq.inviscid");
+    inviscid_->accumulate(mesh, gas, states, prim, ws);
+  }
+  {
+    ScopedPhaseTimer t("eq.bc_inviscid");
+    bcs_.apply_inviscid(mesh, gas, inviscid_->flux(), prim, states, ws);
+  }
 
   if (viscous_) {
+    ScopedPhaseTimer t("eq.viscous");
     viscous_->accumulate(mesh, gas, states, prim, bcs_, ws);
   }
   if (source_) {
+    ScopedPhaseTimer t("eq.source");
     source_->accumulate(mesh, gas, states, ws);
   }
-  (void)time_term_->accumulate_rhs_and_diag(mesh, gas, states, ws);
+  {
+    ScopedPhaseTimer t("eq.time_term");
+    (void)time_term_->accumulate_rhs_and_diag(mesh, gas, states, ws);
+  }
 
   // セル残差の有限性チェック（並列・失敗時は最小セルインデックスを再送出）。
-  FiniteCheck fk;
-  parallel_for(0, mesh.n_cells, [&](long long c) { fk.check(ws, c); });
-  const long long bad = fk.min_bad.load();
-  if (bad >= 0) {
-    check_finite_flux(ws.residual[static_cast<std::size_t>(bad)], bad);
+  {
+    ScopedPhaseTimer t("eq.finite_check");
+    FiniteCheck fk;
+    parallel_for(0, mesh.n_cells, [&](long long c) { fk.check(ws, c); });
+    const long long bad = fk.min_bad.load();
+    if (bad >= 0) {
+      check_finite_flux(ws.residual[static_cast<std::size_t>(bad)], bad);
+    }
   }
 }
 

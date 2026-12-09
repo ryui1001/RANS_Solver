@@ -111,6 +111,12 @@ if(OpenMP_CXX_FOUND)
   target_compile_definitions(rans_solver_lib PUBLIC RANS_HAVE_OPENMP)
 endif()
 
+option(RANS_ENABLE_NATIVE_ARCH "Enable -march=native on GCC/Clang Release builds" ON)
+if(RANS_ENABLE_NATIVE_ARCH AND NOT MSVC AND NOT CMAKE_CROSSCOMPILING)
+  target_compile_options(rans_solver_lib PUBLIC
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-march=native>)
+endif()
+
 # ---------------------------------------------------------------------------
 # Factory Main Drivers (main/)
 # ---------------------------------------------------------------------------

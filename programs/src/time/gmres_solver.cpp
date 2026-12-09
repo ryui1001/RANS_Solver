@@ -34,9 +34,8 @@ inline void givens_rotation(double a, double b, double* cs, double* sn) {
 constexpr std::size_t kDotBlock = 4096;
 constexpr std::size_t kDotMaxBlocks = 1024;  // スタック部分和バッファ上限（8KB）
 // MGS 内側で dot あたり 1 回 OpenMP 領域を作るため、この長さ未満ではチーム作成が
-// 計算を上回る（48x36 で 0.615x の退行を実測）。未満なら直列 1 本ループのまま
-// （opt-in ON でもビット一致）とし、ガード境界は n だけで決まるので決定的。
-constexpr std::size_t kDotMinParallel = 16384;
+// 計算を上回る。65536 要素（512KB）は Zen 2 の L2 キャッシュ内に収まり AVX2 単スレッドが最速。
+constexpr std::size_t kDotMinParallel = 65536;
 
 }  // namespace
 
@@ -165,12 +164,140 @@ GmresResult GmresSolver::solve(std::span<const double> b, std::vector<double>& x
       matvec(std::span<const double>(v(static_cast<std::size_t>(k)), n), w_);
       ++res_out.matvecs;
 
-      for (int pass = 0; pass < reorth; ++pass) {
-        for (int i = 0; i <= k; ++i) {
-          const std::size_t ui = static_cast<std::size_t>(i);
-          const double hi = dot(w_, std::span<const double>(v(ui), n), par);
-          axpy(-hi, std::span<const double>(v(ui), n), w_, par);
-          h(ui)[static_cast<std::size_t>(k)] += hi;
+      if (!par) {
+        for (int pass = 0; pass < reorth; ++pass) {
+          for (int i = 0; i <= k; ++i) {
+            const std::size_t ui = static_cast<std::size_t>(i);
+            const double hi = dot(w_, std::span<const double>(v(ui), n), false);
+            axpy(-hi, std::span<const double>(v(ui), n), w_, false);
+            h(ui)[static_cast<std::size_t>(k)] += hi;
+          }
+        }
+      } else {
+        // Blocked 4-way unrolled CGS2 with single OpenMP parallel region across passes.
+        // Uses fixed block partitioning (independent of thread count) for bit-exact
+        // thread-count determinism while saturating multi-core L3/DRAM bandwidth.
+        const std::size_t nvecs = static_cast<std::size_t>(k) + 1;
+        const std::size_t work = nvecs * n;
+        const bool use_omp = (work >= 65536 && n >= 2048);
+        htmp_.resize(nvecs);
+
+        auto dot4_range = [&](std::size_t lo, std::size_t hi_idx, std::size_t b_idx,
+                              std::size_t nb_stride) {
+          const double* __restrict__ wp = w_.data();
+          std::size_t i = 0;
+          for (; i + 3 < nvecs; i += 4) {
+            const double* __restrict__ v0 = v(i);
+            const double* __restrict__ v1 = v(i + 1);
+            const double* __restrict__ v2 = v(i + 2);
+            const double* __restrict__ v3 = v(i + 3);
+            double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+            for (std::size_t j = lo; j < hi_idx; ++j) {
+              const double wj = wp[j];
+              s0 += wj * v0[j];
+              s1 += wj * v1[j];
+              s2 += wj * v2[j];
+              s3 += wj * v3[j];
+            }
+            part_all_[(i + 0) * nb_stride + b_idx] = s0;
+            part_all_[(i + 1) * nb_stride + b_idx] = s1;
+            part_all_[(i + 2) * nb_stride + b_idx] = s2;
+            part_all_[(i + 3) * nb_stride + b_idx] = s3;
+          }
+          for (; i < nvecs; ++i) {
+            const double* __restrict__ vi = v(i);
+            double s = 0.0;
+            for (std::size_t j = lo; j < hi_idx; ++j) s += wp[j] * vi[j];
+            part_all_[i * nb_stride + b_idx] = s;
+          }
+        };
+
+        auto axpy4_range = [&](std::size_t lo, std::size_t hi_idx) {
+          double* __restrict__ wp = w_.data();
+          std::size_t i = 0;
+          for (; i + 3 < nvecs; i += 4) {
+            const double a0 = -htmp_[i];
+            const double a1 = -htmp_[i + 1];
+            const double a2 = -htmp_[i + 2];
+            const double a3 = -htmp_[i + 3];
+            const double* __restrict__ v0 = v(i);
+            const double* __restrict__ v1 = v(i + 1);
+            const double* __restrict__ v2 = v(i + 2);
+            const double* __restrict__ v3 = v(i + 3);
+            for (std::size_t j = lo; j < hi_idx; ++j) {
+              wp[j] += a0 * v0[j] + a1 * v1[j] + a2 * v2[j] + a3 * v3[j];
+            }
+          }
+          for (; i < nvecs; ++i) {
+            const double ai = -htmp_[i];
+            const double* __restrict__ vi = v(i);
+            for (std::size_t j = lo; j < hi_idx; ++j) wp[j] += ai * vi[j];
+          }
+        };
+
+        if (!use_omp) {
+          part_all_.resize(nvecs);
+          for (int pass = 0; pass < reorth; ++pass) {
+            dot4_range(0, n, 0, 1);
+            for (std::size_t i = 0; i < nvecs; ++i) {
+              htmp_[i] = part_all_[i];
+              h(i)[static_cast<std::size_t>(k)] += htmp_[i];
+            }
+            axpy4_range(0, n);
+          }
+        } else {
+          // Fixed block size (2048 doubles = 16 KB, fits in L1 cache) independent of thread count.
+          constexpr std::size_t kCgsBlock = 2048;
+          const std::size_t nb = std::min<std::size_t>(kDotMaxBlocks, (n + kCgsBlock - 1) / kCgsBlock);
+          const std::size_t chunk = (n + nb - 1) / nb;
+          part_all_.resize(nvecs * nb);
+          int nt = max_threads();
+          if (nt > static_cast<int>(nb)) nt = static_cast<int>(nb);
+#ifdef RANS_HAVE_OPENMP
+#pragma omp parallel num_threads(nt) if (nt > 1)
+          {
+            for (int pass = 0; pass < reorth; ++pass) {
+#pragma omp for schedule(static)
+              for (long long b_idx = 0; b_idx < static_cast<long long>(nb); ++b_idx) {
+                const std::size_t lo = static_cast<std::size_t>(b_idx) * chunk;
+                const std::size_t hi_idx = std::min(n, lo + chunk);
+                dot4_range(lo, hi_idx, static_cast<std::size_t>(b_idx), nb);
+              }
+#pragma omp single
+              {
+                for (std::size_t i = 0; i < nvecs; ++i) {
+                  double s = 0.0;
+                  const double* row = part_all_.data() + i * nb;
+                  for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) s += row[b_idx];
+                  htmp_[i] = s;
+                  h(i)[static_cast<std::size_t>(k)] += s;
+                }
+              }
+#pragma omp for schedule(static)
+              for (long long b_idx = 0; b_idx < static_cast<long long>(nb); ++b_idx) {
+                const std::size_t lo = static_cast<std::size_t>(b_idx) * chunk;
+                const std::size_t hi_idx = std::min(n, lo + chunk);
+                axpy4_range(lo, hi_idx);
+              }
+            }
+          }
+#else
+          for (int pass = 0; pass < reorth; ++pass) {
+            for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) {
+              const std::size_t lo = b_idx * chunk;
+              const std::size_t hi_idx = std::min(n, lo + chunk);
+              dot4_range(lo, hi_idx, b_idx, nb);
+            }
+            for (std::size_t i = 0; i < nvecs; ++i) {
+              double s = 0.0;
+              const double* row = part_all_.data() + i * nb;
+              for (std::size_t b_idx = 0; b_idx < nb; ++b_idx) s += row[b_idx];
+              htmp_[i] = s;
+              h(i)[static_cast<std::size_t>(k)] += s;
+            }
+            axpy4_range(0, n);
+          }
+#endif
         }
       }
 

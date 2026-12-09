@@ -11,8 +11,11 @@
 // ============================================================================
 #include "rans/core/ideal_gas.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <string>
+
+#include "rans/core/parallel_for.hpp"
 
 namespace rans {
 
@@ -86,9 +89,49 @@ Conservative IdealGas::to_conservative(const Primitive& w, long long cell) const
 
 void IdealGas::to_primitive_batch(std::span<const Conservative> states,
                                     std::vector<Primitive>& out) const {
-  out.resize(states.size());
-  for (std::size_t i = 0; i < states.size(); ++i) {
-    out[i] = to_primitive(states[i], static_cast<long long>(i));
+  const std::size_t n = states.size();
+  out.resize(n);
+  const double gm1 = gamma_ - 1.0;
+  const double inv_R = 1.0 / R_;
+  const double gamma = gamma_;
+  std::atomic<long long> min_bad{-1};
+  auto record_bad = [&](long long c) {
+    long long cur = min_bad.load(std::memory_order_relaxed);
+    while (cur < 0 || c < cur) {
+      if (min_bad.compare_exchange_weak(cur, c, std::memory_order_relaxed)) return;
+    }
+  };
+  parallel_for(0, static_cast<long long>(n), [&](long long idx) {
+    const std::size_t i = static_cast<std::size_t>(idx);
+    const Conservative& u = states[i];
+    if (!std::isfinite(u.rho) || !(u.rho > 0.0) || !std::isfinite(u.rho_u) ||
+        !std::isfinite(u.rho_v) || !std::isfinite(u.rho_w) || !std::isfinite(u.rho_E)) {
+      record_bad(idx);
+      return;
+    }
+    const double inv_rho = 1.0 / u.rho;
+    const double vx = u.rho_u * inv_rho;
+    const double vy = u.rho_v * inv_rho;
+    const double vz = u.rho_w * inv_rho;
+    const double ke = 0.5 * (u.rho_u * vx + u.rho_v * vy + u.rho_w * vz);
+    const double p = gm1 * (u.rho_E - ke);
+    if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
+        !std::isfinite(p) || !(p > 0.0)) {
+      record_bad(idx);
+      return;
+    }
+    const double p_over_rho = p * inv_rho;
+    const double T = p_over_rho * inv_R;
+    const double a = std::sqrt(gamma * p_over_rho);
+    if (!std::isfinite(T) || !std::isfinite(a) || !(T > 0.0) || !(a > 0.0)) {
+      record_bad(idx);
+      return;
+    }
+    out[i] = Primitive{u.rho, vx, vy, vz, p, T, a};
+  });
+  const long long bad = min_bad.load();
+  if (bad >= 0) {
+    (void)to_primitive(states[static_cast<std::size_t>(bad)], bad);
   }
 }
 

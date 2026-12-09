@@ -19,6 +19,7 @@
 
 #include <cmath>
 
+#include "rans/core/profiler.hpp"
 #include "rans/core/state.hpp"
 
 namespace rans {
@@ -67,7 +68,10 @@ CoupledReport CoupledSolver::run(StateField& states, TurbField& field,
     if (outer.residual_probe) {
       probe.before_mean = mean_flow_.evaluate_residual_l2(states);
     }
-    report.mean_flow = mean_flow_.run(states, mean_ctrl);
+    {
+      ScopedPhaseTimer t("coupled.mean_flow");
+      report.mean_flow = mean_flow_.run(states, mean_ctrl);
+    }
     if (outer.residual_probe) {
       probe.after_mean = mean_flow_.evaluate_residual_l2(states);
     }
@@ -75,8 +79,11 @@ CoupledReport CoupledSolver::run(StateField& states, TurbField& field,
     // 輸送は平均流凍結。mu_mol は粘性項が最後に評価した値をそのまま使う。
     const std::vector<double>& mu_mol = viscous->mu_mol();
     gas.to_primitive_batch(states, prim_);
-    for (int step = 0; step < outer.transport_steps_per_outer; ++step) {
-      transport_.step(field, prim_, mu_mol, transport_spec);
+    {
+      ScopedPhaseTimer t("coupled.turb_transport");
+      for (int step = 0; step < outer.transport_steps_per_outer; ++step) {
+        transport_.step(field, prim_, mu_mol, transport_spec);
+      }
     }
     if (outer.residual_probe) {
       // 新しい ν̂ に対する μ_t で平均流残差を評価し直す（evaluate は μ_t を再計算する）。

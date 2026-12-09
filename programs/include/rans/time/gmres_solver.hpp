@@ -67,6 +67,7 @@ class GmresSolver {
   std::vector<double> vbuf_;
   std::vector<double> hbuf_;
   std::vector<double> cs_, sn_, g_, y_;
+  std::vector<double> part_all_, htmp_;  // CGS2 並列直交化用再利用バッファ
   std::size_t n_ = 0;   // vbuf_ 1 本分の長さ（solve 開始時に設定）
   std::size_t ld_ = 0;  // hbuf_ の leading dimension = v 本数
 
