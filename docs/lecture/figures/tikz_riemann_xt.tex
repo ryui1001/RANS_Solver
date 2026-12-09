@@ -1,0 +1,31 @@
+\begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
+  % Axes
+  \draw[->, thick, DocInk] (-4.6, 0) -- (4.8, 0) node[right] {位置 $x$};
+  \draw[->, thick, DocInk] (0, 0) -- (0, 3.8) node[above] {時間 $t$（セル界面 $x=0$）};
+
+  % Rarefaction fan (left wave: u - a)
+  \fill[DocNavyBg] (0, 0) -- (-3.6, 3.4) -- (-2.1, 3.4) -- cycle;
+  \draw[DocNavy, thick] (0, 0) -- (-3.6, 3.4);
+  \draw[DocNavy, thick] (0, 0) -- (-2.1, 3.4);
+  \draw[DocNavy, thin, dotted] (0, 0) -- (-2.85, 3.4);
+  \node[above, text=DocNavy, font=\sffamily\scriptsize, align=center] at (-2.9, 3.42) {膨張波\\($u - a$)};
+
+  % Contact discontinuity (middle wave: u)
+  \draw[DocSlate, very thick, dashed] (0, 0) -- (1.15, 3.4);
+  \node[above, text=DocSlate, font=\sffamily\scriptsize, align=center] at (1.15, 3.42) {接触不連続\\($u^*$)};
+
+  % Shock wave (right wave: u + a)
+  \draw[FireBrick!85!black, line width=1.8pt] (0, 0) -- (3.4, 3.4);
+  \node[above, text=FireBrick!85!black, font=\sffamily\scriptsize, align=center] at (3.45, 3.42) {衝撃波\\($u + a$)};
+
+  % Region labels
+  \node[text=DocInk, font=\sffamily\bfseries\small] at (-3.5, 1.25) {$Q_L$};
+  \node[text=DocInk, font=\sffamily\bfseries\small] at (3.5, 1.25) {$Q_R$};
+  \node[text=DocNavy, font=\sffamily\bfseries\small] at (-0.7, 2.35) {$Q_L^*$};
+  \node[text=DocSlate, font=\sffamily\bfseries\small] at (1.6, 2.15) {$Q_R^*$};
+
+  % Sub-labels on x-axis
+  \node[below, text=DocMuted, font=\sffamily\scriptsize] at (-2.4, -0.05) {左セル（owner）};
+  \node[below, text=DocMuted, font=\sffamily\scriptsize] at (2.4, -0.05) {右セル（neighbour）};
+  \fill[DocInk] (0, 0) circle (2.2pt);
+\end{tikzpicture}

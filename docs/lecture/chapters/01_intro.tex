@@ -1,0 +1,62 @@
+% ============================================================================
+\chapter{はじめに——圧縮性 RANS ソルバーの全体像}
+\label{ch:intro}
+% ============================================================================
+
+大学の流体力学や数値流体力学（CFD）の授業では、Navier--Stokes 方程式、Reynolds 平均、有限体積法、風上差分、LU 分解といった要素を個別に学ぶことが多い。
+しかし、実際に動作する圧縮性 RANS（Reynolds-Averaged Navier--Stokes）ソルバーのソースコードを開くと、「授業で見た数式と、目の前の C++ コードのあいだに大きな溝がある」と感じる場面が少なくない。
+
+本書は、C++20 で実装された圧縮性 RANS ソルバー \texttt{RANS\_Solver}（Stage S1--S6：2次元乱流閉包・非構造格子対応・陰解法線形ソルバーまで）を具体的な題材として、**理論の立式から実装コードまでを一本の流れでつなぐ**ことを目的としている。
+
+\section{本書の対象読者と読み方}
+
+本書は、CFD の基礎を授業で一通り学んだ学部4年生を想定している。
+Navier--Stokes 方程式や有限体積法の式自体は見たことがある前提で、以下の3点を特に意識して構成した。
+
+\begin{enumerate}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{立式の背景と行間を省かない：}「なぜこの式を立てるのか」「なぜ密度重み付け平均（Favre 平均）を使うのか」「なぜ単純な中心差分や陽解法では破綻するのか」を途中式とともに丁寧に追う。
+  \item \textbf{1次元の素朴な例から 2D/3D 非構造格子へ広げる：}MUSCL 法や Riemann 問題、陰解法スイープは、まず1次元格子で直感を押さえたうえで、構造格子と非構造格子を統一的に扱う面ベース実装へ拡張する。
+  \item \textbf{本質が見えるコードと本番実装の工夫を分ける：}本文中のコード枠には、並列化やバッファ再利用などの高速化ボイラープレートを除いた「数式と1対1で対応する整理版 C++ コード」を載せ、本番コードでの最適化やファイルパスは\textsf{実装メモ}に明記する。
+\end{enumerate}
+
+\begin{remark}[参考文献の扱いについて]
+  \texttt{RANS\_Solver} の定式化と実装は、特定の単一文献に依存するのではなく、各分野の標準教科書と原典論文を組み合わせて構築されている。
+  本書でも、圧縮性有限体積法~\cite{blazek2015,hirsch2007}、乱流理論とモデル~\cite{pope2000,wilcox2006,spalart1994,allmaras2012,menter1994}、勾配再構成・制限関数~\cite{vanleer1979,vanalbada1982,venkatakrishnan1995,mavriplis2003}、非粘性流束~\cite{roe1981,shima2009,shima2011,kitamura2013}、粘性面勾配補正~\cite{haselbacher2000}、陰解法・線形ソルバー~\cite{yoon1988,saad1986,knoll2004,eisenstat1996}、検証手法~\cite{choudhary2016}、および実装設計上の参考資料~\cite{tateishi2015} を、それぞれ該当する箇所で対等に引用する。
+\end{remark}
+
+\section{ソルバーの全体パイプラインと 1 ステップの流れ}
+
+圧縮性 RANS ソルバーの計算は、大きく分けて「① 物理モデル（支配方程式＋乱流モデル）」「② 空間離散化（残差ベクトル $\vect{R}(\vect{Q})$ の構築）」「③ 時間積分と線形ソルバー（$\vect{R}(\vect{Q}) = \vect{0}$ の求解）」の3層から成る。
+
+図~\ref{fig:solver-pipeline} に、\texttt{RANS\_Solver} における 1 外側反復（\texttt{CoupledSolver}）のデータフローを示す。
+平均流（5変数：$\rho, \rho u, \rho v, \rho w, \rho E$）と乱流輸送変数（SA の $\tilde{\nu}$、または SST の $k, \omega$）は、互いに相手を凍結しながら交互に更新する\textbf{弱連成（segregated coupling）}方式で解かれる。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\textwidth}{!}{\input{figures/tikz_pipeline}}
+  \caption{\texttt{RANS\_Solver} における 1 外側反復のデータフローと主要クラスの対応。平均流の更新と乱流スカラー輸送の更新を交互に行い、渦粘性 $\mu_t, \kappa_t$ を介して結合する。}
+  \label{fig:solver-pipeline}
+\end{figure}
+
+\section{本書の構成とリポジトリ対応地図}
+
+本書は以下の順序で議論を進める。まず物理と数式（第2・3章）を固め、次にそれらを格子上で離散化する方法（第4章）、離散化で得られた巨大な連立方程式を解く方法（第5章）、最後に計算が正しいことを確かめる検証（第6章）へと進む。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.18}
+  \begin{tabular}{@{}clp{6.2cm}p{4.3cm}@{}}
+    \toprule
+    \textbf{章} & \textbf{テーマ} & \textbf{主な内容} & \textbf{対応ソース（\texttt{programs/src/}）} \\
+    \midrule
+    第2章 & 支配方程式 & 圧縮性 Navier--Stokes 方程式の立式、状態方程式、Favre 平均による RANS 方程式、Boussinesq 仮説 & \texttt{core/state.cpp}, \texttt{core/ideal\_gas.cpp}, \texttt{model/molecular\_viscosity.cpp} \\
+    第3章 & 乱流モデル & 境界層壁則と壁距離、Spalart--Allmaras（SA）、$k$--$\omega$ SST（1994）、境界条件と陰線形化 & \texttt{mesh/wall\_distance.cpp}, \texttt{turb/sa\_model.cpp}, \texttt{turb/sst\_model.cpp}, \texttt{turb/turb\_bc.cpp} \\
+    第4章 & 空間離散化 & 構造・非構造 FVM の統一データ構造、WLSQ 勾配・MUSCL・制限関数、Roe / SLAU 流束、粘性非直交補正 & \texttt{mesh/mesh.cpp}, \texttt{grad/*}, \texttt{recon/*}, \texttt{flux/*}, \texttt{terms/viscous\_term.cpp}, \texttt{turb/scalar\_transport.cpp} \\
+    第5章 & 線形ソルバー & 陽解法の CFL 制約、局所時間刻み、LU-SGS、Newton--Krylov（JFNK + GMRES）、壁法線 Line-SGS 前処理、FMG & \texttt{terms/time\_term.cpp}, \texttt{time/lusgs\_integrator.cpp}, \texttt{time/newton\_krylov\_integrator.cpp}, \texttt{time/gmres\_solver.cpp}, \texttt{time/line\_sgs\_preconditioner.cpp} \\
+    第6章 & 検証・評価 & MMS による空間2次精度確認、Blasius 層流平板、NASA TMR 乱流ベンチマーク（平板・バンプ・後方段差） & \texttt{solver/coupled\_solver.cpp}, \texttt{STATUS.md}（S5/S6 実測） \\
+    \bottomrule
+  \end{tabular}
+  \caption{本書の章立てと \texttt{RANS\_Solver} ソースコードの対応一覧。}
+  \label{tab:chapter-map}
+\end{table}

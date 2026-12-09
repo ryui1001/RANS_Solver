@@ -1,0 +1,264 @@
+% ============================================================================
+\chapter{空間離散化——構造・非構造格子での有限体積法}
+\label{ch:discretization}
+% ============================================================================
+
+第2・3章で連続体の支配方程式と乱流モデルが出揃った。
+本章では、これらの積分形保存則を計算格子上で離散化し、各セルの空間残差 $\vect{R}_i(\vect{Q})$ を組み立てる手順を、\textbf{1次元の素朴な例から構造・非構造3次元格子への拡張}という流れで実装込みで解説する。
+
+\section{セル中心有限体積法と構造・非構造格子の統一データ構造}
+
+計算領域を互いに重ならない有限個のセル（制御体積）$\Omega_i$（$i = 0, \dots, N_{\mathrm{cell}}-1$）に分割する。
+セル中心法では、セル $i$ の体積平均保存量 $\vect{Q}_i \equiv \frac{1}{V_i}\int_{\Omega_i}\vect{Q}\,\mathrm{d} V$ をセル中心 $\vect{x}_i$ に保持する。
+式~\eqref{eq:ns-integral} の面積分をセルを囲む各面 $f \in \mathcal{F}(i)$ の和で近似すると、半離散（時間連続・空間離散）方程式を得る~\cite{blazek2015}：
+\begin{equation}
+  V_i \dv{\vect{Q}_i}{t} + \vect{R}_i(\vect{Q}) = \vect{0},
+  \qquad
+  \vect{R}_i(\vect{Q}) \equiv \sum_{f \in \mathcal{F}(i)} \left(\vect{F}_{c,f} - \vect{F}_{v,f}\right) A_f.
+  \label{eq:fvm-semidiscrete}
+\end{equation}
+ここで $\vect{F}_{c,f}, \vect{F}_{v,f}$ は面 $f$ の外向き単位法線 $\vect{n}_f$ 方向の数値流束（単位面積あたり）、$A_f$ は面の面積である。
+
+\subsection{構造格子と非構造格子の違いと面ベースループによる統一}
+
+授業では構造格子を $(i, j, k)$ の3次元配列として習うことが多い。構造格子では隣接セルが必ず $(i\pm 1, j, k)$ で一意に決まるため、4次上流のような方向別の広いステンシルが組みやすい。
+一方、曲壁やマルチブロック、三角形・四面体・混合要素を含む\textbf{非構造格子}では、$(i, j, k)$ 添字は存在せず、セルごとに隣接数も異なる。
+
+そこで \texttt{RANS\_Solver} では、構造格子・非構造格子の両方を\textbf{面（Face）を主役とした単一の接続リスト（\texttt{FaceGeom}）}に統一している（図~\ref{fig:mesh-struct-unstruct}）。
+すべての内部面 $f$ は「\texttt{owner} セル $a$」と「\texttt{neighbour} セル $b$」を1つずつ持ち、法線 $\vect{n}_f$ は常に $a \to b$ 向きと約束する。
+この約束のもとで、面 $f$ の流束 $\vect{\Phi}_f = (\vect{F}_{c,f} - \vect{F}_{v,f})A_f$ を1回だけ計算し、
+\begin{equation*}
+  \vect{R}_a \mathrel{+}= \vect{\Phi}_f,
+  \qquad
+  \vect{R}_b \mathrel{-}= \vect{\Phi}_f
+\end{equation*}
+と加算すれば、隣接セル間の流束が計算機精度で完全に打ち消し合い、\textbf{格子の形状によらず大域的な質量・運動量・エネルギー保存が自動的に保証される}。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\textwidth}{!}{\input{figures/tikz_mesh_struct_unstruct}}
+  \caption{(a) 構造格子の論理添字 $(i,j)$ と、(b) \texttt{RANS\_Solver} における面ベース統一表現 \texttt{FaceGeom}。面 $f$ ごとに流束を1回評価して \texttt{owner} へ加算・\texttt{neighbour} へ減算することで、構造・非構造を問わず厳密保存を実現する。}
+  \label{fig:mesh-struct-unstruct}
+\end{figure}
+
+\begin{implnote}[構造・非構造の自動切替と fail-fast 設計][programs/include/rans/mesh/mesh.hpp, src/recon/recon\_factory.cpp]
+  \texttt{Mesh} 構造体は明示フラグ \texttt{bool structured} を保持する（直交・平板生成器は \texttt{true}、\texttt{UnstructuredMeshBuilder} や PLOT3D/CGNS 読込経路は \texttt{false}）。
+  \texttt{recon\_factory} は \texttt{structured == true} なら構造格子向け高次再構成（\texttt{Upwind4} 等）、\texttt{false} なら非構造対応の \texttt{MusclReconstructor} を既定選択する。非構造格子に対して構造専用の \texttt{Upwind4Reconstructor} が誤って指定された場合は、静かにフォールバックせず \texttt{SolverError(InvalidParameter)} を送出して不整合を防ぐ。
+\end{implnote}
+
+\section{勾配再構成と MUSCL 法・制限関数}
+
+面 $f$ の流束を評価するには、面の左側（\texttt{owner} 側）と右側（\texttt{neighbour} 側）の状態量 $\vect{q}_{f,L}, \vect{q}_{f,R}$ が必要である。
+最も単純な\textbf{1次風上法}ではセル平均値をそのまま面へ置く（$\vect{q}_{f,L} = \vect{q}_a,\; \vect{q}_{f,R} = \vect{q}_b$）。
+しかし1次精度は数値拡散が極めて大きく、境界層の速度分布や渦、衝撃波を著しく鈍らせてしまう。
+
+\subsection{1次元から理解する MUSCL 法と制限関数}
+
+空間2次精度を得るには、セル内で物理量が線形分布しているとみなして面中心へ外挿すればよい（\textbf{MUSCL：Monotonic Upstream-centered Schemes for Conservation Laws}~\cite{vanleer1979}）。
+1次元等間隔格子（格子幅 $\Delta x$）でセル $i$ の右界面 $i+\tfrac{1}{2}$ を考えると、セル内勾配 $(\pdv{q}{x})_i$ を用いた線形外挿は
+\begin{equation}
+  q_{i+1/2,\,L} = q_i + \frac{\Delta x}{2}\left(\pdv{q}{x}\right)_i
+  \label{eq:muscl-1d-unlim}
+\end{equation}
+となる。ところが、衝撃波や接触不連続のような急勾配の近くで式~\eqref{eq:muscl-1d-unlim} をそのまま使うと、図~\ref{fig:muscl-limiters}(a) の破線のように\textbf{非物理的なオーバーシュート・アンダーシュート（Gibbs 振動）}が発生し、負の圧力や密度を招いて計算が破綻する（Godunov の定理）。
+
+そこで、滑らかな領域では $\phi_i \approx 1$ で2次精度を保ちつつ、極値や不連続の近傍では $\phi_i \to 0$ に落として1次風上の単調性を回復する\textbf{勾配制限関数（slope limiter）} $\phi_i \in [0, 1]$ を導入する~\cite{sweby1984}：
+\begin{equation}
+  q_{i+1/2,\,L} = q_i + \phi_i \frac{\Delta x}{2}\left(\pdv{q}{x}\right)_i.
+  \label{eq:muscl-1d-lim}
+\end{equation}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig_muscl_limiters.pdf}
+  \caption{(a) 1次元格子における1次風上・制限なし MUSCL・Van Albada 制限付き MUSCL の再構成比較。(b) 勾配比 $r$ に対する各種制限関数 $\phi(r)$ と Sweby の2次 TVD 領域。定常陰解法では滑らかで微分可能な Venkatakrishnan や Van Albada が収束性に優れる。}
+  \label{fig:muscl-limiters}
+\end{figure}
+
+\subsection{多次元非構造格子への拡張：WLSQ 勾配と一般化 $\kappa$-MUSCL}
+
+非構造格子では $(q_{i+1}-q_{i-1})/(2\Delta x)$ のような単純な中心差分が使えないため、各セル $i$ の勾配 $\gradop q_i$ は隣接セル集合 $\mathcal{N}(i)$ を使った\textbf{重み付き最小二乗（WLSQ：Weighted Least Squares）法}で求める~\cite{mavriplis2003}（図~\ref{fig:wlsq-stencil}）。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.96\textwidth}{!}{\input{figures/tikz_wlsq_stencil}}
+  \caption{非構造格子における重み付き最小二乗（WLSQ）勾配ステンシル。セル $i$ から各隣接セル $j$ への変位ベクトル $\vect{d}_{ij}$ と距離逆二乗重み $w_{ij}^2 = 1/|\vect{d}_{ij}|^2$ を用いて $3\times 3$ 正規方程式を解く。}
+  \label{fig:wlsq-stencil}
+\end{figure}
+
+\begin{derivation}[WLSQ 勾配の正規方程式と高アスペクト比格子での距離重み]
+  各隣接セル $j \in \mathcal{N}(i)$ について Taylor 展開の1次近似 $q_j - q_i \approx \gradop q_i \cdot \vect{d}_{ij}$（$\vect{d}_{ij} = \vect{x}_j - \vect{x}_i$）を立て、重み付き誤差二乗和
+  \begin{equation*}
+    J(\gradop q_i) = \sum_{j \in \mathcal{N}(i)} w_{ij}^2 \left(\gradop q_i \cdot \vect{d}_{ij} - (q_j - q_i)\right)^2
+  \end{equation*}
+  を最小化する。$\pdv{J}{(\gradop q_i)} = \vect{0}$ より、$3\times 3$ 対称行列 $G_i$ に関する正規方程式を得る：
+  \begin{equation}
+    \underbrace{\left(\sum_{j \in \mathcal{N}(i)} w_{ij}^2\,\vect{d}_{ij}\vect{d}_{ij}^\top\right)}_{G_i} \gradop q_i
+    = \sum_{j \in \mathcal{N}(i)} w_{ij}^2 (q_j - q_i)\,\vect{d}_{ij}.
+    \label{eq:wlsq-normal}
+  \end{equation}
+  高アスペクト比の境界層格子では $|\vect{d}_{ij}|$ が主流方向と壁法線方向で $10^3$ 倍以上異なるため、重みなし（$w_{ij}=1$）では距離の長い主流方向セルが壁法線勾配を汚染してしまう。
+  逆距離重み $w_{ij}^2 = 1/|\vect{d}_{ij}|^2$ を掛けることで各方向の寄与が正規化され、壁近傍でも高精度な勾配が得られる~\cite{mavriplis2003}。
+\end{derivation}
+
+得られた勾配 $\gradop q_a, \gradop q_b$ と制限関数 $\phi_a, \phi_b$ を用いて、面 $f$ の左右状態量は一般化 $\kappa$-MUSCL 式~\cite{vanleer1979,blazek2015}で再構成される：
+\begin{gather}
+  q_{f,L} = q_a + \phi_a \left[(1 - \kappa)(\gradop q)_a \cdot \vect{r}_{af} + \frac{\kappa}{2}(q_b - q_a)\right], \label{eq:muscl-nd-L} \\
+  q_{f,R} = q_b + \phi_b \left[(1 - \kappa)(\gradop q)_b \cdot \vect{r}_{bf} + \frac{\kappa}{2}(q_a - q_b)\right]. \label{eq:muscl-nd-R}
+\end{gather}
+ここで $\vect{r}_{af} = \vect{x}_f - \vect{x}_a$、$\vect{r}_{bf} = \vect{x}_f - \vect{x}_b$ である。$\kappa = 0$ が標準の片側線形再構成に対応する。
+
+制限関数には、Minmod のように折れ点（微分不連続）があると定常計算の残差が振動して収束しにくいため、滑らかな\textbf{Venkatakrishnan 制限関数}~\cite{venkatakrishnan1995}または\textbf{Van Albada 制限関数}~\cite{vanalbada1982}を用いる：
+\begin{gather}
+  \phi_{\mathrm{VK}}(r) = \frac{r^2 + 2r + \eta^2}{r^2 + r + 2 + \eta^2},
+  \qquad \eta^2 = \frac{(K h_i)^3}{\delta_f^2},
+  \label{eq:limiter-vk} \\
+  \phi_{\mathrm{VA}}(\Delta_-, \Delta_+) = \frac{2\Delta_-\Delta_+ + \epsilon}{\Delta_-^2 + \Delta_+^2 + \epsilon}.
+  \label{eq:limiter-va}
+\end{gather}
+
+\begin{implnote}[スケール不変リミッタの重要性][programs/src/recon/slope\_limiter.cpp, STATUS.md]
+  Venkatakrishnan 制限関数の閾値 $\epsilon^2 = (K h)^3$ は物理量の次元を持つため、無次元化せずに圧力（$\sim 10^5\;\mathrm{Pa}$）や微小な速度変動へ同一の $K$ を当てると、バンプ頂部など滑らかな極値で過剰なクリップが起きることがある。
+  \texttt{RANS\_Solver} の S6 では、変数スケールに依存しない \texttt{VanAlbadaLimiter}（\texttt{--recon muscl2\_va}）および乱流スカラー用のスケール不変 \texttt{ScalarVenkatakrishnanLimiter} を導入し、\texttt{bump2d} の頂部クリップを解消している。
+\end{implnote}
+
+\section{非粘性数値流束——Riemann 問題と Roe / SLAU スキーム}
+
+再構成によって面 $f$ の左右に異なる状態量 $(\vect{q}_{f,L}, \vect{q}_{f,R})$ が与えられた。
+もし単純に左右の物理流束を平均する中心差分 $\frac{1}{2}(\vect{F}_c(\vect{q}_L) + \vect{F}_c(\vect{q}_R))$ を使うと、対流方程式には数値散逸が一切入らないため、わずかな擾乱でもチェッカーボード状に増幅して発散する。
+
+\subsection{双曲型方程式と 1 次元 Riemann 問題}
+
+圧縮性 Euler 方程式（非粘性部）は\textbf{双曲型偏微分方程式}であり、情報は有限の特性速度 $u_n - a,\; u_n,\; u_n + a$ に沿って伝播する~\cite{hirsch2007}。
+セル界面 $f$ の法線方向に沿って左右の状態 $(\vect{Q}_L, \vect{Q}_R)$ が時刻 $t=0$ に接している初期値問題を\textbf{1次元 Riemann 問題}と呼ぶ（図~\ref{fig:riemann-xt}）。
+界面からは左進行音波（$u_n - a$）、接触不連続（$u_n$）、右進行音波（$u_n + a$）の3つの波が発生し、それぞれの波の進行方向（上流側）の情報を正しく取り込むことで、物理的に安定な風上数値流束が得られる。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.84\textwidth}{!}{\input{figures/tikz_riemann_xt}}
+  \caption{セル界面 $x=0$ における 1 次元 Riemann 問題の $x$--$t$ 平面上の波構造。膨張波・接触不連続・衝撃波の 3 つの波が左右の状態 $Q_L, Q_R$ を中間状態 $Q_L^*, Q_R^*$ へつなぐ。}
+  \label{fig:riemann-xt}
+\end{figure}
+
+厳密な Riemann 問題を毎面・毎ステップ反復求解するのは高コストなため、実用ソルバーでは\textbf{近似 Riemann ソルバー}を用いる。
+
+\subsection{Roe 流束と低マッハ数での課題}
+
+Roe~\cite{roe1981} は、非線形な流束差 $\vect{F}_c(\vect{Q}_R) - \vect{F}_c(\vect{Q}_L)$ を厳密に満たす平均ヤコビアン行列 $\widetilde{A}(\vect{Q}_L, \vect{Q}_R)$（Roe 平均状態）を構成し、その固有値 $|\tilde{\lambda}_k|$ を用いた風上散逸を加えた：
+\begin{equation}
+  \vect{F}_{c,f}^{\mathrm{Roe}}
+  = \frac{1}{2}\left[\vect{F}_c(\vect{Q}_L) + \vect{F}_c(\vect{Q}_R)\right]
+  - \frac{1}{2}\left|\widetilde{A}(\vect{Q}_L, \vect{Q}_R)\right|(\vect{Q}_R - \vect{Q}_L).
+  \label{eq:roe-flux}
+\end{equation}
+Roe スキームは衝撃波・接触不連続・境界層の解像度に優れるが、亜音速〜低マッハ数（$M \lesssim 0.1$）では音速 $a$ に比例する圧力散逸項が対流速度 $u$ に比べて $O(1/M)$ 倍も過大になり、圧力場が著しく劣化する（低マッハ数問題）。
+
+\subsection{全速度域対応の SLAU（Simple Low-dissipation AUSM）流束}
+
+低マッハ数から超音速まで単一のパラメータフリーな式で高精度に解くため、\texttt{RANS\_Solver} では既定の非粘性流束として Shima と Kitamura による \textbf{SLAU}~\cite{shima2009,shima2011,kitamura2013} を採用している（このほか \texttt{RoeFlux}, \texttt{LowMachRoeFlux}, \texttt{ShusFlux}, \texttt{AusmFlux}, \texttt{RusanovFlux} も選択可能）。
+
+SLAU（AUSM 族）の核心は、非粘性流束を「質量流束 $\dot{m}$ による移流成分」と「界面圧力 $p_f$ による圧力成分」に分離する点にある：
+\begin{equation}
+  \vect{F}_{c,f}^{\mathrm{SLAU}}
+  = \frac{\dot{m} + |\dot{m}|}{2}\vect{\Psi}_L + \frac{\dot{m} - |\dot{m}|}{2}\vect{\Psi}_R
+  + \begin{pmatrix} 0 \\ p_f n_x \\ p_f n_y \\ p_f n_z \\ 0 \end{pmatrix},
+  \qquad
+  \vect{\Psi} = \begin{pmatrix} 1 \\ u \\ v \\ w \\ H \end{pmatrix}.
+  \label{eq:slau-split}
+\end{equation}
+
+\begin{model}[SLAU 質量流束および界面圧力式][Shima \& Kitamura (2011); Kitamura \& Shima (2013), Eq. (2.3i)]
+  界面音速 $a_f = \frac{1}{2}(a_L + a_R)$、左右法線マッハ数 $M_L = u_{n,L}/a_f,\; M_R = u_{n,R}/a_f$、全速度 RMS マッハ数 $\bar{M}_o = \min\!\left(1,\; \frac{1}{a_f}\sqrt{\frac{|\vect{u}_L|^2 + |\vect{u}_R|^2}{2}}\right)$、および散逸制御関数 $\chi = (1 - \bar{M}_o)^2$ を定義する。
+  このとき質量流束 $\dot{m}$ と界面圧力 $p_f$ は次式で与えられる：
+  \begin{gather}
+    \dot{m} = \frac{1}{2}\left[\rho_L(u_{n,L} + |\bar{u}_n|_L) + \rho_R(u_{n,R} - |\bar{u}_n|_R) - \frac{\chi}{a_f}(p_R - p_L)\right],
+    \label{eq:slau-mdot} \\
+    p_f = \frac{p_L + p_R}{2} + \frac{\beta^+ - \beta^-}{2}(p_L - p_R)
+        + (1 - \chi)(\beta^+ + \beta^- - 1)\frac{p_L + p_R}{2}.
+    \label{eq:slau-pface}
+  \end{gather}
+  ここで圧力分割多項式 $\beta^\pm(M)$ は $|M| < 1$ で $\beta^\pm(M) = \frac{1}{4}(2 \mp M)(M \pm 1)^2$、超音速で $1$ または $0$ となる（図~\ref{fig:slau-lowmach}）。
+\end{model}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig_slau_lowmach.pdf}
+  \caption{(a) SLAU の圧力分割関数 $\beta^\pm(M)$ と散逸関数 $\chi = (1 - \bar{M}_o)^2$。(b) 低マッハ数極限での相対圧力散逸スケーリングの比較。SLAU は $M \to 0$ で圧力散逸が $O(M)$ に自動調整され、境界層や低速流れでも精度を保てる。}
+  \label{fig:slau-lowmach}
+\end{figure}
+
+\begin{codeblock}[language=C++]{SLAU 数値流束のコア計算（本質抜粋）}
+Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL, const Primitive& wR,
+                  const double n[3], double area) {
+  const double vnL = wL.u*n[0] + wL.v*n[1] + wL.w*n[2];
+  const double vnR = wR.u*n[0] + wR.v*n[1] + wR.w*n[2];
+  const double aF  = 0.5 * (wL.a + wR.a);
+  const double mL  = vnL / aF,  mR = vnR / aF;
+
+  const double v2L = wL.u*wL.u + wL.v*wL.v + wL.w*wL.w;
+  const double v2R = wR.u*wR.u + wR.v*wR.v + wR.w*wR.w;
+  const double Mo  = std::min(1.0, std::sqrt(0.5 * (v2L + v2R)) / aF);
+  const double chi = (1.0 - Mo) * (1.0 - Mo);
+
+  const double f_rho = -std::max(std::min(mL, 0.0), -1.0) * std::min(std::max(mR, 0.0), 1.0);
+  const double VnMag = (wL.rho*std::fabs(vnL) + wR.rho*std::fabs(vnR)) / (wL.rho + wR.rho);
+  const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnL);
+  const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnR);
+
+  const double mdot = 0.5 * (wL.rho*(vnL + VnL_h) + wR.rho*(vnR - VnR_h))
+                    - 0.5 * (chi / aF) * (wR.p - wL.p);
+  const double bL = beta_plus(mL),  bR = beta_minus(mR);
+  const double pf = 0.5*(wL.p + wR.p) + 0.5*(bL - bR)*(wL.p - wR.p)
+                  + (1.0 - chi)*(bL + bR - 1.0)*0.5*(wL.p + wR.p);
+
+  const Primitive& up = (mdot > 0.0) ? wL : wR;
+  const double H_up = 0.5*(up.u*up.u + up.v*up.v + up.w*up.w)
+                    + gas.gamma()/((gas.gamma() - 1.0)*up.rho)*up.p;
+  const double mass = mdot * area;
+  return Flux5{mass, mass*up.u + pf*n[0]*area, mass*up.v + pf*n[1]*area,
+               mass*up.w + pf*n[2]*area, mass*H_up};
+}
+\end{codeblock}
+
+\begin{implnote}[SLAU の並列化と $\Delta p$ 散逸係数][programs/src/flux/slau\_flux.cpp]
+  式~\eqref{eq:slau-mdot} の圧力拡散項 $-\frac{1}{2}(\chi/a_f)(p_R - p_L)$ の係数 $\frac{1}{2}$ は、Kitamura \& Shima~\cite{kitamura2013} Eq.~(2.3i) および SU2 実装と厳密に一致させている。
+  本番の \texttt{SlauFlux::compute\_faces()} では、全内部面の流束評価を第1パスで \texttt{parallel\_for} 並列実行して \texttt{ws.face\_flux} へ書き込み、第2パスでセル残差へ集約することで、スレッド数によらずビット一致を保証している。
+\end{implnote}
+
+\section{粘性流束・非直交面勾配補正と境界条件}
+
+粘性流束 $\vect{F}_{v,f}$（式~\eqref{eq:ns-vectors}）を面 $f$ で評価するには、面上の速度勾配 $\gradop\vect{u}_f$ と温度勾配 $\gradop T_f$ が必要になる。
+ここで、セル中心で求めた勾配を単純平均した $\avg{\gradop\phi}_f = \frac{1}{2}(\gradop\phi_a + \gradop\phi_b)$ だけをそのまま使うと、重大な問題が起きる。
+
+\begin{remark}[単純平均勾配が招くチェッカーボード（奇偶分離）振動]
+  1次元等間隔格子で $\phi_i = (-1)^i$ のように1セルおきに振動する場を考える。
+  中心差分の勾配は $(\pdv{\phi}{x})_i = (\phi_{i+1}-\phi_{i-1})/(2\Delta x) = 0$ となるため、単純平均勾配も $0$ になってしまい、粘性拡散がこの高周波振動を一切減衰できなくなる。
+\end{remark}
+
+この奇偶分離を防ぎ、さらに曲がった非直交格子でも高精度な壁面剪断応力を得るため、\textbf{Haselbacher--Blazek の方向補正}~\cite{haselbacher2000,blazek2015}を適用する（図~\ref{fig:viscous-nonortho}）。
+隣接セル中心を結ぶ単位ベクトル $\vect{e}_{ab} = (\vect{x}_b - \vect{x}_a)/|\vect{r}_{ab}|$ に沿う勾配成分だけを、緊密な2点差分 $(\phi_b - \phi_a)/|\vect{r}_{ab}|$ で置き換える：
+\begin{equation}
+  (\gradop\phi)_f = \avg{\gradop\phi}_f
+  + \left(\frac{\phi_b - \phi_a}{|\vect{r}_{ab}|} - \avg{\gradop\phi}_f \cdot \vect{e}_{ab}\right)\vect{e}_{ab}.
+  \label{eq:viscous-corr}
+\end{equation}
+直交格子では $\vect{e}_{ab} = \vect{n}_f$ なので、法線勾配 $(\gradop\phi)_f \cdot \vect{n}_f$ は厳密に $(\phi_b - \phi_a)/|\vect{r}_{ab}|$ に一致し、チェッカーボード振動を強力に減衰させる。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/tikz_viscous_nonortho}}
+  \caption{非直交セル $a, b$ 間の粘性面勾配に対する Haselbacher / Blazek 方向補正。単純平均勾配の $\vect{e}_{ab}$ 方向成分を2点差分へ差し替えることで、奇偶分離を防ぎつつ非直交性を保つ。}
+  \label{fig:viscous-nonortho}
+\end{figure}
+
+\subsection{境界条件と乱流スカラー輸送の離散化}
+
+物理境界では、\texttt{neighbour} セルが存在しない代わりに\textbf{ゴースト状態（または境界面状態）}を構成して内部面と同じ流束ルーチンへ渡す~\cite{poinsot1992,blazek2015}：
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \textbf{粘着壁（\texttt{NoSlipWallBc}）}：面上で $\vect{u}_w = \vect{0}$、断熱壁なら $\pdv{T}{n} = 0$（等温壁なら $T = T_w$）。非粘性流束は圧力項 $p_w \vect{n}_f A_f$ のみが残り、粘性流束は壁距離 $d_{\mathrm{owner}}$ を用いた片側差分で壁面剪断応力 $\tau_w$ を評価する。
+  \item \textbf{滑り壁（\texttt{SlipWallBc}）}：法線速度成分を反転した鏡像ゴースト状態を作り、法線質量流束を厳密に $0$ とする。
+  \item \textbf{遠方境界（\texttt{FarfieldRiemannBc}）}：1次元 Riemann 不変量 $R^\pm = u_n \pm \frac{2a}{\gamma - 1}$ を用いて、亜音速流入・流出および超音速流入・流出の特性方向に応じた境界状態を自動決定する。
+\end{itemize}
+
+乱流スカラー変数 $\phi \in \{\tilde{\nu}, k, \omega\}$ の輸送方程式も、平均流と同じ面リスト上で離散化される（\texttt{ScalarTransport}）。
+対流項は MUSCL 再構成（\texttt{MusclScalarReconstructor} + \texttt{ScalarVenkatakrishnanLimiter}）＋質量流束符号による風上化、拡散項は2点面差分＋非直交補正で評価し、第3章で述べた破壊項 $-\Lambda \phi$ を左辺対角項へ陰的に組み込むことで、空間2次精度と非負安定性を両立している。

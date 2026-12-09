@@ -1,0 +1,267 @@
+% RANS_Solver 技術資料・講義ノート 参考文献台帳
+% 特定の単一文献を正典とせず、各手法・定式化の原典論文および標準教科書を並列に収録する。
+
+@book{blazek2015,
+  author    = {J.~Blazek},
+  year      = {2015},
+  title     = {Computational Fluid Dynamics: Principles and Applications},
+  edition   = {3rd},
+  publisher = {Butterworth-Heinemann / Elsevier},
+  note      = {セル中心有限体積法、非構造格子データ構造、勾配再構成、制限関数、時間積分の標準教科書。},
+}
+
+@book{hirsch2007,
+  author    = {C.~Hirsch},
+  year      = {2007},
+  title     = {Numerical Computation of Internal and External Flows: The Fundamentals of Computational Fluid Dynamics},
+  edition   = {2nd},
+  publisher = {Butterworth-Heinemann / Elsevier},
+  note      = {圧縮性保存則、特性理論、風上スキームの基礎。},
+}
+
+@book{wilcox2006,
+  author    = {D.~C.~Wilcox},
+  year      = {2006},
+  title     = {Turbulence Modeling for CFD},
+  edition   = {3rd},
+  publisher = {DCW Industries},
+  note      = {Reynolds 平均・Favre 平均、Boussinesq 仮説、渦粘性モデルの体系的解説。},
+}
+
+@book{pope2000,
+  author    = {S.~B.~Pope},
+  year      = {2000},
+  title     = {Turbulent Flows},
+  publisher = {Cambridge University Press},
+  note      = {乱流境界層の壁則（粘性底層・緩衝層・対数則）と乱流統計の標準書。},
+}
+
+@article{sutherland1896,
+  author  = {W.~Sutherland},
+  year    = {1896},
+  title   = {The Viscosity of Gases and Molecular Force},
+  journal = {Philosophical Magazine},
+  volume  = {36},
+  number  = {223},
+  pages   = {507--531},
+}
+
+@article{spalart1994,
+  author  = {P.~R.~Spalart and S.~R.~Allmaras},
+  year    = {1994},
+  title   = {A One-Equation Turbulence Model for Aerodynamic Flows},
+  journal = {La Recherche A\'{e}rospatiale},
+  number  = {1},
+  pages   = {5--21},
+  note    = {Spalart--Allmaras 1方程式乱流モデルの原典（AIAA Paper 92-0439 改訂版）。},
+}
+
+@inproceedings{allmaras2012,
+  author    = {S.~R.~Allmaras and F.~T.~Johnson and P.~R.~Spalart},
+  year      = {2012},
+  title     = {Modifications and Clarifications for the Implementation of the {Spalart--Allmaras} Turbulence Model},
+  booktitle = {Proceedings of the Seventh International Conference on Computational Fluid Dynamics (ICCFD7)},
+  note      = {ICCFD7-1902。SA モデルの数値実装上の注意点と修正の整理。},
+}
+
+@techreport{menter1992,
+  author      = {F.~R.~Menter},
+  year        = {1992},
+  title       = {Improved Two-Equation $k$-$\omega$ Turbulence Models for Aerodynamic Flows},
+  institution = {NASA Ames Research Center},
+  number      = {NASA TM-103975},
+}
+
+@article{menter1994,
+  author  = {F.~R.~Menter},
+  year    = {1994},
+  title   = {Two-Equation Eddy-Viscosity Turbulence Models for Engineering Applications},
+  journal = {AIAA Journal},
+  volume  = {32},
+  number  = {8},
+  pages   = {1598--1605},
+  note    = {$k$-$\omega$ SST (1994 / NASA TMR SSTm) モデルの原典。},
+}
+
+@inproceedings{menter2003,
+  author    = {F.~R.~Menter and M.~Kuntz and R.~Langtry},
+  year      = {2003},
+  title     = {Ten Years of Industrial Experience with the {SST} Turbulence Model},
+  booktitle = {Turbulence, Heat and Mass Transfer 4},
+  publisher = {Begell House},
+  pages     = {625--632},
+}
+
+@article{vanleer1979,
+  author  = {B.~van~Leer},
+  year    = {1979},
+  title   = {Towards the Ultimate Conservative Difference Scheme. {V}. A Second-Order Sequel to {Godunov}'s Method},
+  journal = {Journal of Computational Physics},
+  volume  = {32},
+  number  = {1},
+  pages   = {101--136},
+  note    = {MUSCL 再構成の原典。},
+}
+
+@article{vanalbada1982,
+  author  = {G.~D.~van~Albada and B.~van~Leer and W.~W.~Roberts},
+  year    = {1982},
+  title   = {A Comparative Study of Computational Methods in Cosmic Gas Dynamics},
+  journal = {Astronomy and Astrophysics},
+  volume  = {108},
+  pages   = {76--84},
+  note    = {滑らかで微分可能な Van Albada 制限関数の原典。},
+}
+
+@article{sweby1984,
+  author  = {P.~K.~Sweby},
+  year    = {1984},
+  title   = {High Resolution Schemes Using Flux Limiters for Hyperbolic Conservation Laws},
+  journal = {SIAM Journal on Numerical Analysis},
+  volume  = {21},
+  number  = {5},
+  pages   = {995--1011},
+}
+
+@article{venkatakrishnan1995,
+  author  = {V.~Venkatakrishnan},
+  year    = {1995},
+  title   = {Convergence to Steady State Solutions of the {Euler} Equations on Unstructured Grids with Limiters},
+  journal = {Journal of Computational Physics},
+  volume  = {118},
+  number  = {1},
+  pages   = {120--130},
+}
+
+@inproceedings{mavriplis2003,
+  author    = {D.~J.~Mavriplis},
+  year      = {2003},
+  title     = {Revisiting the Least-Squares Procedure for Gradient Reconstruction on Unstructured Meshes},
+  booktitle = {16th AIAA Computational Fluid Dynamics Conference},
+  note      = {AIAA Paper 2003-3986。非構造格子における重み付き最小二乗（WLSQ）勾配法。},
+}
+
+@article{roe1981,
+  author  = {P.~L.~Roe},
+  year    = {1981},
+  title   = {Approximate {Riemann} Solvers, Parameter Vectors, and Difference Schemes},
+  journal = {Journal of Computational Physics},
+  volume  = {43},
+  number  = {2},
+  pages   = {357--372},
+}
+
+@inproceedings{shima2009,
+  author    = {E.~Shima and K.~Kitamura},
+  year      = {2009},
+  title     = {On New Simple Low-Dissipation Scheme of {AUSM}-Family for All Speeds},
+  booktitle = {47th AIAA Aerospace Sciences Meeting},
+  note      = {AIAA Paper 2009-136。SLAU スキームの初出。},
+}
+
+@article{shima2011,
+  author  = {E.~Shima and K.~Kitamura},
+  year    = {2011},
+  title   = {Parameter-Free Simple Low-Dissipation {AUSM}-Family Scheme for All Speeds},
+  journal = {AIAA Journal},
+  volume  = {49},
+  number  = {8},
+  pages   = {1649--1656},
+}
+
+@article{kitamura2013,
+  author  = {K.~Kitamura and E.~Shima},
+  year    = {2013},
+  title   = {Towards Shock-Stable and Accurate Hypersonic Heating Computations: A New Pressure Flux for {AUSM}-Family Schemes},
+  journal = {Journal of Computational Physics},
+  volume  = {245},
+  pages   = {62--83},
+}
+
+@inproceedings{haselbacher2000,
+  author    = {A.~Haselbacher and J.~Blazek},
+  year      = {2000},
+  title     = {Accurate and Efficient Discretization of {Navier--Stokes} Equations on Mixed Grids},
+  journal   = {AIAA Journal},
+  booktitle = {AIAA Journal},
+  volume    = {38},
+  number    = {11},
+  pages     = {2094--2102},
+  note      = {非構造・非直交格子における粘性面勾配の方向補正（チェッカーボード振動抑制）。},
+}
+
+@article{poinsot1992,
+  author  = {T.~J.~Poinsot and S.~K.~Lele},
+  year    = {1992},
+  title   = {Boundary Conditions for Direct Simulations of Compressible Viscous Flows},
+  journal = {Journal of Computational Physics},
+  volume  = {101},
+  number  = {1},
+  pages   = {104--129},
+}
+
+@article{yoon1988,
+  author  = {S.~Yoon and A.~Jameson},
+  year    = {1988},
+  title   = {Lower-Upper Symmetric-{Gauss--Seidel} Method for the {Euler} and {Navier--Stokes} Equations},
+  journal = {AIAA Journal},
+  volume  = {26},
+  number  = {9},
+  pages   = {1025--1026},
+  note    = {LU-SGS 陰解法の原典。},
+}
+
+@article{saad1986,
+  author  = {Y.~Saad and M.~H.~Schultz},
+  year    = {1986},
+  title   = {{GMRES}: A Generalized Minimal Residual Algorithm for Solving Nonsymmetric Linear Systems},
+  journal = {SIAM Journal on Scientific and Statistical Computing},
+  volume  = {7},
+  number  = {3},
+  pages   = {856--869},
+}
+
+@article{knoll2004,
+  author  = {D.~A.~Knoll and D.~E.~Keyes},
+  year    = {2004},
+  title   = {Jacobian-Free {Newton--Krylov} Methods: A Survey of Approaches and Applications},
+  journal = {Journal of Computational Physics},
+  volume  = {193},
+  number  = {2},
+  pages   = {357--397},
+}
+
+@article{eisenstat1996,
+  author  = {S.~C.~Eisenstat and H.~F.~Walker},
+  year    = {1996},
+  title   = {Choosing the Forcing Terms in an Inexact {Newton} Method},
+  journal = {SIAM Journal on Scientific Computing},
+  volume  = {17},
+  number  = {1},
+  pages   = {16--32},
+}
+
+@article{choudhary2016,
+  author  = {A.~Choudhary and C.~J.~Roy and E.~A.~Luke and S.~P.~Veluri},
+  year    = {2016},
+  title   = {Code Verification of Boundary Conditions for Compressible and Incompressible Computational Fluid Dynamics Codes},
+  journal = {Computers \& Fluids},
+  volume  = {126},
+  pages   = {153--169},
+}
+
+@inproceedings{rumsey2008,
+  author    = {C.~L.~Rumsey and P.~R.~Spalart},
+  year      = {2008},
+  title     = {Turbulence Model Behavior in Low {Reynolds} Number Regions of Aerodynamic Flowfields},
+  booktitle = {38th AIAA Fluid Dynamics Conference and Exhibit},
+  note      = {AIAA Paper 2008-4403。},
+}
+
+@phdthesis{tateishi2015,
+  author = {立石 敦},
+  year   = {2015},
+  title  = {有限体積法による圧縮性流体の数値解析に関する研究},
+  school = {博士論文},
+  note   = {SHUS 流束・局所時間刻み・陰解法の実装設計における参考資料の一つ。},
+}

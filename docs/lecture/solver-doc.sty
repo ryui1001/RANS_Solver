@@ -1,0 +1,365 @@
+% ============================================================================
+% solver-doc.sty
+% Clean, modern technical manual style for CFD / numerical solver documentation
+% Engine: LuaLaTeX (with ltjsreport)
+% ============================================================================
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{solver-doc}[2026/12/09 v1.1 Technical manual style for numerical solvers]
+
+% --- Page geometry (A4, clean technical book margins) ---
+\RequirePackage[a4paper, top=22mm, bottom=22mm, left=20mm, right=20mm, headheight=24pt, headsep=6mm, footskip=10mm]{geometry}
+\RequirePackage{setspace}
+\setstretch{1.18}
+
+% --- Math & Symbols ---
+\RequirePackage{amsmath, amssymb, mathtools}
+\RequirePackage{bm}
+\RequirePackage{siunitx}
+\numberwithin{equation}{chapter}
+
+% --- Graphics, Tables & Colors ---
+\RequirePackage{graphicx}
+\RequirePackage{booktabs}
+\RequirePackage{array}
+\RequirePackage{enumitem}
+\RequirePackage[svgnames, dvipsnames]{xcolor}
+\RequirePackage{tikz}
+
+% --- Color Palette (Monotone + Calm Navy Accent for Implementation Notes) ---
+\definecolor{DocInk}{HTML}{1A1D21}        % Near-black headings & primary bars
+\definecolor{DocSlate}{HTML}{4A5568}      % Medium-dark gray
+\definecolor{DocMuted}{HTML}{718096}      % Muted gray (headers, labels)
+\definecolor{DocRule}{HTML}{CBD5E0}       % Light hairline rule
+\definecolor{DocSoftBg}{HTML}{F7F8FA}     % Subtle light gray background
+\definecolor{DocNavy}{HTML}{1E3A5F}       % Calm navy for implementation notes & links
+\definecolor{DocNavyBg}{HTML}{F3F6FA}     % Very subtle blue-gray tint for impl notes
+
+% --- Hyperref (Clean navy text links, no boxes) ---
+\RequirePackage[
+  colorlinks=true,
+  linkcolor=DocNavy,
+  citecolor=DocNavy,
+  urlcolor=DocNavy,
+  bookmarksnumbered=true
+]{hyperref}
+
+% --- Document Metadata Commands ---
+\newcommand{\@docmaintitle}{Technical Manual}
+\newcommand{\@docheadertitle}{}
+\newcommand{\@docsubtitle}{}
+\newcommand{\@docauthor}{}
+\newcommand{\@docversion}{}
+\newcommand{\@docdate}{\today}
+\newcommand{\@doccategory}{TECHNICAL DOCUMENTATION}
+
+\newcommand{\docmaintitle}[1]{\renewcommand{\@docmaintitle}{#1}}
+\newcommand{\docheadertitle}[1]{\renewcommand{\@docheadertitle}{#1}}
+\newcommand{\docsubtitle}[1]{\renewcommand{\@docsubtitle}{#1}}
+\newcommand{\docauthor}[1]{\renewcommand{\@docauthor}{#1}}
+\newcommand{\docversion}[1]{\renewcommand{\@docversion}{#1}}
+\newcommand{\docdate}[1]{\renewcommand{\@docdate}{#1}}
+\newcommand{\doccategory}[1]{\renewcommand{\@doccategory}{#1}}
+
+% --- Headers & Footers (fancyhdr) ---
+% Left header: Document title
+% Right header: Current section (or chapter if no section yet)
+\RequirePackage{fancyhdr}
+
+\renewcommand{\chaptermark}[1]{\markboth{\thechapter\ \ #1}{}}
+\renewcommand{\sectionmark}[1]{\markright{\thesection\ \ #1}}
+
+\fancypagestyle{solvermain}{%
+  \fancyhf{}%
+  \fancyhead[L]{\footnotesize\sffamily\color{DocMuted}\ifx\@docheadertitle\@empty\@docmaintitle\else\@docheadertitle\fi}%
+  \fancyhead[R]{\footnotesize\sffamily\color{DocMuted}\ifx\rightmark\@empty\leftmark\else\rightmark\fi}%
+  \fancyfoot[C]{\footnotesize\sffamily\color{DocSlate}\thepage}%
+  \renewcommand{\headrulewidth}{0.4pt}%
+  \renewcommand{\headrule}{\hbox to\headwidth{\color{DocRule}\leaders\hrule height \headrulewidth\hfill}}%
+  \renewcommand{\footrulewidth}{0.4pt}%
+  \renewcommand{\footrule}{\hbox to\headwidth{\color{DocRule}\leaders\hrule height \footrulewidth\hfill}}%
+}
+
+\fancypagestyle{plain}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\footnotesize\sffamily\color{DocSlate}\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0.4pt}%
+  \renewcommand{\footrule}{\hbox to\headwidth{\color{DocRule}\leaders\hrule height \footrulewidth\hfill}}%
+}
+
+% Override ltjsclasses chapter/toc page styles (plainhead/plainfoot)
+\fancypagestyle{plainhead}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\footnotesize\sffamily\color{DocSlate}\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0.4pt}%
+  \renewcommand{\footrule}{\hbox to\headwidth{\color{DocRule}\leaders\hrule height \footrulewidth\hfill}}%
+}
+
+\fancypagestyle{plainfoot}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\footnotesize\sffamily\color{DocSlate}\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0.4pt}%
+  \renewcommand{\footrule}{\hbox to\headwidth{\color{DocRule}\leaders\hrule height \footrulewidth\hfill}}%
+}
+
+\pagestyle{solvermain}
+
+% --- Chapter / Section / Subsection Styling ---
+\RequirePackage{titlesec}
+
+% Chapter: Clean editorial style
+\titleformat{\chapter}[display]
+  {\normalfont\sffamily\bfseries\color{DocInk}}
+  {\footnotesize\normalfont\sffamily\color{DocMuted}\MakeUppercase{Chapter}\ \thechapter}
+  {4pt}
+  {\LARGE}
+  [\vspace{4pt}{\color{DocRule}\titlerule[0.6pt]}]
+\titlespacing*{\chapter}{0pt}{10pt}{24pt}
+
+% Section: "1.1  |  Section Title"
+\titleformat{\section}
+  {\normalfont\sffamily\bfseries\large\color{DocInk}}
+  {\thesection\hspace{0.55em}{\normalfont\color{DocMuted}\vrule width 0.7pt height 0.9em depth 0.15em}\hspace{0.55em}}
+  {0pt}
+  {}
+\titlespacing*{\section}{0pt}{22pt}{10pt}
+
+% Subsection: "1.1.1  Subsection Title"
+\titleformat{\subsection}
+  {\normalfont\sffamily\bfseries\normalsize\color{DocInk}}
+  {\thesubsection}
+  {0.7em}
+  {}
+\titlespacing*{\subsection}{0pt}{16pt}{6pt}
+
+% Subsubsection
+\titleformat{\subsubsection}
+  {\normalfont\sffamily\bfseries\small\color{DocSlate}}
+  {\thesubsubsection}
+  {0.6em}
+  {}
+\titlespacing*{\subsubsection}{0pt}{12pt}{4pt}
+
+% --- Cover / Title Page (Clean technical manual style) ---
+\newcommand{\makesolvertitle}{%
+  \hypersetup{pageanchor=false}%
+  \begin{titlepage}%
+    \thispagestyle{empty}%
+    \begin{tikzpicture}[remember picture, overlay]
+      % Left vertical accent bar
+      \fill[DocSlate] ([xshift=18mm, yshift=-24mm]current page.north west)
+        rectangle ([xshift=20.2mm, yshift=-136mm]current page.north west);
+    \end{tikzpicture}%
+    \vspace*{18mm}%
+    \hspace*{8mm}%
+    \begin{minipage}{0.84\textwidth}
+      {\footnotesize\sffamily\color{DocMuted}\@doccategory}\par
+      \vspace{8mm}
+      {\Huge\sffamily\bfseries\color{DocInk}\setstretch{1.28}\@docmaintitle\par}
+      \vspace{7mm}
+      {\color{DocMuted}\rule{0.68\linewidth}{0.5pt}}\par
+      \vspace{5mm}
+      \ifx\@docsubtitle\@empty\else
+        {\large\sffamily\color{DocSlate}\@docsubtitle\par}
+      \fi
+    \end{minipage}
+    \vfill
+    \noindent{\color{DocRule}\rule{\textwidth}{0.5pt}}\par
+    \vspace{4mm}
+    \noindent%
+    \begin{minipage}{\textwidth}
+      \ifx\@docauthor\@empty\else
+        {\normalsize\sffamily\bfseries\color{DocInk}\@docauthor}%
+      \fi
+      \hfill
+      {\small\sffamily\color{DocMuted}%
+        \ifx\@docversion\@empty\else\@docversion\hspace{1.2em}\textbar\hspace{1.2em}\fi
+        \@docdate}
+    \end{minipage}
+    \vspace*{4mm}
+  \end{titlepage}%
+  \hypersetup{pageanchor=true}%
+  \setcounter{page}{1}%
+}
+
+% --- Technical Content Blocks (tcolorbox, minimalist left-bar design) ---
+\RequirePackage[most]{tcolorbox}
+
+% Helper for optional source citation / reference badge: [Author (Year), Eq. (X)]
+\newcommand{\@solvercite}[1]{%
+  \if\relax\detokenize{#1}\relax\else
+    \hfill{\normalfont\footnotesize\sffamily\color{DocMuted}[#1]}%
+  \fi
+}
+
+% 1. Governing Equations
+% Usage: \begin{governing}[Title][Source citation] ... \end{governing}
+\NewDocumentEnvironment{governing}{O{} O{}}{%
+  \begin{tcolorbox}[
+    breakable,
+    enhanced,
+    blanker,
+    borderline west={2.4pt}{0pt}{DocInk},
+    left=11pt, right=4pt, top=3pt, bottom=4pt,
+    before skip=12pt, after skip=12pt
+  ]
+  {\sffamily\bfseries\color{DocInk}支配方程式%
+    \if\relax\detokenize{#1}\relax\else\hspace{0.5em}\textmd{---}\hspace{0.5em}#1\fi}%
+  \@solvercite{#2}\par\vspace{4pt}%
+}{%
+  \end{tcolorbox}%
+}
+
+% 2. Model / Formulation
+% Usage: \begin{model}[Title][Source citation] ... \end{model}
+\NewDocumentEnvironment{model}{O{} O{}}{%
+  \begin{tcolorbox}[
+    breakable,
+    enhanced,
+    blanker,
+    borderline west={2.4pt}{0pt}{DocSlate},
+    left=11pt, right=4pt, top=3pt, bottom=4pt,
+    before skip=12pt, after skip=12pt
+  ]
+  {\sffamily\bfseries\color{DocInk}モデル式%
+    \if\relax\detokenize{#1}\relax\else\hspace{0.5em}\textmd{---}\hspace{0.5em}#1\fi}%
+  \@solvercite{#2}\par\vspace{4pt}%
+}{%
+  \end{tcolorbox}%
+}
+
+% 3. Assumptions / Preconditions
+% Usage: \begin{assumption}[Title][Source] ... \end{assumption}
+\NewDocumentEnvironment{assumption}{O{} O{}}{%
+  \begin{tcolorbox}[
+    breakable,
+    enhanced,
+    blanker,
+    borderline west={1.6pt}{0pt}{DocMuted},
+    left=11pt, right=4pt, top=2pt, bottom=3pt,
+    before skip=10pt, after skip=10pt
+  ]
+  {\sffamily\bfseries\small\color{DocSlate}前提・仮定%
+    \if\relax\detokenize{#1}\relax\else\hspace{0.5em}\textmd{---}\hspace{0.5em}#1\fi}%
+  \@solvercite{#2}\par\vspace{3pt}%
+}{%
+  \end{tcolorbox}%
+}
+
+% 4. Derivation / Gap-filling Calculation (Clean technical book style, no QED box)
+% Usage: \begin{derivation}[Optional subtitle] ... \end{derivation}
+\NewDocumentEnvironment{derivation}{O{}}{%
+  \begin{tcolorbox}[
+    breakable,
+    enhanced,
+    blanker,
+    borderline west={1.2pt}{0pt}{DocRule},
+    left=11pt, right=4pt, top=2pt, bottom=3pt,
+    before skip=10pt, after skip=10pt
+  ]
+  {\sffamily\bfseries\small\color{DocMuted}導出%
+    \if\relax\detokenize{#1}\relax\else\hspace{0.5em}\textmd{---}\hspace{0.5em}#1\fi}\par\vspace{3pt}%
+}{%
+  \end{tcolorbox}%
+}
+
+% 5. Notes / Physical Interpretation
+% Usage: \begin{remark}[Title] ... \end{remark}
+\NewDocumentEnvironment{remark}{O{}}{%
+  \begin{tcolorbox}[
+    breakable,
+    enhanced,
+    colback=DocSoftBg,
+    colframe=DocSoftBg,
+    boxrule=0pt,
+    arc=0pt,
+    outer arc=0pt,
+    borderline west={2pt}{0pt}{DocMuted},
+    left=11pt, right=10pt, top=6pt, bottom=6pt,
+    before skip=10pt, after skip=10pt
+  ]
+  {\sffamily\bfseries\small\color{DocSlate}補足・注意%
+    \if\relax\detokenize{#1}\relax\else\hspace{0.5em}\textmd{---}\hspace{0.5em}#1\fi}\par\vspace{3pt}\small%
+}{%
+  \end{tcolorbox}%
+}
+
+% 6. Numerical Implementation Note (Subtle Navy Accent)
+% Usage: \begin{implnote}[Title][Code/File reference] ... \end{implnote}
+\NewDocumentEnvironment{implnote}{O{} O{}}{%
+  \begin{tcolorbox}[
+    breakable,
+    enhanced,
+    colback=DocNavyBg,
+    colframe=DocNavyBg,
+    boxrule=0pt,
+    arc=0pt,
+    outer arc=0pt,
+    borderline west={2.4pt}{0pt}{DocNavy},
+    left=11pt, right=10pt, top=7pt, bottom=7pt,
+    before skip=12pt, after skip=12pt
+  ]
+  {\sffamily\bfseries\small\color{DocNavy}実装メモ%
+    \if\relax\detokenize{#1}\relax\else\hspace{0.5em}\textmd{---}\hspace{0.5em}#1\fi}%
+  \@solvercite{#2}\par\vspace{4pt}\small%
+}{%
+  \end{tcolorbox}%
+}
+
+% --- Code / Pseudocode Block (listings + tcolorbox) ---
+\RequirePackage{listings}
+
+\lstdefinestyle{solvercode}{%
+  basicstyle=\ttfamily\footnotesize\color{DocInk},
+  keywordstyle=\bfseries\color{DocNavy},
+  commentstyle=\itshape\color{DocMuted},
+  stringstyle=\color{DocSlate},
+  numberstyle=\tiny\sffamily\color{DocMuted},
+  numbers=left,
+  numbersep=8pt,
+  stepnumber=1,
+  breaklines=true,
+  breakatwhitespace=true,
+  tabsize=2,
+  showstringspaces=false,
+  keepspaces=true,
+  columns=flexible,
+  xleftmargin=14pt,
+  frame=none
+}
+
+\newtcblisting{codeblock}[2][]{%
+  breakable,
+  enhanced,
+  listing only,
+  listing options={style=solvercode, #1},
+  colback=DocSoftBg,
+  colframe=DocRule,
+  boxrule=0.5pt,
+  arc=1.5pt,
+  top=4pt, bottom=4pt, left=4pt, right=6pt,
+  before skip=12pt, after skip=12pt,
+  title={\footnotesize\sffamily\bfseries\color{DocSlate}#2},
+  colbacktitle=DocSoftBg,
+  attach boxed title to top left={yshift=-1pt},
+  boxed title style={boxrule=0pt, colframe=DocSoftBg, top=3pt, bottom=1pt, left=4pt}
+}
+
+% --- CFD & Continuum Mechanics Convenience Macros ---
+\newcommand{\pdv}[2]{\frac{\partial #1}{\partial #2}}
+\newcommand{\ppdv}[2]{\frac{\partial^2 #1}{\partial #2^2}}
+\newcommand{\dv}[2]{\frac{\mathrm{d} #1}{\mathrm{d} #2}}
+\newcommand{\Ddv}[2]{\frac{\mathrm{D} #1}{\mathrm{D} #2}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\tens}[1]{\bm{#1}}
+\newcommand{\avg}[1]{\overline{#1}}
+\newcommand{\favre}[1]{\widetilde{#1}}
+\newcommand{\fluc}[1]{#1'}
+\newcommand{\ffluc}[1]{#1''}
+\newcommand{\divop}{\nabla \cdot}
+\newcommand{\gradop}{\nabla}
+\newcommand{\lapop}{\nabla^2}
+
+\endinput

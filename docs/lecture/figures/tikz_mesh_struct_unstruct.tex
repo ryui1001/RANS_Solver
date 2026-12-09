@@ -1,0 +1,56 @@
+\begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
+  % Left: Structured grid (i, j)
+  \node[font=\sffamily\bfseries\small, text=DocInk] at (2.4, 4.35) {(a) 構造格子（論理添字 $(i,j)$）};
+  \foreach \x in {0.4, 1.7, 3.0, 4.3} {
+    \draw[DocSlate, thick] (\x, 0.5) -- (\x, 3.8);
+  }
+  \foreach \y in {0.5, 1.6, 2.7, 3.8} {
+    \draw[DocSlate, thick] (0.4, \y) -- (4.3, \y);
+  }
+  \fill[DocNavyBg] (1.7, 1.6) rectangle (3.0, 2.7);
+  \draw[DocNavy, very thick] (1.7, 1.6) rectangle (3.0, 2.7);
+  \node[text=DocNavy, font=\sffamily\bfseries\footnotesize] at (2.35, 2.15) {$(i,j)$};
+  \node[text=DocSlate, font=\sffamily\scriptsize] at (1.05, 2.15) {$(i-1,j)$};
+  \node[text=DocSlate, font=\sffamily\scriptsize] at (3.65, 2.15) {$(i+1,j)$};
+  \node[text=DocSlate, font=\sffamily\scriptsize] at (2.35, 3.25) {$(i,j+1)$};
+  \node[text=DocSlate, font=\sffamily\scriptsize] at (2.35, 1.05) {$(i,j-1)$};
+  \node[align=center, text=DocMuted, font=\sffamily\scriptsize] at (2.35, -0.15) {隣接セルは常に $i\pm 1,\; j\pm 1$ で確定\\高次方向別ステンシル（\texttt{Upwind4} 等）が可能};
+
+  % Arrow showing unification
+  \draw[->, very thick, DocNavy] (4.8, 2.15) -- (6.3, 2.15);
+  \node[above, text=DocNavy, font=\sffamily\scriptsize, align=center] at (5.55, 2.2) {面リストへ\\統一表現};
+
+  % Right: Unstructured cell-face connectivity
+  \node[font=\sffamily\bfseries\small, text=DocInk] at (10.5, 4.35) {(b) 非構造・面ベース表現（\texttt{FaceGeom}）};
+
+  % Owner cell A (quad/poly)
+  \fill[DocNavyBg] (6.9, 1.1) -- (9.1, 0.7) -- (9.6, 2.9) -- (7.4, 3.4) -- cycle;
+  \draw[DocInk, thick] (6.9, 1.1) -- (9.1, 0.7) -- (9.6, 2.9) -- (7.4, 3.4) -- cycle;
+  \fill[DocInk] (8.25, 2.05) circle (2pt);
+  \node[below, text=DocNavy, font=\sffamily\bfseries\footnotesize] at (8.25, 2.05) {owner ($a$)};
+
+  % Neighbour cell B (triangle/poly)
+  \fill[DocSoftBg] (9.1, 0.7) -- (11.5, 1.5) -- (9.6, 2.9) -- cycle;
+  \draw[DocInk, thick] (9.1, 0.7) -- (11.5, 1.5) -- (9.6, 2.9) -- cycle;
+  \fill[DocInk] (10.1, 1.72) circle (2pt);
+  \node[below, text=DocSlate, font=\sffamily\bfseries\footnotesize] at (10.25, 1.72) {neighbour ($b$)};
+
+  % Shared face f
+  \draw[FireBrick!85!black, line width=2.4pt] (9.1, 0.7) -- (9.6, 2.9);
+  \fill[FireBrick!85!black] (9.35, 1.8) circle (2.2pt);
+  \draw[->, very thick, FireBrick!85!black] (9.35, 1.8) -- (10.65, 1.50);
+  \node[above right, text=FireBrick!85!black, font=\sffamily\scriptsize] at (9.45, 2.0) {面 $f$（$\vect{n}_f$）};
+
+  % FaceGeom struct card
+  \node[draw=DocRule, fill=white, rounded corners=2pt, anchor=west, align=left, font=\ttfamily\scriptsize, text=DocInk, inner sep=5pt]
+    at (11.85, 2.2) {
+      \textbf{\color{DocNavy}struct FaceGeom}\\
+      owner = a\\
+      neighbour = b\\
+      area\_vec[3] = $A_f \vect{n}_f$\\
+      centroid[3]\\
+      d\_owner, d\_neighbour
+    };
+
+  \node[align=center, text=DocMuted, font=\sffamily\scriptsize] at (10.5, -0.15) {面 $f$ の流束 $\vect{F}_f$ を 1 回だけ計算し、\\owner へ $+ \vect{F}_f$、neighbour へ $- \vect{F}_f$ を加算 $\Rightarrow$ 厳密保存};
+\end{tikzpicture}

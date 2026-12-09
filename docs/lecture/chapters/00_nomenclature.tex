@@ -1,0 +1,41 @@
+% ============================================================================
+\chapter*{記号一覧（Nomenclature）}
+\addcontentsline{toc}{chapter}{記号一覧（Nomenclature）}
+\markboth{記号一覧}{記号一覧}
+% ============================================================================
+
+本書では、連続体力学・CFD の標準記号と \texttt{RANS\_Solver}（C++20）の変数・型名を以下の通り対応付けて用いる。
+
+\begin{table}[h]
+  \centering
+  \small
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \textbf{記号} & \textbf{物理的・数値的意味} & \textbf{\texttt{RANS\_Solver} での対応} \\
+    \midrule
+    $\rho,\; p,\; T,\; a$ & 密度、静圧、静温、音速（$a = \sqrt{\gamma p/\rho}$） & \texttt{Primitive}（\texttt{core/state.hpp}） \\
+    $\vect{u} = (u, v, w)^\top$ & 流速ベクトル & \texttt{w.u, w.v, w.w} \\
+    $E,\; H$ & 比全エネルギー、比全エンタルピー（$H = E + p/\rho$） & \texttt{Conservative::rho\_E} \\
+    $\vect{Q} = (\rho, \rho u, \rho v, \rho w, \rho E)^\top$ & 保存変数ベクトル & \texttt{struct Conservative} \\
+    $\vect{q} = (\rho, u, v, w, p, T, a)^\top$ & 原始変数ベクトル & \texttt{struct Primitive} \\
+    $\gamma,\; R,\; c_p,\; c_v$ & 比熱比、気体定数、定圧・定積比熱 & \texttt{class IdealGas} \\
+    $\mu,\; \kappa$ & 分子粘性係数（Sutherland 則）、分子熱伝導率 & \texttt{MolecularViscosity} \\
+    $\mu_t,\; \kappa_t$ & 渦粘性係数、乱流熱伝導率（$\kappa_t = c_p\mu_t/\mathrm{Pr}_t$） & \texttt{TurbulenceModel} \\
+    $\tens{\tau},\; \vect{q}_{\mathrm{heat}}$ & 粘性応力テンソル、Fourier 熱流束ベクトル & \texttt{terms/viscous\_term.cpp} \\
+    $\avg{\phi},\; \fluc{\phi}$ & Reynolds 時間平均、Reynolds 変動成分（$\phi = \avg{\phi} + \fluc{\phi}$） & --- \\
+    $\favre{\phi},\; \ffluc{\phi}$ & Favre 密度重み付け平均、Favre 変動成分（$\phi = \favre{\phi} + \ffluc{\phi}$） & --- \\
+    $d$ & 最近傍固体壁面までの距離（壁距離） & \texttt{WallDistanceField} \\
+    $\tilde{\nu}$ & Spalart--Allmaras モデルの修正渦動粘性係数 & \texttt{SaModel}, \texttt{TurbField} \\
+    $k,\; \omega$ & 乱流運動エネルギー、比散逸率（$k$--$\omega$ SST） & \texttt{SstModel}, \texttt{TurbField} \\
+    $\Omega_i,\; V_i,\; \vect{x}_i$ & セル $i$ の検査体積、体積、セル中心座標 & \texttt{Mesh::cell\_volume}, \texttt{cell\_centroid} \\
+    $A_f,\; \vect{n}_f,\; \Delta\vect{S}_f$ & 面 $f$ の面積、単位外向き法線、面積ベクトル（$A_f \vect{n}_f$） & \texttt{FaceGeom}（\texttt{mesh/mesh.hpp}） \\
+    $\vect{F}_c,\; \vect{F}_v$ & 非粘性（対流）流束、粘性（拡散）流束 & \texttt{InviscidFlux}, \texttt{ViscousTerm} \\
+    $\phi_i$ & MUSCL 再構成における勾配制限関数（リミッタ） & \texttt{SlopeLimiter} \\
+    $\vect{R}(\vect{Q})$ & 空間離散化残差ベクトル（定常解で $\vect{R} = \vect{0}$） & \texttt{ResidualWorkspace::residual} \\
+    $\Delta t_i,\; \mathrm{CFL}$ & 局所時間刻み、クーラン数 & \texttt{TimeTerm} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\clearpage

@@ -1,0 +1,44 @@
+\begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
+  % Wall at bottom
+  \fill[DocRule!55] (0.0, 0.0) rectangle (7.4, 0.4);
+  \draw[DocInk, very thick] (0.0, 0.4) -- (7.4, 0.4);
+  \node[text=DocInk, font=\sffamily\scriptsize] at (3.7, 0.2) {固体壁面（$y=0$）};
+
+  % Stretched boundary layer grid (high aspect ratio near wall)
+  \foreach \y in {0.55, 0.78, 1.15, 1.72, 2.55, 3.65} {
+    \draw[DocSlate, thick] (0.4, \y) -- (7.0, \y);
+  }
+  \foreach \x in {0.4, 2.6, 4.8, 7.0} {
+    \draw[DocSlate, thick] (\x, 0.4) -- (\x, 3.65);
+  }
+
+  % Highlight first wall cell
+  \fill[DocNavyBg] (2.6, 0.4) rectangle (4.8, 0.55);
+  \draw[DocNavy, thick] (2.6, 0.4) rectangle (4.8, 0.55);
+
+  % Dimension annotations
+  \draw[<->, FireBrick!85!black, thick] (7.25, 0.4) -- (7.25, 0.55);
+  \node[right, text=FireBrick!85!black, font=\sffamily\scriptsize] at (7.3, 0.48) {$\Delta y_{\min} \sim 10^{-6}\text{--}10^{-5}$};
+  \draw[<->, DocNavy, thick] (2.6, 3.85) -- (4.8, 3.85);
+  \node[above, text=DocNavy, font=\sffamily\scriptsize] at (3.7, 3.85) {$\Delta x \sim 10^{-2}$（$\mathrm{AR} = \Delta x / \Delta y \sim 10^3\text{--}10^4$）};
+
+  % Strong vertical coupling arrows
+  \draw[<->, very thick, DocNavy] (3.7, 0.68) -- (3.7, 1.05);
+  \draw[<->, very thick, DocNavy] (3.7, 1.25) -- (3.7, 1.62);
+  \draw[<->, very thick, DocNavy] (3.7, 1.85) -- (3.7, 2.40);
+  \node[fill=white, inner sep=2pt, text=DocNavy, font=\sffamily\scriptsize] at (3.7, 2.95) {壁法線方向の結合が支配的};
+
+  % Explanation card on right
+  \node[draw=DocRule, fill=DocSoftBg, rounded corners=2pt, anchor=west, align=left, text width=5.4cm, inner sep=8pt]
+    at (8.8, 2.05) {
+      \textbf{\color{DocInk}なぜ陽解法・点緩和は破綻するか}\\[4pt]
+      1. 陽解法の時間刻み制約：\\
+      \quad $\Delta t_{\mathrm{exp}} \lesssim \min\left(\dfrac{\Delta y}{|v|+a},\; \dfrac{\Delta y^2}{2\nu_{\mathrm{eff}}}\right)$\\
+      \quad $\Delta y \sim 10^{-6}$ では 1 ステップが極小。\\[4pt]
+      2. 点型 LU-SGS（1 スイープ）：\\
+      \quad 対角近似のため壁法線方向 $100$ セル\\
+      \quad の強結合を 1 回で伝えきれず停滞。\\[4pt]
+      3. \textbf{\color{DocNavy}対策}：壁法線 1 列を三重対角直接法\\
+      \quad （Line-SGS）＋ Newton--Krylov で解く。
+    };
+\end{tikzpicture}

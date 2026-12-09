@@ -1,0 +1,46 @@
+\begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
+  % Outer Newton loop box
+  \draw[DocRule, thick, dashed, rounded corners=3pt, fill=DocSoftBg!55]
+    (-0.3, -2.55) rectangle (14.4, 2.35);
+  \node[anchor=north west, font=\sffamily\bfseries\footnotesize, text=DocInk]
+    at (-0.1, 2.25) {\texttt{NewtonKrylovIntegrator::step()}（外側 Newton 反復：擬似時間継続 PTC + SER）};
+
+  % Step 1: Residual & PTC
+  \node[draw=DocInk, fill=white, rounded corners=2pt, minimum width=2.4cm, minimum height=1.0cm, align=center]
+    (res) at (1.1, 0.85) {\textbf{残差・CFL 更新}\\$R(Q^n),\; \mathrm{CFL}$\\{\scriptsize\color{DocMuted}SER 則で拡大}};
+
+  % Step 2: Preconditioner build
+  \node[draw=DocNavy, fill=DocNavyBg, thick, rounded corners=2pt, minimum width=2.6cm, minimum height=1.0cm, align=center]
+    (prec) at (4.4, 0.85) {\textbf{前処理器の構築}\\$M \approx \frac{V}{\Delta t}I + \pdv{R}{Q}$\\{\scriptsize\color{DocNavy}Line-SGS LU 分解}};
+
+  % Step 3: Inner GMRES box
+  \draw[DocNavy, thick, rounded corners=3pt, fill=white]
+    (6.2, -1.95) rectangle (11.1, 1.65);
+  \node[anchor=north west, font=\sffamily\bfseries\scriptsize, text=DocNavy]
+    at (6.35, 1.55) {内側反復：\texttt{GmresSolver}（右前処理・CGS2）};
+
+  \node[draw=DocSlate, fill=DocSoftBg, rounded corners=2pt, minimum width=3.9cm, minimum height=0.72cm, align=center]
+    (jfnk) at (8.65, 0.65) {\textbf{JFNK 方向微分（行列フリー）}\\$J\vect{v} \approx \frac{R(Q+\varepsilon \vect{v}) - R(Q)}{\varepsilon}$};
+
+  \node[draw=DocNavy, fill=DocNavyBg, rounded corners=2pt, minimum width=3.9cm, minimum height=0.72cm, align=center]
+    (apply) at (8.65, -0.45) {\textbf{前処理適用}\\$\vect{z} = M^{-1}\vect{v}$（Block-Thomas）};
+
+  \node[draw=DocSlate, fill=white, rounded corners=2pt, minimum width=3.9cm, minimum height=0.58cm, align=center]
+    (arnoldi) at (8.65, -1.42) {Arnoldi 直交化 $\to$ $\Delta Q$ 算出};
+
+  \draw[->, DocNavy] (apply) -- (jfnk);
+  \draw[->, DocSlate] (jfnk.east) -- (10.85, 0.65) |- (arnoldi.east);
+  \draw[->, DocSlate] (arnoldi.west) -- (6.45, -1.42) |- (apply.west);
+
+  % Step 4: Line search & update
+  \node[draw=FireBrick!80!black, fill=white, thick, rounded corners=2pt, minimum width=2.4cm, minimum height=1.05cm, align=center]
+    (ls) at (12.9, 0.85) {\textbf{正値保存線探索}\\$Q^{n+1} = Q^n + \alpha \Delta Q$\\{\scriptsize\color{FireBrick!80!black}$\rho>0, p>0$ 保証}};
+
+  % Main horizontal arrows
+  \draw[->, thick, DocInk] (res) -- (prec);
+  \draw[->, thick, DocInk] (prec) -- (6.2, 0.85);
+  \draw[->, thick, DocInk] (11.1, 0.85) -- (ls);
+
+  % Feedback arrow to next outer step
+  \draw[->, thick, DocSlate] (ls.south) |- (12.9, -2.25) -| node[pos=0.25, below, font=\sffamily\scriptsize, text=DocSlate] {次ステップへ（残差低下に応じて Eisenstat--Walker 許容誤差 $\eta$ を調整）} (res.south);
+\end{tikzpicture}

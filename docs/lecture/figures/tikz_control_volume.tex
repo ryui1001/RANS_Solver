@@ -1,0 +1,42 @@
+\begin{tikzpicture}[>=latex, font=\sffamily\footnotesize]
+  % Control volume polygon (irregular 2D cell representing 3D CV)
+  \fill[DocSoftBg] (1.2, 0.6) -- (5.2, 0.3) -- (6.1, 3.0) -- (3.0, 4.0) -- (0.6, 2.7) -- cycle;
+  \draw[DocInk, very thick] (1.2, 0.6) -- (5.2, 0.3) -- (6.1, 3.0) -- (3.0, 4.0) -- (0.6, 2.7) -- cycle;
+
+  % Cell centroid
+  \fill[DocInk] (3.25, 2.15) circle (2.2pt);
+  \node[anchor=north, text=DocInk] at (3.25, 2.05) {セル中心 $\vect{x}_i$};
+  \node[text=DocSlate, font=\sffamily\small] at (3.25, 2.95) {検査体積 $\Omega_i$（体積 $V_i$）};
+  \node[text=DocMuted, font=\sffamily\scriptsize] at (3.25, 1.35) {セル平均保存量 $\vect{Q}_i = (\rho, \rho\vect{u}, \rho E)_i^\top$};
+
+  % Face f highlighted on right side
+  \draw[DocNavy, line width=2.4pt] (5.2, 0.3) -- (6.1, 3.0);
+  \fill[DocNavy] (5.65, 1.65) circle (2.2pt);
+  \node[anchor=north west, text=DocNavy] at (5.75, 1.35) {境界面 $f$（面積 $A_f$）};
+
+  % Outward normal vector n_f
+  \draw[->, very thick, DocNavy] (5.65, 1.65) -- (7.35, 1.08);
+  \node[anchor=west, text=DocNavy] at (7.4, 1.08) {外向き単位法線 $\vect{n}_f$};
+
+  % Area vector Delta S_f
+  \draw[->, thick, DocSlate, dashed] (5.65, 1.65) -- (7.1, 2.35);
+  \node[anchor=west, text=DocSlate] at (7.15, 2.40) {対流流束 $\vect{F}_c \cdot \vect{n}_f A_f$};
+
+  % Viscous stress / heat flux arrow
+  \draw[->, thick, FireBrick!80!black] (5.65, 1.65) -- (4.45, 2.05);
+  \node[anchor=south east, text=FireBrick!80!black, align=right] at (5.45, 2.25) {粘性応力 $\tens{\tau}\cdot\vect{n}_f$\\熱流束 $-\vect{q}\cdot\vect{n}_f$};
+
+  % Inflow arrow on left face
+  \draw[->, thick, DocMuted] (-0.3, 1.95) -- (0.95, 1.65);
+  \node[anchor=east, text=DocMuted, align=right] at (-0.35, 1.95) {流入流束\\($\vect{u}\cdot\vect{n}_f < 0$)};
+
+  % Explanatory box on right
+  \node[draw=DocRule, fill=DocNavyBg, rounded corners=2pt, anchor=west, align=left, text width=4.6cm, inner sep=7pt]
+    at (8.6, 2.05) {
+      \textbf{\color{DocNavy}保存則の物理的意味}\\[3pt]
+      $\displaystyle \dv{}{t}\int_{\Omega_i} \vect{Q}\,\mathrm{d} V$（内部の増減）\\[4pt]
+      $= -\displaystyle\oint_{\partial\Omega_i}(\vect{F}_c - \vect{F}_v)\cdot\vect{n}\,\mathrm{d} S$\\[2pt]
+      {\scriptsize\color{DocSlate}（境界面を通る正味の流入出）}\\[4pt]
+      $+ \displaystyle\int_{\Omega_i} \vect{S}\,\mathrm{d} V$ {\scriptsize\color{DocSlate}（体積生成・破壊）}
+    };
+\end{tikzpicture}

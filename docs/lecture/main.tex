@@ -1,0 +1,36 @@
+\documentclass[a4paper,10pt]{ltjsreport}
+\usepackage{solver-doc}
+
+% --- Document Metadata ---
+\doccategory{SOLVER THEORY \& IMPLEMENTATION MANUAL}
+\docmaintitle{圧縮性 RANS ソルバー\\理論と実装マニュアル}
+\docheadertitle{圧縮性 RANS ソルバー 理論と実装マニュアル}
+\docsubtitle{支配方程式・乱流モデル・構造／非構造有限体積法・陰解法線形ソルバー（Stage S1--S6）}
+\docauthor{RANS\_Solver Project}
+\docversion{Version 2.0}
+\docdate{\today}
+
+\begin{document}
+
+% --- Cover Page & Front Matter ---
+\makesolvertitle
+
+\tableofcontents
+\clearpage
+\listoffigures
+\clearpage
+
+% --- Nomenclature & Chapters ---
+\input{chapters/00_nomenclature}
+\input{chapters/01_intro}
+\input{chapters/02_equations}
+\input{chapters/03_turbulence}
+\input{chapters/04_discretization}
+\input{chapters/05_linear_solver}
+\input{chapters/06_verification}
+
+% --- Bibliography ---
+\bibliographystyle{plain}
+\bibliography{reference}
+
+\end{document}

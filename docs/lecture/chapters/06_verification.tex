@@ -1,0 +1,69 @@
+% ============================================================================
+\chapter{検証とベンチマーク——コード検証から乱流検証まで}
+\label{ch:verification}
+% ============================================================================
+
+どれだけ美しい支配方程式と離散化・線形ソルバーを実装しても、符号ミスや境界条件の1次落ち、定数の取り違えが1箇所あるだけで、一見もっともらしいが物理的に誤った解が出力されてしまう。
+本章では、CFD 開発における \textbf{Verification（コード検証：方程式を正しく解いているか）} と \textbf{Validation（妥当性確認：正しい方程式を解いているか）} の考え方と、\texttt{RANS\_Solver} の Stage S5--S6 における実測検証結果を整理する。
+
+\section{MMS（人工解の方法）による空間2次精度のコード検証}
+
+非線形な圧縮性 RANS 方程式には、一般の解析解が存在しない。
+そこで「自分の実装した離散化と境界条件が、本当に設計どおりの空間2次精度 $O(h^2)$ を出しているか」を厳密に検査する強力な手法が \textbf{MMS（Method of Manufactured Solutions：人工解の方法）}である~\cite{choudhary2016}。
+
+MMS の手順は驚くほど明快である：
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item 滑らかで無限回微分可能な任意の解析関数 $\vect{Q}_{\mathrm{exact}}(x, y)$（三角関数などの組み合わせ）を「正解」として勝手に決める。
+  \item 元の連続体偏微分方程式 $\mathcal{L}(\vect{Q}) = \vect{0}$ に $\vect{Q}_{\mathrm{exact}}$ を代入し、余った項を人工源項 $\vect{S}_{\mathrm{MMS}} \equiv \mathcal{L}(\vect{Q}_{\mathrm{exact}})$ として記号微分で厳密に求める。
+  \item ソルバーに $\vect{S}_{\mathrm{MMS}}$ を加えて $\mathcal{L}_h(\vect{Q}_h) = \vect{S}_{\mathrm{MMS}}$ を複数の格子解像度（例：$32^2,\; 64^2,\; 128^2$）で解き、離散解と人工解の $L_2$ 誤差 $E_h = \|\vect{Q}_h - \vect{Q}_{\mathrm{exact}}\|_2$ から実測収束次数
+  \begin{equation}
+    p_{\mathrm{obs}} = \frac{\ln(E_{2h} / E_h)}{\ln 2}
+    \label{eq:observed-order}
+  \end{equation}
+  を評価する。
+\end{enumerate}
+
+もし空間2次精度スキーム（MUSCL + 2次粘性 + 2次境界条件）に1箇所でもバグや1次精度落ちが潜んでいれば、$p_{\mathrm{obs}}$ は即座に $1.0$ 付近へ低下する。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig_verification_mms_blasius.pdf}
+  \caption{(a) 固定速度場 SA 輸送 MMS（$32^2, 64^2, 128^2$）の実測 $L_2$ 誤差と理論 $O(h^2)$ 傾きの比較（$p_{\mathrm{obs}} = 2.001$）。(b) Stage S5 Blasius 層流平板および Stage S6 連成 MMS（SA / SST）における実測収束次数 $p_{\mathrm{obs}}$ の一覧（\texttt{STATUS.md} 実測値）。}
+  \label{fig:verification-mms}
+\end{figure}
+
+\begin{implnote}[MMS で実際に発見・修正された 1 次精度落ちの教訓][STATUS.md, docs/s6\_implementation.md]
+  \texttt{RANS\_Solver} の S6 連成 MMS 検証では、当初 $p_{\mathrm{obs}}$ が $0.94\text{--}1.40$ 付近にとどまっていた。
+  原因を切り分けた結果、(1) \texttt{ScalarTransport} の境界面物性評価が1次定数外挿になっていた点、(2) 境界隣接セルでの \texttt{Upwind4Reconstructor} の片側フォールバックが $O(h)$ 誤差を生んでいた点、(3) SA 対流項の非保存形整合性が不十分だった点が特定された。
+  これらを2次線形外挿と \texttt{MusclReconstructor} へ修正したことで、乱流スカラー全変数が $\tilde{\nu}: 1.976$、$k: 2.018$、$\omega: 1.984$ と厳格基準 $2.0 \pm 0.05$ に到達した（図~\ref{fig:verification-mms}(b)）。
+\end{implnote}
+
+\section{層流・乱流ベンチマーク検証（Blasius および NASA TMR）}
+
+コード検証（MMS）で離散化の正しさを確認したうえで、物理的に意味のある流れ場に対するベンチマーク検証を行う。
+\texttt{RANS\_Solver} の S5--S6 では、層流の標準解である \textbf{Blasius 平板境界層} と、NASA Langley の \textbf{Turbulence Modeling Resource（TMR）}~\cite{rumsey2008} が公開している2次元乱流標準ケース（CFL3D / FUN3D とのコード間照合）を用いて検証している。
+
+\begin{table}[htbp]
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.18}
+  \begin{tabular}{@{}p{2.7cm}p{1.8cm}p{2.4cm}p{3.6cm}p{4.3cm}@{}}
+    \toprule
+    \textbf{ベンチマーク} & \textbf{モデル} & \textbf{代表格子} & \textbf{主要検証指標（実測）} & \textbf{参照解との比較・評価} \\
+    \midrule
+    Blasius 層流平板（S5） & 層流 & $64{\times}48 \to 256{\times}96$ & $p_{\mathrm{obs}, u} = 1.964$, $p_{\mathrm{obs}, C_f} = 1.845$ & S5 受入基準（$\ge 1.5$）全項目 PASS \\
+    \texttt{flatplate2d}（S6） & SA (noft2) & $52{,}224$ セル & $C_f(0.97)=0.002703$, $C_D=0.002856$ & TMR 中央値比 $-0.11\%$ / $+0.05\%$（$y^+_{\max}=0.214$、全項目 PASS） \\
+    \texttt{flatplate2d}（S6） & $k$--$\omega$ SST & $208{,}896$ セル & $C_f(0.97)=0.002690$, $C_D=0.002852$ & TMR 中央値比 $-0.04\%$ / $+0.10\%$（$y^+_{\max}=0.127$、全項目 PASS） \\
+    \texttt{bump2d}（S6） & SA / SST & $56{,}320$ セル & $C_L=0.02467$ / $0.02490$ & TMR 参照比 $-0.42\%$ / $-0.27\%$ PASS（Van Albada + 完全収束） \\
+    \texttt{backstep2d}（S6） & SA / SST & $79{,}872$ セル & 再付着点 $x_r = 6.459$ / $6.490$ & 実験値 $6.26$ に対し $+0.20 / +0.23$（SST は CFL3D $6.543$ と $-0.053$ 差） \\
+    \bottomrule
+  \end{tabular}
+  \caption{\texttt{RANS\_Solver}（Stage S5--S6）における主要ベンチマーク検証結果のまとめ（\texttt{STATUS.md} 記録値）。}
+  \label{tab:benchmarks}
+\end{table}
+
+\begin{remark}[理論・離散化・線形ソルバーが噛み合って初めて正しい物理が出る]
+  表~\ref{tab:benchmarks} の \texttt{bump2d}（曲壁バンプ上の乱流境界層）と \texttt{backstep2d}（後方段差の剥離再付着流れ）は、本書で学んだ全要素の総合テストになっている。
+  実際、\texttt{RANS\_Solver} の開発過程でも、(1) 第4章のスケール不変リミッタ（\texttt{VanAlbadaLimiter}）への切替によってバンプ頂部の過剰クリップが解消され、(2) 第5章の非構造壁法線 Line-SGS ＋ Newton--Krylov による完全収束によって初めて SA / SST ともに TMR 参照値（CFL3D・FUN3D）と $1\%$ 未満で一致し、後方段差の剥離再付着渦も正確に再現された。
+  このように、支配方程式・乱流モデル・空間離散化・線形ソルバーのどれか1つでも欠けると正しい物理解に到達できないことが、実データからも明確に見て取れる。
+\end{remark}
