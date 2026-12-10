@@ -21,7 +21,7 @@
 
 namespace rans {
 namespace {
-using Table = std::vector<std::vector<double>>;
+using Table = FlatColumnTable;
 constexpr std::uint64_t kExactIdLimit = std::uint64_t{1} << 53U;
 
 void require(bool valid, const std::string& message) {
@@ -181,8 +181,8 @@ void put_names(std::vector<char>& bytes, const std::array<std::string_view, N>& 
 }
 
 void put_table(std::vector<char>& bytes, const Table& table) {
-  for (const auto& column : table) {
-    for (double value : column) put_uint<8>(bytes, std::bit_cast<std::uint64_t>(value));
+  for (double value : table.data) {
+    put_uint<8>(bytes, std::bit_cast<std::uint64_t>(value));
   }
 }
 
@@ -205,9 +205,9 @@ std::vector<std::string> get_names(std::span<const char> bytes, std::size_t& off
 
 Table get_table(std::span<const char> bytes, std::size_t& offset, std::size_t columns,
                 long long rows) {
-  Table table(columns, std::vector<double>(static_cast<std::size_t>(rows)));
-  for (auto& column : table) {
-    for (double& value : column) value = std::bit_cast<double>(get_uint(bytes, offset, 8));
+  Table table(columns, static_cast<std::size_t>(rows));
+  for (double& value : table.data) {
+    value = std::bit_cast<double>(get_uint(bytes, offset, 8));
   }
   return table;
 }
@@ -235,9 +235,9 @@ void write_field_dump(const std::string& stem, const FieldDumpSpec& spec, const 
   const auto ids = wall_face_ids(mesh, spec.wall_patch_names);
   const auto counts = count_wall_faces(mesh, spec.wall_patch_names);
   const auto n = static_cast<std::size_t>(mesh.n_cells);
-  Table cells(20, std::vector<double>(n));
-  Table walls(10, std::vector<double>(ids.size()));
-  Table faces(5, std::vector<double>(mesh.faces.size()));
+  Table cells(20, n);
+  Table walls(10, ids.size());
+  Table faces(5, mesh.faces.size());
   double residual_sum2 = 0.0;
   for (std::size_t c = 0; c < n; ++c) {
     const Primitive q = in.gas->to_primitive((*in.states)[c], static_cast<long long>(c));

@@ -15,8 +15,8 @@
 | W2-02 | Wave 2 | 3D 乱流閉包 | `rans/model/turbulence_model.hpp`, `sa_model.cpp`, `sst_model.cpp`, `scalar_transport.*` | `compute_eddy_viscosity` および乱流セルコンテキストを 3D 速度勾配テンソル（`grad_w` 含む、3D 渦度・ひずみ）へ統一、重複勾配計算を撤去、3D せん断単体テスト追加 | DONE |
 | W3-01 | Wave 3 | 非構造ライン | `rans/mesh/line_topology.hpp`, `time/line_sgs_preconditioner.cpp`, `turb/scalar_line_sgs.cpp` | Mavriplis (1999) 重み付きグラフによる座標軸非依存ライン抽出（長さ 1 ライン混在・マルチカラー）を実装し平均流・乱流で共有、グローバル $y$ 軸判定＆全領域フォールバックを撤去 | DONE |
 | W3-02 | Wave 3 | 神クラス解体 | `rans/turb/scalar_transport.*`, `turb/scalar_transport_multi.cpp`, `turb/scalar_transport_diagnostics.cpp` | ジャグ配列を全面 CSR 化し、500 行以内に 3 分割して `oversized_src` 0 件を達成 | DONE |
-| W4-01 | Wave 4 | 結合整理 | `solver/solver.cpp`, `time/newton_krylov_integrator.cpp`, `core/profiler.hpp`, `core/parallel_for.cpp` | `dynamic_cast` 0 件、コア層 `getenv` 0 件（明示 `Config` 注入） | PENDING |
-| W4-02 | Wave 4 | ドライバ解体 | `io/`, `post/`, `app/case_builder.*`, `main/flat_plate_main.cpp`, `main/rmesh_rans_main.cpp` | 共通 Factory / I/O / 後処理をライブラリ昇格し、`main/` を 120 行以下の薄いドライバへ解体、`audit_architecture.py --strict` PASS | PENDING |
+| W4-01 | Wave 4 | 結合整理 | `solver/solver.cpp`, `time/newton_krylov_integrator.cpp`, `core/profiler.hpp`, `core/parallel_for.cpp` | `dynamic_cast` 0 件、コア層 `getenv` 0 件（明示 `Config` 注入） | DONE |
+| W4-02 | Wave 4 | ドライバ解体 | `io/field_dump.*`, `app/*_driver.*`, `main/*.cpp` | `FieldDumpFile` フラット化、共通ドライバ/I/O をライブラリ昇格、`main/` を 120 行以下へ解体、`audit_architecture.py --strict` 0 件 PASS | DONE |
 | W5-01 | Wave 5 | 空間離散化 | `grad/ls_stencil.cpp`, `recon/reconstructor.cpp` | Householder QR 分解 WLSQ＋境界拘束 WLSQ 実装、`pick_aligned_cell` 外挿を置換 | PENDING |
 | W5-02 | Wave 5 | 粘性・リミッタ・流束 | `terms/viscous_term.cpp`, `recon/slope_limiter.cpp`, `flux/slau2_flux.*`, `flux/l2roe_flux.*` | Nishikawa $\alpha$-damping ($\alpha=4/3$) 統一・内面/周期コピペ撤去、スケール不変 VK-eps & $R_3$ リミッタ（`Minmod` スタブ削除）、SLAU2 / L2Roe 追加、2次精度 MMS 検証 | PENDING |
 | W6-01 | Wave 6 | 乱流刷新 | `turb/sa_model.cpp`, `turb/sst_model.cpp` | SA-neg (Allmaras et al. 2012) 実装、SST $\tilde{\omega}=\ln\omega$ 変換 (Bassi et al. 2005) 実装 | PENDING |

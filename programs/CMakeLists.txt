@@ -100,7 +100,12 @@ add_library(rans_solver_lib STATIC
   src/turb/scalar_transport_diagnostics.cpp
   src/turb/sa_model.cpp
   src/turb/sst_model.cpp
-  src/turb/turb_bc.cpp)
+  src/turb/turb_bc.cpp
+  src/app/rmesh_dump_driver.cpp
+  src/app/flat_plate_io.cpp
+  src/app/flat_plate_driver.cpp
+  src/app/rmesh_rans_io.cpp
+  src/app/rmesh_rans_driver.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # libm は POSIX 系のみ。Windows の CRT には独立した数学ライブラリが無い。

@@ -43,6 +43,7 @@ struct NewtonKrylovConfig {
   double eps_rel_cd = 5e-6;
   int max_rejects = 8;
   int max_line_search = 12;
+  bool trace = false;
 };
 
 double ser_next_cfl(double residual0, double norm, double prev_norm,

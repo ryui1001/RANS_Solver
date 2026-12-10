@@ -14,6 +14,7 @@
 // ============================================================================
 #include "rans/core/parallel_for.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -29,12 +30,7 @@
 namespace rans {
 namespace {
 
-int read_positive_env(const char* name) {
-  const char* v = std::getenv(name);
-  if (!v) return 0;
-  const int n = std::atoi(v);
-  return n > 0 ? n : 0;
-}
+std::atomic<int> g_thread_override{0};
 
 // プロセスの CPU アフィニティマスクに含まれる「物理コア数」を数える。
 // SMT シス（例: EPYC の cpu18 と cpu42 は同一物理コア）で OpenMP を過剰に
@@ -76,16 +72,12 @@ int physical_cores_in_affinity() {
 constexpr int kDefaultThreadCap = 6;
 
 int max_threads() {
-  // 解決順: RANS_THREADS → OMP_NUM_THREADS → min(アフィニティ内物理コア数, 6) → OpenMP 既定。
-  // 集約規約によりスレッド数はどこでもビット一致なので、既定変更は数値結果へ影響しない。
-  // （明示的に 1 へ戻す場合は RANS_THREADS=1）。
-  int n = read_positive_env("RANS_THREADS");
-  if (n == 0) n = read_positive_env("OMP_NUM_THREADS");
-  if (n == 0) {
+  int n = g_thread_override.load(std::memory_order_relaxed);
+  if (n <= 0) {
     static const int physical = physical_cores_in_affinity();  // 起動時 1 回だけ走査
     if (physical > 0) n = physical < kDefaultThreadCap ? physical : kDefaultThreadCap;
   }
-  if (n == 0) {
+  if (n <= 0) {
 #ifdef RANS_HAVE_OPENMP
     n = omp_get_max_threads();
 #endif
@@ -105,13 +97,7 @@ int effective_threads(long long n_tasks) {
 
 void set_thread_env(int n_threads) {
   if (n_threads < 1) n_threads = 1;
-  char buf[24];
-  std::snprintf(buf, sizeof(buf), "%d", n_threads);
-#ifdef _WIN32
-  _putenv_s("RANS_THREADS", buf);  // MSVC CRT に setenv は無い
-#else
-  setenv("RANS_THREADS", buf, 1);
-#endif
+  g_thread_override.store(n_threads, std::memory_order_relaxed);
 #ifdef RANS_HAVE_OPENMP
   omp_set_num_threads(n_threads);
 #endif

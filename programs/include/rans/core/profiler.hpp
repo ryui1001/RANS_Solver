@@ -24,13 +24,9 @@ class PhaseProfiler {
     long long calls = 0;
   };
 
-  static bool enabled() {
-    static const bool on = []() {
-      const char* v = std::getenv("RANS_PROFILE");
-      return v != nullptr && std::strcmp(v, "0") != 0 && v[0] != '\0';
-    }();
-    return on;
-  }
+  static void set_enabled(bool on) { enabled_flag() = on; }
+
+  static bool enabled() { return enabled_flag(); }
 
   static PhaseProfiler& instance() {
     static PhaseProfiler inst;
@@ -75,6 +71,11 @@ class PhaseProfiler {
   PhaseProfiler() = default;
   ~PhaseProfiler() {
     if (enabled()) dump();
+  }
+
+  static bool& enabled_flag() {
+    static bool on = false;
+    return on;
   }
 
   std::unordered_map<std::string, Entry> entries_;

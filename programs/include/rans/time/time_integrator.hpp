@@ -83,6 +83,7 @@ class TimeIntegrator {
  public:
   virtual ~TimeIntegrator() = default;
   virtual void begin_run() {}
+  virtual void set_max_dt_clip(double /*dt_clip*/) {}
   virtual StepStatus step(const Mesh& mesh, const IdealGas& gas,
                           ResidualEvaluator& eq, StateField& states,
                           ResidualWorkspace& ws) = 0;

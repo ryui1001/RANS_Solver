@@ -141,12 +141,8 @@ NewtonKrylovIntegrator::NewtonKrylovIntegrator(
     NewtonKrylovConfig cfg, std::unique_ptr<NewtonPreconditioner> precond)
     : cfg_(cfg),
       precond_(precond ? std::move(precond) : std::make_unique<LineSgsPreconditioner>()) {
-  // Task 9 (opt-in): 前処理器が LineSgsPreconditioner のときだけ列並列を有効化。
-  // BlockJacobi フォールバック（非構造）やそれ以外の前処理器には影響しない。
   if (cfg_.line_parallel) {
-    if (auto* ls = dynamic_cast<LineSgsPreconditioner*>(precond_.get())) {
-      ls->set_parallel_columns(true);
-    }
+    precond_->set_parallel_columns(true);
   }
 }
 
@@ -504,7 +500,7 @@ StepStatus NewtonKrylovIntegrator::step(const Mesh& mesh, const IdealGas& gas,
     prev_norm_ = norm;
     last_alpha_ = best_alpha;
     last_lin_res_ = lin_res;
-    if (std::getenv("RANS_NK_TRACE")) {
+    if (cfg_.trace) {
       std::cerr << "  [NK] norm=" << norm << " post=" << best_norm
                 << " cfl=" << cfl_used << " matvecs=" << gres.matvecs
                 << " lin_res=" << lin_res << " cos=" << cos_slope

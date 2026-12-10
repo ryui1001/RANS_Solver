@@ -18,7 +18,7 @@ class SspRk2Integrator final : public TimeIntegrator {
  public:
   explicit SspRk2Integrator(double max_dt_clip = 0.0);
 
-  void set_max_dt_clip(double dt_clip) { max_dt_clip_ = dt_clip; }
+  void set_max_dt_clip(double dt_clip) override { max_dt_clip_ = dt_clip; }
 
   StepStatus step(const Mesh& mesh, const IdealGas& gas,
                   ResidualEvaluator& eq, StateField& states,

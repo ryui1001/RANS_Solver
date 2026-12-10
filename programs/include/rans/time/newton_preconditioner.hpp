@@ -60,6 +60,7 @@ class NewtonPreconditioner {
   // 実効設定値の記録用アクセス（S5.5 前処理スキャンの JSON 記録専用。数値経路不変）。
   virtual PrecondOptions options() const { return {}; }
   virtual const char* scheme_name() const { return "none"; }
+  virtual void set_parallel_columns(bool /*on*/) {}
 };
 
 class ScalarJacobiPreconditioner : public NewtonPreconditioner {

@@ -13,8 +13,6 @@
 #include <cmath>
 #include <iostream>
 
-#include "rans/time/ssprk2_integrator.hpp"
-
 namespace rans {
 
 Solver::Solver(const Mesh& mesh, const IdealGas& gas, EquationSystem eq,
@@ -46,12 +44,11 @@ StepReport Solver::run(StateField& states, const StepControl& control) {
     return rep;
   }
 
-  auto* rk2 = dynamic_cast<SspRk2Integrator*>(integrator_.get());
   double t = 0.0;
 
   for (long long step = 0; step < control.max_steps; ++step) {
-    if (rk2 && control.stop_on_t_final && control.t_final > 0.0) {
-      rk2->set_max_dt_clip(std::fmax(0.0, control.t_final - t));
+    if (control.stop_on_t_final && control.t_final > 0.0) {
+      integrator_->set_max_dt_clip(std::fmax(0.0, control.t_final - t));
     }
 
     const StepStatus st = integrator_->step(mesh_, gas_, eq_, states, ws_);

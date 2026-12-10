@@ -68,13 +68,38 @@ inline constexpr std::array<std::string_view, 5> kFieldDumpFaceColumns = {
 // メタ JSON の数値だけは、非有限値（NaN / ±Inf）を null として保存する。
 void write_field_dump(const std::string& stem, const FieldDumpSpec& spec, const FieldDumpInputs& in);
 
+struct FlatColumnTable {
+  std::size_t n_cols = 0;
+  std::size_t n_rows = 0;
+  std::vector<double> data;  // column-major: col * n_rows + row
+
+  FlatColumnTable() = default;
+  FlatColumnTable(std::size_t cols, std::size_t rows)
+      : n_cols(cols), n_rows(rows), data(cols * rows, 0.0) {}
+
+  void resize(std::size_t cols, std::size_t rows) {
+    n_cols = cols;
+    n_rows = rows;
+    data.assign(cols * rows, 0.0);
+  }
+  std::size_t size() const noexcept { return n_cols; }
+  bool empty() const noexcept { return n_cols == 0; }
+  std::span<double> operator[](std::size_t col) noexcept {
+    return {data.data() + col * n_rows, n_rows};
+  }
+  std::span<const double> operator[](std::size_t col) const noexcept {
+    return {data.data() + col * n_rows, n_rows};
+  }
+  std::span<const double> front() const noexcept { return (*this)[0]; }
+};
+
 struct FieldDumpFile {
   std::string meta_json;
   long long n_cells = 0, n_wall_rows = 0, n_face_rows = 0;
   std::vector<std::string> cell_columns, wall_columns, face_columns;
-  std::vector<std::vector<double>> cell_data;
-  std::vector<std::vector<double>> wall_data;
-  std::vector<std::vector<double>> face_data;
+  FlatColumnTable cell_data;
+  FlatColumnTable wall_data;
+  FlatColumnTable face_data;
 };
 // 書式・件数・列名・checksum・行数の不整合は InvalidMesh を送出する。
 FieldDumpFile read_field_dump(const std::string& stem);

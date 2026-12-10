@@ -50,7 +50,7 @@ class LineSgsPreconditioner final : public BlockJacobiPreconditioner {
   // streamwise_sgs=false の apply 列求解を並列化する。列は互いに独立で
   // 列内演算順も変えないため、ON でも OFF とビット一致・スレッド数非依存。
   // streamwise の x 方向前後進 Gauss-Seidel は列が結合するので逐次のまま。
-  void set_parallel_columns(bool on) { parallel_columns_ = on; }
+  void set_parallel_columns(bool on) override { parallel_columns_ = on; }
   bool parallel_columns() const { return parallel_columns_; }
 
  private:
