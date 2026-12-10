@@ -406,9 +406,25 @@ class MmsDirichletBc final : public BoundaryCondition {
         G[3][k] = grad_T[3 * own + static_cast<std::size_t>(k)];
       }
       const double d1 = f.d_owner;
+      double mu = ex.mu_eff;
+      double u_f = ex.u;
+      double v_f = ex.v;
+      double kappa = ex.kappa_eff;
       if (d1 > 0.0) {
+        const double tx = -n[1];
+        const double ty = n[0];
+        const double half_gp = 0.5 * (2.0 * d1) / std::sqrt(3.0);
+        const ExactPoint ex_vp = eval_exact_base(f.centroid[0] + half_gp * tx,
+                                                 f.centroid[1] + half_gp * ty, gas);
+        const ExactPoint ex_vm = eval_exact_base(f.centroid[0] - half_gp * tx,
+                                                 f.centroid[1] - half_gp * ty, gas);
         const double phi_o[4] = {w.u, w.v, w.w, w.T};
-        const double phi_f[4] = {ex.u, ex.v, 0.0, ex.T};
+        const double phi_f[4] = {0.5 * (ex_vp.u + ex_vm.u), 0.5 * (ex_vp.v + ex_vm.v),
+                                 0.0, 0.5 * (ex_vp.T + ex_vm.T)};
+        mu = 0.5 * (ex_vp.mu_eff + ex_vm.mu_eff);
+        u_f = phi_f[0];
+        v_f = phi_f[1];
+        kappa = 0.5 * (ex_vp.kappa_eff + ex_vm.kappa_eff);
         const long long c2 = opp[pi];
         if (c2 >= 0) {
           const std::size_t u2 = static_cast<std::size_t>(c2);
@@ -441,7 +457,6 @@ class MmsDirichletBc final : public BoundaryCondition {
         }
       }
       const double div = G[0][0] + G[1][1] + G[2][2];
-      const double mu = ex.mu_eff;
       double m[3]{};
       for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
@@ -450,8 +465,8 @@ class MmsDirichletBc final : public BoundaryCondition {
           m[i] += tau_ij * n[j];
         }
       }
-      const double work = ex.u * m[0] + ex.v * m[1];
-      const double qn = -ex.kappa_eff * (G[3][0] * n[0] + G[3][1] * n[1] + G[3][2] * n[2]);
+      const double work = u_f * m[0] + v_f * m[1];
+      const double qn = -kappa * (G[3][0] * n[0] + G[3][1] * n[1] + G[3][2] * n[2]);
       const Flux5 fv{0.0, -m[0] * f.area, -m[1] * f.area, -m[2] * f.area,
                      -(work - qn) * f.area};
       ws.residual[own] += fv;
@@ -792,7 +807,7 @@ class BoundaryExtrapGradient final : public GradientEvaluator {
       std::make_unique<InviscidTerm>(
           std::make_unique<MusclReconstructor>(std::make_unique<NoLimiter>(), 0.0, false, true),
           std::make_unique<SlauFlux>()),
-      std::make_unique<ViscousTerm>(std::make_unique<BoundaryExtrapGradient>(mesh),
+      std::make_unique<ViscousTerm>(std::make_unique<LeastSquaresGradient>(mesh),
                                     std::make_unique<ConstantViscosity>(kMuMol),
                                     std::move(turb_model)),
       std::move(src_ns), std::move(bcs), std::make_unique<SteadyLocalTimeTerm>(10.0));
