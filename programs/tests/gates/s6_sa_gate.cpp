@@ -917,13 +917,9 @@ int main(int argc, char** argv) {
       // sweeps<1 の入口ガードは部品側 ScalarLineSgs::solve へ移行した
       // （5 章 Step 6 で ScalarTransportSpec::line_sweeps を削除）。
       const ScalarLineSgs sgs(mesh);
-      const auto stencils = build_ls_stencils(mesh);
+      const std::size_t nnz = sgs.stencil_csr().neighbours.size();
       std::vector<double> diag(nc, 1.0), rhs(nc, 0.0), x(nc, 0.0);
-      std::vector<std::vector<double>> lower(nc), upper(nc);
-      for (std::size_t c = 0; c < nc; ++c) {
-        lower[c].assign(stencils[c].neighbours.size(), 0.0);
-        upper[c].assign(stencils[c].neighbours.size(), 0.0);
-      }
+      std::vector<double> lower(nnz, 0.0), upper(nnz, 0.0);
       GATE_CHECK(rejects([&] { sgs.solve(diag, rhs, lower, upper, x, 0); }));
       GATE_CHECK(rejects([&] { sgs.solve(diag, rhs, lower, upper, x, 2); }));
       const ScalarTransportSpec valid_spec;

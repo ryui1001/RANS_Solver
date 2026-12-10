@@ -323,24 +323,22 @@ int main(int argc, char** argv) {
       ScalarLineSgs sline(curved);
       GATE_CHECK(sline.has_wall_normal_lines() && sline.num_lines() == 3);
       const std::size_t nc = static_cast<std::size_t>(curved.n_cells);
-      const std::vector<LsStencil> sts = build_ls_stencils(curved);
+      const LsStencilCsr& csr = sline.stencil_csr();
       std::vector<double> diag(nc, 1.0e8);
       std::vector<double> res(nc, 0.0);
-      std::vector<std::vector<double>> lower(nc), upper(nc);
+      std::vector<double> lower(csr.neighbours.size(), 0.0), upper(csr.neighbours.size(), 0.0);
       for (std::size_t c = 0; c < nc; ++c) {
-        lower[c].assign(sts[c].neighbours.size(), 0.0);
-        upper[c].assign(sts[c].neighbours.size(), 0.0);
         res[c] = 1.0 + 0.5 * static_cast<double>(c);
         // 壁法線隣接のみ強い結合（1e7）を入れて 1D 三重対角厳密解を検査。
-        for (std::size_t k = 0; k < sts[c].neighbours.size(); ++k) {
-          const long long nb = sts[c].neighbours[k];
+        for (std::size_t p = csr.row_ptr[c]; p < csr.row_ptr[c + 1]; ++p) {
+          const long long nb = csr.neighbours[p];
           const double dx = std::fabs(curved.cell_centroid[3 * static_cast<std::size_t>(nb)] -
                                       curved.cell_centroid[3 * c]);
           const double dy = std::fabs(curved.cell_centroid[3 * static_cast<std::size_t>(nb) + 1] -
                                       curved.cell_centroid[3 * c + 1]);
           if (dy > dx) {
-            if (nb < static_cast<long long>(c)) lower[c][k] = 1.0e7;
-            else upper[c][k] = 1.0e7;
+            if (nb < static_cast<long long>(c)) lower[p] = 1.0e7;
+            else upper[p] = 1.0e7;
           }
         }
       }
@@ -349,8 +347,8 @@ int main(int argc, char** argv) {
       double max_err = 0.0;
       for (std::size_t c = 0; c < nc; ++c) {
         double ax = diag[c] * x[c];
-        for (std::size_t k = 0; k < sts[c].neighbours.size(); ++k) {
-          ax -= (lower[c][k] + upper[c][k]) * x[static_cast<std::size_t>(sts[c].neighbours[k])];
+        for (std::size_t p = csr.row_ptr[c]; p < csr.row_ptr[c + 1]; ++p) {
+          ax -= (lower[p] + upper[p]) * x[static_cast<std::size_t>(csr.neighbours[p])];
         }
         max_err = std::fmax(max_err, std::fabs(ax - res[c]) / std::fabs(res[c]));
       }
@@ -362,6 +360,27 @@ int main(int argc, char** argv) {
       sline.solve_line(diag, zero_res, lower, upper, x, 2);
       for (std::size_t c = 0; c < nc; ++c) GATE_CHECK(x[c] == x_before[c]);
       report("scalar_line_sgs_stiff_tridiagonal_exact");
+    }
+
+    // 6. Wave 3: 座標軸非依存 Mavriplis 重み付きグラフ LineTopology（x 方向異方性メッシュ）。
+    //    dx << dy（AR=20）のため x 方向が壁法線となる。旧 |n_y| > |n_x| では誤方向だが、
+    //    w_f = A_f / |x_R - x_L| により x 方向 4 セル鎖 × 3 本を正しく抽出し、
+    //    LineSgsPreconditioner と ScalarLineSgs の双方がフォールバックせず動作する。
+    {
+      const IdealGas gas(1.4, 287.05, 0.72);
+      const Mesh x_aniso = BoxMeshGenerator({.nx = 4, .ny = 3, .nz = 1,
+                                             .lx = 0.04, .ly = 0.6, .lz = 0.1}).build();
+      const LineTopology lt = LineTopology::build(x_aniso);
+      GATE_CHECK(lt.n_lines == 3 && lt.max_line_len == 4 && lt.n_multi_cell_lines == 3);
+      GATE_CHECK(lt.n_colors >= 2);
+      const UniformField uf = make_uniform_field(x_aniso, gas);
+      LineSgsPreconditioner pre;
+      pre.build(x_aniso, gas, uf.states, uf.prim, nullptr, nullptr, 1.0);
+      GATE_CHECK(std::string(pre.scheme_name()) != "block_jacobi_fallback");
+      GATE_CHECK(pre.inferred_nx() == 3 && pre.inferred_ny() == 4);
+      ScalarLineSgs sline(x_aniso);
+      GATE_CHECK(sline.has_wall_normal_lines() && sline.num_lines() == 3);
+      report("mavriplis_weighted_graph_x_anisotropic_lines");
     }
 
     if (!json_path.empty()) write_json(json_path);

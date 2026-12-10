@@ -225,7 +225,7 @@ class ScalarTransport {
   TransportCellContext make_context(std::size_t cell, std::span<const double> phi,
                                     std::span<const Primitive> prim) const;
 
-  std::size_t stencil_index(long long cell, long long other) const;
+  std::size_t stencil_slot(long long cell, long long other) const;
   void validate_inputs(const TurbField& field, std::span<const Primitive> prim,
                        std::span<const double> mu_mol) const;
   void prepare(const TurbField& field, std::span<const Primitive> prim,
@@ -235,10 +235,10 @@ class ScalarTransport {
   void prepare_multi_scalar(int scalar_idx, const TurbField& field,
                             std::span<const Primitive> prim,
                             const ScalarTransportSpec& spec) const;
-  // 陰行列 A = D − lower − upper のみを組み立てる（右辺は残差アクセサから得る）。
+  // 陰行列 A = D − lower − upper のみを組み立てる（平坦 CSR 配列、ジャグ配列ゼロ）。
   // NOLINTBEGIN(bugprone-easily-swappable-parameters): lower/upper は前進・後退で別役割
-  void assemble_system(std::vector<double>& diag, std::vector<std::vector<double>>& lower,
-                       std::vector<std::vector<double>>& upper,
+  void assemble_system(std::vector<double>& diag, std::vector<double>& lower,
+                       std::vector<double>& upper,
                        std::span<const double> rho_weight = {});
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
@@ -257,16 +257,16 @@ class ScalarTransport {
   ScalarLineSgs sgs_;
   // スカラー対流の面値再構成部品（ループ外で 1 回だけ仮想呼び出し）。
   std::unique_ptr<ScalarReconstructor> recon_;
-  std::vector<LsStencil> stencils_;
+  LsStencilCsr stencil_csr_;
   std::vector<FaceConn> faces_;
   // faces_ と 1 対 1。周期面は owner 側・neighbour 側で面中心が異なるため
   // ScalarFaceGeom の centroid / centroid_nb へ夫々を入れる。
   std::vector<ScalarFaceGeom> face_geom_;
 
-  // 1 ステップ中は freeze する作業領域（residual_l2 からも参照するため mutable）。
+  // 1 ステップ中は freeze する作業領域（平坦 CSR、ジャグ配列ゼロ）。
   mutable std::vector<double> diag_spatial_;
-  mutable std::vector<std::vector<double>> off_coef_;
-  mutable std::vector<std::vector<double>> lam_off_;
+  mutable std::vector<double> off_coef_;
+  mutable std::vector<double> lam_off_;
   mutable std::vector<double> lam_sum_;
   mutable std::vector<double> dt_c_;
   mutable std::vector<double> face_mdot_;
@@ -300,15 +300,14 @@ class ScalarTransport {
   // step / prepare で使い回す作業バッファ（毎 step のヒープ確保を排除）。
   mutable std::vector<double> dt_denom_;
   mutable std::vector<double> face_flux_buf_;
-  // セル→隣接面 CSR（faces_ 添字昇順）。prepare_multi_scalar / accumulate_residual の
-  // 並列セル集約で直列面ループとビット同一の加算順を保証する。
+  // セル→隣接面 CSR（faces_ 添字昇順）。
   std::vector<std::size_t> cell_face_ptr_;
   std::vector<std::size_t> cell_face_idx_;
   std::vector<unsigned char> cell_face_is_owner_;
   std::vector<double> step_diag_;
   std::vector<double> step_residual_;
-  std::vector<std::vector<double>> step_lower_;
-  std::vector<std::vector<double>> step_upper_;
+  std::vector<double> step_lower_;
+  std::vector<double> step_upper_;
   // ΔF は face_conv_corr_ から残差経由で右辺へ載るため、独立した RHS 配列は持たない。
   // クリップ発動数の診断カウンタ（step 末尾で更新するだけ）。
   std::size_t clip_cells_last_step_ = 0;

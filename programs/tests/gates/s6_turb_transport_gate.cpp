@@ -439,23 +439,21 @@ int main(int argc, char** argv) {
                                           .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
       const auto nc = static_cast<std::size_t>(mesh.n_cells);
       const ScalarLineSgs sgs(mesh);
-      const auto stencils = build_ls_stencils(mesh);
+      const LsStencilCsr& csr = sgs.stencil_csr();
       std::vector<double> diag(nc, 10.0), rhs(nc), x(nc, 0.0), x_exact(nc);
-      std::vector<std::vector<double>> lower(nc), upper(nc);
+      std::vector<double> lower(csr.neighbours.size(), 0.0), upper(csr.neighbours.size(), 0.0);
       for (std::size_t c = 0; c < nc; ++c) {
-        lower[c].assign(stencils[c].neighbours.size(), 0.0);
-        upper[c].assign(stencils[c].neighbours.size(), 0.0);
         x_exact[c] = static_cast<double>(c + 1);
       }
       auto build_rhs = [&](bool use_upper) {
         std::fill(rhs.begin(), rhs.end(), 0.0);
         for (std::size_t c = 0; c < nc; ++c) {
           rhs[c] = diag[c] * x_exact[c];
-          for (std::size_t k = 0; k < stencils[c].neighbours.size(); ++k) {
-            const bool selected =
-                use_upper ? (stencils[c].neighbours[k] > static_cast<long long>(c))
-                          : (stencils[c].neighbours[k] < static_cast<long long>(c));
-            if (selected) rhs[c] += 0.5 * x_exact[static_cast<std::size_t>(stencils[c].neighbours[k])];
+          for (std::size_t p = csr.row_ptr[c]; p < csr.row_ptr[c + 1]; ++p) {
+            const long long nb = csr.neighbours[p];
+            const bool selected = use_upper ? (nb > static_cast<long long>(c))
+                                            : (nb < static_cast<long long>(c));
+            if (selected) rhs[c] += 0.5 * x_exact[static_cast<std::size_t>(nb)];
           }
         }
       };
@@ -463,11 +461,11 @@ int main(int argc, char** argv) {
         double worst = 0.0;
         for (std::size_t c = 0; c < nc; ++c) {
           double value = diag[c] * x[c];
-          for (std::size_t k = 0; k < stencils[c].neighbours.size(); ++k) {
-            const bool selected =
-                use_upper ? (stencils[c].neighbours[k] > static_cast<long long>(c))
-                          : (stencils[c].neighbours[k] < static_cast<long long>(c));
-            if (selected) value += 0.5 * x[static_cast<std::size_t>(stencils[c].neighbours[k])];
+          for (std::size_t p = csr.row_ptr[c]; p < csr.row_ptr[c + 1]; ++p) {
+            const long long nb = csr.neighbours[p];
+            const bool selected = use_upper ? (nb > static_cast<long long>(c))
+                                            : (nb < static_cast<long long>(c));
+            if (selected) value += 0.5 * x[static_cast<std::size_t>(nb)];
           }
           worst = std::max(worst, std::abs(value - rhs[c]));
         }
@@ -475,16 +473,16 @@ int main(int argc, char** argv) {
       };
       double worst = 0.0;
       for (bool use_upper : {true, false}) {
+        std::fill(lower.begin(), lower.end(), 0.0);
+        std::fill(upper.begin(), upper.end(), 0.0);
         for (std::size_t c = 0; c < nc; ++c) {
-          std::fill(lower[c].begin(), lower[c].end(), 0.0);
-          std::fill(upper[c].begin(), upper[c].end(), 0.0);
-          for (std::size_t k = 0; k < stencils[c].neighbours.size(); ++k) {
-            const bool selected =
-                use_upper ? (stencils[c].neighbours[k] > static_cast<long long>(c))
-                          : (stencils[c].neighbours[k] < static_cast<long long>(c));
+          for (std::size_t p = csr.row_ptr[c]; p < csr.row_ptr[c + 1]; ++p) {
+            const long long nb = csr.neighbours[p];
+            const bool selected = use_upper ? (nb > static_cast<long long>(c))
+                                            : (nb < static_cast<long long>(c));
             if (selected) {
-              if (use_upper) upper[c][k] = -0.5;
-              else lower[c][k] = -0.5;
+              if (use_upper) upper[p] = -0.5;
+              else lower[p] = -0.5;
             }
           }
         }

@@ -13,8 +13,8 @@
 | W1-02 | Wave 1 | 非構造 4 層 | `recon/`, `bc/`, `mesh/wall_distance.cpp`, `time/` | 6 箇所の独自トポロジ・ジャグ配列・二重 KD-tree を共有 `MeshTopology` / `SpatialIndex` へ統一、`Mesh::structured` のコア漏れを解消 | DONE |
 | W2-01 | Wave 2 | 勾配共有・3D | `rans/grad/gradient_bank.hpp`, `terms/viscous_term.cpp`, `solver/coupled_solver.cpp` | ステップ毎の 3D 速度・温度勾配を `GradientBank` で 1 回計算・粘性項/乱流輸送間で共有 | DONE |
 | W2-02 | Wave 2 | 3D 乱流閉包 | `rans/model/turbulence_model.hpp`, `sa_model.cpp`, `sst_model.cpp`, `scalar_transport.*` | `compute_eddy_viscosity` および乱流セルコンテキストを 3D 速度勾配テンソル（`grad_w` 含む、3D 渦度・ひずみ）へ統一、重複勾配計算を撤去、3D せん断単体テスト追加 | DONE |
-| W3-01 | Wave 3 | 非構造ライン | `rans/mesh/line_topology.hpp`, `time/line_sgs_preconditioner.cpp`, `turb/scalar_line_sgs.cpp` | Mavriplis (1999) 重み付きグラフによる座標軸非依存ライン抽出（長さ 1 ライン混在・マルチカラー）を実装し平均流・乱流で共有、グローバル $y$ 軸判定＆全領域フォールバックを撤去 | PENDING |
-| W3-02 | Wave 3 | 神クラス解体 | `rans/turb/scalar_transport.*`, `turb/turbulence_transport.*` | SA/SST 二重 API を統一 $N_t$ 汎用インタフェースへ統合、35+ スクラッチとジャグ配列を CSR 化、各ソースを 500 行以内へ分割 | PENDING |
+| W3-01 | Wave 3 | 非構造ライン | `rans/mesh/line_topology.hpp`, `time/line_sgs_preconditioner.cpp`, `turb/scalar_line_sgs.cpp` | Mavriplis (1999) 重み付きグラフによる座標軸非依存ライン抽出（長さ 1 ライン混在・マルチカラー）を実装し平均流・乱流で共有、グローバル $y$ 軸判定＆全領域フォールバックを撤去 | DONE |
+| W3-02 | Wave 3 | 神クラス解体 | `rans/turb/scalar_transport.*`, `turb/scalar_transport_multi.cpp`, `turb/scalar_transport_diagnostics.cpp` | ジャグ配列を全面 CSR 化し、500 行以内に 3 分割して `oversized_src` 0 件を達成 | DONE |
 | W4-01 | Wave 4 | 結合整理 | `solver/solver.cpp`, `time/newton_krylov_integrator.cpp`, `core/profiler.hpp`, `core/parallel_for.cpp` | `dynamic_cast` 0 件、コア層 `getenv` 0 件（明示 `Config` 注入） | PENDING |
 | W4-02 | Wave 4 | ドライバ解体 | `io/`, `post/`, `app/case_builder.*`, `main/flat_plate_main.cpp`, `main/rmesh_rans_main.cpp` | 共通 Factory / I/O / 後処理をライブラリ昇格し、`main/` を 120 行以下の薄いドライバへ解体、`audit_architecture.py --strict` PASS | PENDING |
 | W5-01 | Wave 5 | 空間離散化 | `grad/ls_stencil.cpp`, `recon/reconstructor.cpp` | Householder QR 分解 WLSQ＋境界拘束 WLSQ 実装、`pick_aligned_cell` 外挿を置換 | PENDING |

@@ -48,6 +48,7 @@ add_library(rans_solver_lib STATIC
   src/core/parallel_for.cpp
   src/mesh/mesh.cpp
   src/mesh/mesh_topology.cpp
+  src/mesh/line_topology.cpp
   src/mesh/spatial_index.cpp
   src/mesh/unstructured_builder.cpp
   src/mesh/native_mesh_reader.cpp
@@ -95,6 +96,8 @@ add_library(rans_solver_lib STATIC
   src/turb/scalar_slope_limiter.cpp
   src/turb/scalar_reconstructor.cpp
   src/turb/scalar_transport.cpp
+  src/turb/scalar_transport_multi.cpp
+  src/turb/scalar_transport_diagnostics.cpp
   src/turb/sa_model.cpp
   src/turb/sst_model.cpp
   src/turb/turb_bc.cpp)

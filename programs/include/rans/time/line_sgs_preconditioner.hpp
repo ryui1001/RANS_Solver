@@ -18,6 +18,7 @@
 #include <array>
 #include <vector>
 
+#include "rans/mesh/line_topology.hpp"
 #include "rans/time/newton_preconditioner.hpp"
 
 namespace rans {
@@ -83,12 +84,7 @@ class LineSgsPreconditioner final : public BlockJacobiPreconditioner {
   bool rb_safe_ = false;         // 全 x 隣接が異なる列偶奇なら Red-Black 列並列が厳密無競合
   bool uniform_x_fast_ = false;  // 構造 x-fast 矩形格子なら既存 stride 直接経路を使用
 
-  // 非構造 v2 壁法線鎖 CSR（列 i のセルは col_cells_[col_offsets_[i] .. col_offsets_[i+1])）
-  std::vector<int> col_offsets_;
-  std::vector<long long> col_cells_;
-  std::vector<int> cell_col_;
-  std::vector<int> cell_y_slot_;
-
+  LineTopology lines_;
   std::vector<LineEdge> y_minus_, y_plus_, x_minus_, x_plus_;
   std::vector<M5> line_K_, line_U_, line_Bp_inv_;
   std::vector<M5> line_Lx_, line_Ux_;
