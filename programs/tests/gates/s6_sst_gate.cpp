@@ -206,10 +206,10 @@ void test_conformability_and_closure() {
   std::fill(tf.scalar(0).begin(), tf.scalar(0).end(), 0.25);
   std::fill(tf.scalar(1).begin(), tf.scalar(1).end(), 50.0);
   const auto prim = uniform_prim(mesh.n_cells, 1.2, 20.0, 0.0);
-  std::vector<double> grad_u(3 * nc, 0.0), grad_v(3 * nc, 0.0);
+  std::vector<double> grad_u(3 * nc, 0.0), grad_v(3 * nc, 0.0), grad_w(3 * nc, 0.0);
   grad_u[1] = 120.0;  // せん断 ∂u/∂y
   std::vector<double> mu_mol(nc, 1.8e-5), mu_t(nc, -1.0), kappa_t(nc, -1.0);
-  sst.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, mu_mol, mu_t, kappa_t);
+  sst.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, grad_w, mu_mol, mu_t, kappa_t);
   const double cp_over_prt = gas.cp() / SstModel::kPrT;
   for (std::size_t c = 0; c < nc; ++c) {
     GATE_CHECK(std::isfinite(mu_t[c]) && mu_t[c] > 0.0);
@@ -473,6 +473,70 @@ void test_coupled_smoke() {
   report("sst_coupled_smoke");
 }
 
+void test_3d_shear_vorticity_and_gradient_bank() {
+  BoxSpec spec{.nx = 4, .ny = 4, .nz = 4, .lx = 0.4, .ly = 0.4, .lz = 0.4};
+  const Mesh mesh = BoxMeshGenerator(spec).build();
+  const IdealGas gas(1.4, 287.05);
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  const WallDistanceField wf = make_defined_dist(mesh.n_cells, 0.05);
+  TurbField tf;
+  tf.resize(nc, 2);
+  std::fill(tf.scalar(0).begin(), tf.scalar(0).end(), 0.25);
+  std::fill(tf.scalar(1).begin(), tf.scalar(1).end(), 10.0);
+  const SstModel sst(tf, wf);
+
+  // 純粋な 3D せん断（∂u/∂z = 80, ∂w/∂y = 60, xy せん断は 0）:
+  // Ω_3D = sqrt(60² + 80² + 0²) = 100。旧 2D 実装なら Ω=0 で誤計算していた。
+  std::vector<double> grad_u(3 * nc, 0.0), grad_v(3 * nc, 0.0), grad_w(3 * nc, 0.0);
+  for (std::size_t c = 0; c < nc; ++c) {
+    grad_u[3 * c + 2] = 80.0;
+    grad_w[3 * c + 1] = 60.0;
+  }
+  const auto prim = uniform_prim(mesh.n_cells, 1.2, 20.0, 0.0);
+  std::vector<double> mu_mol(nc, 1.8e-5), mu_t(nc, 0.0), kappa_t(nc, 0.0);
+  sst.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, grad_w, mu_mol, mu_t, kappa_t);
+  const double f2_ref = SstModel::blending_f2(0.25, 10.0, 0.05, 1.8e-5 / 1.2);
+  const double mu_t_ref = SstModel::eddy_viscosity(1.2, 0.25, 10.0, 100.0, f2_ref);
+  const double mu_t_2d_wrong = SstModel::eddy_viscosity(1.2, 0.25, 10.0, 0.0, f2_ref);
+  GATE_CHECK(std::fabs(mu_t[0] - mu_t_ref) < 1e-12 * mu_t_ref);
+  GATE_CHECK(mu_t[0] < mu_t_2d_wrong * 0.5);
+
+  // 3D ひずみ生成項: du/dz = 50 のみ → strain_term = 50² = 2500 > 0。
+  MultiTransportCellContext ctx{};
+  ctx.phi[0] = 0.01;
+  ctx.phi[1] = 20.0;
+  ctx.d_wall = 0.05;
+  ctx.nu = 1.5e-5;
+  ctx.mu_mol = 1.8e-5;
+  ctx.rho = 1.2;
+  ctx.du_dz = 50.0;
+  ctx.omega_vort = 50.0;
+  MultiTransportCellResult res{};
+  sst.evaluate_cell(ctx, res);
+  GATE_CHECK(res.s_explicit[0] > 0.0);
+  GATE_CHECK(res.s_explicit[1] > 0.0);
+
+  // GradientBank 共有と ScalarTransport 自己計算の一致検証。
+  std::vector<Primitive> shear_prim(nc);
+  for (std::size_t c = 0; c < nc; ++c) {
+    const double z = mesh.cell_centroid[3 * c + 2];
+    shear_prim[c] = Primitive{.rho = 1.2, .u = 10.0 + 40.0 * z, .v = 0.0, .w = 0.0,
+                              .p = 101325.0, .T = 300.0, .a = 347.0};
+  }
+  LeastSquaresGradient ls_grad(mesh);
+  GradientBank bank;
+  bank.update(ls_grad, mesh, shear_prim);
+  ScalarTransport tr_self(mesh, gas, wf);
+  tr_self.set_multi_source(&sst);
+  const auto r_self = tr_self.residual_l2(tf, shear_prim, mu_mol);
+  tr_self.set_shared_gradients(&bank);
+  const auto r_shared = tr_self.residual_l2(tf, shear_prim, mu_mol);
+  GATE_CHECK(r_self.size() == 2 && r_shared.size() == 2);
+  GATE_CHECK(std::fabs(r_self[0] - r_shared[0]) <= 1e-13 * std::max(1.0, r_self[0]));
+  GATE_CHECK(std::fabs(r_self[1] - r_shared[1]) <= 1e-13 * std::max(1.0, r_self[1]));
+  report("sst_3d_shear_vorticity_and_gradient_bank");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -491,6 +555,7 @@ int main(int argc, char** argv) {
   test_clip_and_bcs();
   test_conservation_identity_both_scalars();
   test_coupled_smoke();
+  test_3d_shear_vorticity_and_gradient_bank();
 
   if (!json_path.empty()) {
     std::ofstream os(json_path);

@@ -21,6 +21,7 @@
 #include <string>
 
 #include "rans/core/parallel_for.hpp"
+#include "rans/grad/gradient_bank.hpp"
 
 namespace rans {
 namespace {
@@ -84,6 +85,7 @@ double SstModel::eddy_viscosity(double rho, double k, double omega, double vort_
 void SstModel::compute_eddy_viscosity(
     const Mesh& mesh, const IdealGas& gas, std::span<const Primitive> prim,
     std::span<const double> grad_u, std::span<const double> grad_v,
+    std::span<const double> grad_w,
     std::span<const double> mu_mol, std::span<double> mu_t_out,
     std::span<double> kappa_t_out) const {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
@@ -91,6 +93,7 @@ void SstModel::compute_eddy_viscosity(
   const std::span<const double> w_arr = field_.scalar(1);
   if (k_arr.size() != nc || w_arr.size() != nc || prim.size() != nc ||
       mu_mol.size() != nc || grad_u.size() != 3 * nc || grad_v.size() != 3 * nc ||
+      grad_w.size() != 3 * nc ||
       mu_t_out.size() != nc || kappa_t_out.size() != nc ||
       dist_.distance.size() != nc) {
     throw SolverError(ErrCode::CountMismatch, "SstModel: span size mismatch");
@@ -102,7 +105,10 @@ void SstModel::compute_eddy_viscosity(
     const double rho = std::max(prim[c].rho, kTiny);
     const double nu = mu_mol[c] / rho;
     const double d = dist_.distance[c];
-    const double vort = std::abs(grad_v[3 * c] - grad_u[3 * c + 1]);
+    const double gu[3] = {grad_u[3 * c], grad_u[3 * c + 1], grad_u[3 * c + 2]};
+    const double gv[3] = {grad_v[3 * c], grad_v[3 * c + 1], grad_v[3 * c + 2]};
+    const double gw[3] = {grad_w[3 * c], grad_w[3 * c + 1], grad_w[3 * c + 2]};
+    const double vort = vorticity_magnitude_3d(gu, gv, gw);
     const double f2 = blending_f2(k_arr[c], w_arr[c], d, nu);
     const double mu_t = eddy_viscosity(rho, k_arr[c], w_arr[c], vort, f2);
     mu_t_out[c] = mu_t;
@@ -129,14 +135,13 @@ void SstModel::evaluate_cell(const MultiTransportCellContext& ctx,
   out.diffusivity[0] = ctx.mu_mol + sigma_k * mu_t;
   out.diffusivity[1] = ctx.mu_mol + sigma_w * mu_t;
 
-  // 2D 圧縮性 Boussinesq 生成項（TMR SSTm 規約: -(2/3)ρk∇·u を除いた粘性せん断生成
+  // 3D 圧縮性 Boussinesq 生成項（TMR SSTm 規約: -(2/3)ρk∇·u を除いた粘性せん断生成
   // P = μ_t [2 S_ij S_ij − (2/3)(∇·u)²]）と 20 倍リミッタ（temp1sst.tex Eq.(38)）。
-  // P が μ_t に比例するため、ω 式の生成 (γ/ν_t) P̃_k で μ_t が厳密に約分され、
-  // 圧縮域（∇·u < 0）や微小 μ_t での 1/μ_t 発散を防げる。
-  const double div_u = ctx.du_dx + ctx.dv_dy;
-  const double shear = ctx.du_dy + ctx.dv_dx;
-  const double two_s2 = 2.0 * (ctx.du_dx * ctx.du_dx + ctx.dv_dy * ctx.dv_dy) + shear * shear;
-  const double strain_term = std::max(0.0, two_s2 - (2.0 / 3.0) * div_u * div_u);
+  // 2D 場（w=0, ∂_z=0）では従来の 2D 表式と厳密一致する。
+  const double gu[3] = {ctx.du_dx, ctx.du_dy, ctx.du_dz};
+  const double gv[3] = {ctx.dv_dx, ctx.dv_dy, ctx.dv_dz};
+  const double gw[3] = {ctx.dw_dx, ctx.dw_dy, ctx.dw_dz};
+  const double strain_term = std::max(0.0, strain_invariant_3d(gu, gv, gw));
   const double p_raw = mu_t * strain_term;
   const double p_cap = kProdLimitCoeff * kBetaStar * rho * w * k;
   const double p_lim = std::min(p_raw, p_cap);

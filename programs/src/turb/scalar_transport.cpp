@@ -175,12 +175,14 @@ ScalarTransport::ScalarTransport(const Mesh& mesh, const IdealGas& gas,
   }
   u_scalar_.assign(nc, 0.0);
   v_scalar_.assign(nc, 0.0);
+  w_scalar_.assign(nc, 0.0);
   nu_.assign(nc, 0.0);
   omega_.assign(nc, 0.0);
   grad_nu_.assign(3 * nc, 0.0);
   grad_phi1_.assign(3 * nc, 0.0);
   grad_u_.assign(3 * nc, 0.0);
   grad_v_.assign(3 * nc, 0.0);
+  grad_w_.assign(3 * nc, 0.0);
   grad_rho_.assign(3 * nc, 0.0);
   grad_diff_.assign(3 * nc, 0.0);
   s_src_.assign(nc, 0.0);
@@ -279,11 +281,15 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
   const std::size_t nc = static_cast<std::size_t>(mesh_.n_cells);
   const std::span<const double> phi = field.scalar(0);
 
-  // スカラー勾配は既存 LeastSquaresGradient と同じステンシル・同じ丸め順。
+  const bool use_shared_grad =
+      (shared_grad_ != nullptr && shared_grad_->n_cells() == mesh_.n_cells);
   parallel_for(0, mesh_.n_cells, [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
-    u_scalar_[c] = prim[c].u;
-    v_scalar_[c] = prim[c].v;
+    if (!use_shared_grad) {
+      u_scalar_[c] = prim[c].u;
+      v_scalar_[c] = prim[c].v;
+      w_scalar_[c] = prim[c].w;
+    }
     nu_[c] = mu_mol[c] / prim[c].rho;
     diag_spatial_[c] = 0.0;
     lam_sum_[c] = 0.0;
@@ -295,11 +301,23 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     std::fill(lam_off_[c].begin(), lam_off_[c].end(), 0.0);
   });
   grad_.compute_scalar_gradients(phi, grad_nu_);
-  grad_.compute_scalar_gradients(u_scalar_, grad_u_);
-  grad_.compute_scalar_gradients(v_scalar_, grad_v_);
+  if (!use_shared_grad) {
+    grad_.compute_scalar_gradients(u_scalar_, grad_u_);
+    grad_.compute_scalar_gradients(v_scalar_, grad_v_);
+    grad_.compute_scalar_gradients(w_scalar_, grad_w_);
+  }
+  const std::span<const double> gu_ref =
+      use_shared_grad ? shared_grad_->grad_u() : std::span<const double>(grad_u_);
+  const std::span<const double> gv_ref =
+      use_shared_grad ? shared_grad_->grad_v() : std::span<const double>(grad_v_);
+  const std::span<const double> gw_ref =
+      use_shared_grad ? shared_grad_->grad_w() : std::span<const double>(grad_w_);
   parallel_for(0, mesh_.n_cells, [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
-    omega_[c] = std::abs(grad_v_[3 * c] - grad_u_[3 * c + 1]);
+    const double gu[3] = {gu_ref[3 * c], gu_ref[3 * c + 1], gu_ref[3 * c + 2]};
+    const double gv[3] = {gv_ref[3 * c], gv_ref[3 * c + 1], gv_ref[3 * c + 2]};
+    const double gw[3] = {gw_ref[3 * c], gw_ref[3 * c + 1], gw_ref[3 * c + 2]};
+    omega_[c] = vorticity_magnitude_3d(gu, gv, gw);
   });
 
   // 境界面の外部 ν̂ を step 入口で 1 回だけ確定する。
@@ -336,13 +354,15 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     const double dx_of = face_geom_[fi].centroid[0] - mesh_.cell_centroid[3 * o + 0];
     const double dy_of = face_geom_[fi].centroid[1] - mesh_.cell_centroid[3 * o + 1];
     const double dz_of = face_geom_[fi].centroid[2] - mesh_.cell_centroid[3 * o + 2];
-    const double u_bnd = prim[o].u + grad_u_[3 * o + 0] * dx_of +
-                         grad_u_[3 * o + 1] * dy_of + grad_u_[3 * o + 2] * dz_of;
-    const double v_bnd = prim[o].v + grad_v_[3 * o + 0] * dx_of +
-                         grad_v_[3 * o + 1] * dy_of + grad_v_[3 * o + 2] * dz_of;
+    const double u_bnd = prim[o].u + gu_ref[3 * o + 0] * dx_of +
+                         gu_ref[3 * o + 1] * dy_of + gu_ref[3 * o + 2] * dz_of;
+    const double v_bnd = prim[o].v + gv_ref[3 * o + 0] * dx_of +
+                         gv_ref[3 * o + 1] * dy_of + gv_ref[3 * o + 2] * dz_of;
+    const double w_bnd = prim[o].w + gw_ref[3 * o + 0] * dx_of +
+                         gw_ref[3 * o + 1] * dy_of + gw_ref[3 * o + 2] * dz_of;
     const double u_f = a * 0.5 * (prim[o].u + prim[n].u) + (1.0 - a) * u_bnd;
     const double v_f = a * 0.5 * (prim[o].v + prim[n].v) + (1.0 - a) * v_bnd;
-    const double w_f = 0.5 * (prim[o].w + prim[n].w);
+    const double w_f = a * 0.5 * (prim[o].w + prim[n].w) + (1.0 - a) * w_bnd;
     const double udotn = u_f * f.area_vec[0] + v_f * f.area_vec[1] + w_f * f.area_vec[2];
     // SA (単一スカラー) は非保存形 ∂ν̂/∂t + u·∇ν̂ = 拡散 + 源項（ρ なし）で定式化しているため、
     // 対流流束も ρ を掛けない u·n·A を使う（拡散・源項・dt_c と次元整合）。
@@ -484,21 +504,38 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
   const std::span<const double> phi0 = field.scalar(0);
   const std::span<const double> phi1 = field.scalar(1);
 
+  const bool use_shared_grad =
+      (shared_grad_ != nullptr && shared_grad_->n_cells() == mesh_.n_cells);
   parallel_for(0, mesh_.n_cells, [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
-    u_scalar_[c] = prim[c].u;
-    v_scalar_[c] = prim[c].v;
+    if (!use_shared_grad) {
+      u_scalar_[c] = prim[c].u;
+      v_scalar_[c] = prim[c].v;
+      w_scalar_[c] = prim[c].w;
+    }
     nu_[c] = mu_mol[c] / prim[c].rho;
     rho_buf_[c] = prim[c].rho;
   });
   grad_.compute_scalar_gradients(phi0, grad_nu_);
   grad_.compute_scalar_gradients(phi1, grad_phi1_);
-  grad_.compute_scalar_gradients(u_scalar_, grad_u_);
-  grad_.compute_scalar_gradients(v_scalar_, grad_v_);
+  if (!use_shared_grad) {
+    grad_.compute_scalar_gradients(u_scalar_, grad_u_);
+    grad_.compute_scalar_gradients(v_scalar_, grad_v_);
+    grad_.compute_scalar_gradients(w_scalar_, grad_w_);
+  }
   grad_.compute_scalar_gradients(rho_buf_, grad_rho_);
+  const std::span<const double> gu_ref =
+      use_shared_grad ? shared_grad_->grad_u() : std::span<const double>(grad_u_);
+  const std::span<const double> gv_ref =
+      use_shared_grad ? shared_grad_->grad_v() : std::span<const double>(grad_v_);
+  const std::span<const double> gw_ref =
+      use_shared_grad ? shared_grad_->grad_w() : std::span<const double>(grad_w_);
   parallel_for(0, mesh_.n_cells, [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
-    omega_[c] = std::abs(grad_v_[3 * c] - grad_u_[3 * c + 1]);
+    const double gu[3] = {gu_ref[3 * c], gu_ref[3 * c + 1], gu_ref[3 * c + 2]};
+    const double gv[3] = {gv_ref[3 * c], gv_ref[3 * c + 1], gv_ref[3 * c + 2]};
+    const double gw[3] = {gw_ref[3 * c], gw_ref[3 * c + 1], gw_ref[3 * c + 2]};
+    omega_[c] = vorticity_magnitude_3d(gu, gv, gw);
     const double g0_dot_g1 = grad_nu_[3 * c] * grad_phi1_[3 * c] +
                              grad_nu_[3 * c + 1] * grad_phi1_[3 * c + 1] +
                              grad_nu_[3 * c + 2] * grad_phi1_[3 * c + 2];
@@ -508,13 +545,18 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
         .nu = nu_[c],
         .mu_mol = mu_mol[c],
         .rho = prim[c].rho,
-        .du_dx = grad_u_[3 * c],
-        .du_dy = grad_u_[3 * c + 1],
-        .dv_dx = grad_v_[3 * c],
-        .dv_dy = grad_v_[3 * c + 1],
+        .du_dx = gu[0],
+        .du_dy = gu[1],
+        .dv_dx = gv[0],
+        .dv_dy = gv[1],
         .omega_vort = omega_[c],
         .grad_phi0_dot_grad_phi1 = g0_dot_g1,
-        .cell = ci};
+        .cell = ci,
+        .du_dz = gu[2],
+        .dv_dz = gv[2],
+        .dw_dx = gw[0],
+        .dw_dy = gw[1],
+        .dw_dz = gw[2]};
     MultiTransportCellResult res;
     multi_src_->evaluate_cell(ctx, res);
     for (int s = 0; s < 2; ++s) {
@@ -567,6 +609,15 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
 
   grad_.compute_scalar_gradients(diff_c, grad_diff_);
 
+  const bool use_shared_grad =
+      (shared_grad_ != nullptr && shared_grad_->n_cells() == mesh_.n_cells);
+  const std::span<const double> gu_ref =
+      use_shared_grad ? shared_grad_->grad_u() : std::span<const double>(grad_u_);
+  const std::span<const double> gv_ref =
+      use_shared_grad ? shared_grad_->grad_v() : std::span<const double>(grad_v_);
+  const std::span<const double> gw_ref =
+      use_shared_grad ? shared_grad_->grad_w() : std::span<const double>(grad_w_);
+
   // Pass 1: 面ごとの質量流束・拡散係数を並列計算（面別に一意）。
   parallel_for(0, n_faces, [&](long long fi_ll) {
     const std::size_t fi = static_cast<std::size_t>(fi_ll);
@@ -581,14 +632,16 @@ void ScalarTransport::prepare_multi_scalar(int s, const TurbField& field,
         prim[o].rho + grad_rho_[3 * o + 0] * dx_of + grad_rho_[3 * o + 1] * dy_of +
             grad_rho_[3 * o + 2] * dz_of,
         1e-12);
-    const double u_bnd = prim[o].u + grad_u_[3 * o + 0] * dx_of +
-                         grad_u_[3 * o + 1] * dy_of + grad_u_[3 * o + 2] * dz_of;
-    const double v_bnd = prim[o].v + grad_v_[3 * o + 0] * dx_of +
-                         grad_v_[3 * o + 1] * dy_of + grad_v_[3 * o + 2] * dz_of;
+    const double u_bnd = prim[o].u + gu_ref[3 * o + 0] * dx_of +
+                         gu_ref[3 * o + 1] * dy_of + gu_ref[3 * o + 2] * dz_of;
+    const double v_bnd = prim[o].v + gv_ref[3 * o + 0] * dx_of +
+                         gv_ref[3 * o + 1] * dy_of + gv_ref[3 * o + 2] * dz_of;
+    const double w_bnd = prim[o].w + gw_ref[3 * o + 0] * dx_of +
+                         gw_ref[3 * o + 1] * dy_of + gw_ref[3 * o + 2] * dz_of;
     const double rho_f = a * 0.5 * (prim[o].rho + prim[n].rho) + (1.0 - a) * rho_bnd;
     const double u_f = a * 0.5 * (prim[o].u + prim[n].u) + (1.0 - a) * u_bnd;
     const double v_f = a * 0.5 * (prim[o].v + prim[n].v) + (1.0 - a) * v_bnd;
-    const double w_f = 0.5 * (prim[o].w + prim[n].w);
+    const double w_f = a * 0.5 * (prim[o].w + prim[n].w) + (1.0 - a) * w_bnd;
     const double udotn = u_f * f.area_vec[0] + v_f * f.area_vec[1] + w_f * f.area_vec[2];
     face_mdot_[fi] = rho_f * udotn;
 

@@ -15,11 +15,12 @@ namespace rans {
 
 void LaminarModel::compute_eddy_viscosity(
     const Mesh& mesh, const IdealGas&, std::span<const Primitive> prim,
-    std::span<const double> grad_u, std::span<const double>,
-    std::span<const double> mu_mol,
+    std::span<const double> grad_u, std::span<const double> grad_v,
+    std::span<const double> grad_w, std::span<const double> mu_mol,
     std::span<double> mu_t_out, std::span<double> kappa_t_out) const {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
-  if (prim.size() != nc || grad_u.size() != 3 * nc || mu_mol.size() != nc ||
+  if (prim.size() != nc || grad_u.size() != 3 * nc || grad_v.size() != 3 * nc ||
+      grad_w.size() != 3 * nc || mu_mol.size() != nc ||
       mu_t_out.size() != nc || kappa_t_out.size() != nc) {
     throw SolverError(ErrCode::CountMismatch, "LaminarModel span size mismatch");
   }

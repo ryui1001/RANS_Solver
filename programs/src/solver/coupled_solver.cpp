@@ -76,9 +76,11 @@ CoupledReport CoupledSolver::run(StateField& states, TurbField& field,
       probe.after_mean = mean_flow_.evaluate_residual_l2(states);
     }
 
-    // 輸送は平均流凍結。mu_mol は粘性項が最後に評価した値をそのまま使う。
+    // 輸送は平均流凍結。mu_mol と 3D 速度勾配バンクは外側反復ごとに 1 回だけ同期して共有する。
     const std::vector<double>& mu_mol = viscous->mu_mol();
     gas.to_primitive_batch(states, prim_);
+    const GradientBank& shared_grad = viscous->update_gradients(mean_flow_.mesh(), prim_);
+    transport_.set_shared_gradients(&shared_grad);
     {
       ScopedPhaseTimer t("coupled.turb_transport");
       for (int step = 0; step < outer.transport_steps_per_outer; ++step) {
@@ -92,6 +94,7 @@ CoupledReport CoupledSolver::run(StateField& states, TurbField& field,
     }
 
     const std::vector<double> current = transport_.residual_l2(field, prim_, mu_mol);
+    transport_.set_shared_gradients(nullptr);
     // 1 スカラー（SA）は current[0] とビット一致、2 スカラー（SST）はユークリッド合成。
     double current_l2 = 0.0;
     if (current.size() == 1) {

@@ -18,6 +18,7 @@
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
+#include "rans/grad/gradient_bank.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/model/molecular_viscosity.hpp"
@@ -41,6 +42,9 @@ class ViscousTerm {
   const std::vector<double>& mu_t() const { return mu_t_; }
   const std::vector<double>& mu_eff() const { return mu_eff_; }
   const std::vector<double>& kappa_eff() const { return kappa_eff_; }
+  const GradientBank& gradients() const { return grad_bank_; }
+  const GradientBank& update_gradients(const Mesh& mesh,
+                                       std::span<const Primitive> prim) const;
   void cell_gradient(long long cell, double gu[3], double gv[3],
                      double gw[3], double gT[3]) const;
 
@@ -49,7 +53,7 @@ class ViscousTerm {
   std::unique_ptr<MolecularViscosity> mol_visc_;
   std::unique_ptr<TurbulenceModel> turb_model_;
 
-  std::vector<double> grad_u_, grad_v_, grad_w_, grad_T_;
+  mutable GradientBank grad_bank_;
   std::vector<double> mu_mol_, kappa_mol_, mu_t_, kappa_t_, mu_eff_, kappa_eff_;
   std::vector<WallMeasure> wall_measures_;
 };

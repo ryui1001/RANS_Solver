@@ -119,7 +119,7 @@ class FieldNuTModel final : public rans::TurbulenceModel {
   void compute_eddy_viscosity(const rans::Mesh&, const rans::IdealGas&,
                               std::span<const rans::Primitive> prim,
                               std::span<const double>, std::span<const double>,
-                              std::span<const double>,
+                              std::span<const double>, std::span<const double>,
                               std::span<double> mu_t_out,
                               std::span<double> kappa_t_out) const override {
     for (std::size_t c = 0; c < mu_t_out.size(); ++c) {

@@ -21,11 +21,12 @@ class TurbulenceModel {
  public:
   virtual ~TurbulenceModel() = default;
 
-  // grad_v は Ω = |∂v/∂x − ∂u/∂y| の計算用に追加（Task 6）。
-  // NOLINTBEGIN(bugprone-easily-swappable-parameters): 計画書固定の署名
+  // 3D 速度勾配テンソル (∇u, ∇v, ∇w) から 3D 渦度・ひずみを用いる。
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters): 共通閉包 API
   virtual void compute_eddy_viscosity(
       const Mesh& mesh, const IdealGas& gas, std::span<const Primitive> prim,
       std::span<const double> grad_u, std::span<const double> grad_v,
+      std::span<const double> grad_w,
       std::span<const double> mu_mol,
       std::span<double> mu_t_out, std::span<double> kappa_t_out) const = 0;
   // NOLINTEND(bugprone-easily-swappable-parameters)
@@ -33,11 +34,12 @@ class TurbulenceModel {
 
 class LaminarModel final : public TurbulenceModel {
  public:
-  // 新引数 grad_v は無視し、μ_t = 0, κ_t = 0 の挙動を保つ。
-  // NOLINTBEGIN(bugprone-easily-swappable-parameters): 計画書固定の署名
+  // 層流モデルは速度勾配を無視し、μ_t = 0, κ_t = 0 を返す。
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters): 共通閉包 API
   void compute_eddy_viscosity(
       const Mesh& mesh, const IdealGas& gas, std::span<const Primitive> prim,
       std::span<const double> grad_u, std::span<const double> grad_v,
+      std::span<const double> grad_w,
       std::span<const double> mu_mol,
       std::span<double> mu_t_out,
       std::span<double> kappa_t_out) const override;

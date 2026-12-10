@@ -49,6 +49,7 @@ class SstModel final : public TurbulenceModel, public MultiTransportSource {
   void compute_eddy_viscosity(
       const Mesh& mesh, const IdealGas& gas, std::span<const Primitive> prim,
       std::span<const double> grad_u, std::span<const double> grad_v,
+      std::span<const double> grad_w,
       std::span<const double> mu_mol, std::span<double> mu_t_out,
       std::span<double> kappa_t_out) const override;
   // NOLINTEND(bugprone-easily-swappable-parameters)

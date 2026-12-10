@@ -65,7 +65,11 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     throw SolverError(ErrCode::CountMismatch, "ViscousTerm workspace size mismatch");
   }
 
-  grad_->compute_gradients(mesh, prim, grad_u_, grad_v_, grad_w_, grad_T_);
+  grad_bank_.update(*grad_, mesh, prim);
+  const auto grad_u = grad_bank_.grad_u();
+  const auto grad_v = grad_bank_.grad_v();
+  const auto grad_w = grad_bank_.grad_w();
+  const auto grad_T = grad_bank_.grad_T();
 
   mu_mol_.resize(nc);
   kappa_mol_.resize(nc);
@@ -75,8 +79,8 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
   kappa_eff_.resize(nc);
 
   mol_visc_->compute_cells(gas, prim, mu_mol_, kappa_mol_);
-  turb_model_->compute_eddy_viscosity(mesh, gas, prim, grad_u_, grad_v_, mu_mol_, mu_t_,
-                                      kappa_t_);
+  turb_model_->compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, grad_w,
+                                      mu_mol_, mu_t_, kappa_t_);
 
   // セル別書き込みのみ → 並列化してもスレッド数非依存・ビット一致。
   parallel_for(0, nc, [&](std::size_t c) {
@@ -99,10 +103,10 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     try {
       double gu[3], gv[3], gw[3], gT[3];
       for (int k = 0; k < 3; ++k) {
-        gu[k] = 0.5 * (grad_u_[3 * a + static_cast<std::size_t>(k)] + grad_u_[3 * b + static_cast<std::size_t>(k)]);
-        gv[k] = 0.5 * (grad_v_[3 * a + static_cast<std::size_t>(k)] + grad_v_[3 * b + static_cast<std::size_t>(k)]);
-        gw[k] = 0.5 * (grad_w_[3 * a + static_cast<std::size_t>(k)] + grad_w_[3 * b + static_cast<std::size_t>(k)]);
-        gT[k] = 0.5 * (grad_T_[3 * a + static_cast<std::size_t>(k)] + grad_T_[3 * b + static_cast<std::size_t>(k)]);
+        gu[k] = 0.5 * (grad_u[3 * a + static_cast<std::size_t>(k)] + grad_u[3 * b + static_cast<std::size_t>(k)]);
+        gv[k] = 0.5 * (grad_v[3 * a + static_cast<std::size_t>(k)] + grad_v[3 * b + static_cast<std::size_t>(k)]);
+        gw[k] = 0.5 * (grad_w[3 * a + static_cast<std::size_t>(k)] + grad_w[3 * b + static_cast<std::size_t>(k)]);
+        gT[k] = 0.5 * (grad_T[3 * a + static_cast<std::size_t>(k)] + grad_T[3 * b + static_cast<std::size_t>(k)]);
       }
       // Haselbacher / Blazek directional face-gradient correction:
       // ∇φ_f = ∇φ_avg + ((φ_b - φ_a)/|r_ab| - ∇φ_avg · e_ab) e_ab
@@ -159,10 +163,10 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     const FaceGeom& fb = mesh.faces[ib];
     double gu[3], gv[3], gw[3], gT[3];
     for (int k = 0; k < 3; ++k) {
-      gu[k] = 0.5 * (grad_u_[3 * a + static_cast<std::size_t>(k)] + grad_u_[3 * b + static_cast<std::size_t>(k)]);
-      gv[k] = 0.5 * (grad_v_[3 * a + static_cast<std::size_t>(k)] + grad_v_[3 * b + static_cast<std::size_t>(k)]);
-      gw[k] = 0.5 * (grad_w_[3 * a + static_cast<std::size_t>(k)] + grad_w_[3 * b + static_cast<std::size_t>(k)]);
-      gT[k] = 0.5 * (grad_T_[3 * a + static_cast<std::size_t>(k)] + grad_T_[3 * b + static_cast<std::size_t>(k)]);
+      gu[k] = 0.5 * (grad_u[3 * a + static_cast<std::size_t>(k)] + grad_u[3 * b + static_cast<std::size_t>(k)]);
+      gv[k] = 0.5 * (grad_v[3 * a + static_cast<std::size_t>(k)] + grad_v[3 * b + static_cast<std::size_t>(k)]);
+      gw[k] = 0.5 * (grad_w[3 * a + static_cast<std::size_t>(k)] + grad_w[3 * b + static_cast<std::size_t>(k)]);
+      gT[k] = 0.5 * (grad_T[3 * a + static_cast<std::size_t>(k)] + grad_T[3 * b + static_cast<std::size_t>(k)]);
     }
     const double rx = (fa.centroid[0] - mesh.cell_centroid[3 * a + 0]) +
                       (mesh.cell_centroid[3 * b + 0] - fb.centroid[0]);
@@ -206,7 +210,7 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
 
   // 3. Boundary patches + boundary viscous spectral radius
   wall_measures_.clear();
-  bcs.apply_viscous(mesh, gas, prim, grad_u_, grad_v_, grad_w_, grad_T_,
+  bcs.apply_viscous(mesh, gas, prim, grad_u, grad_v, grad_w, grad_T,
                     mu_eff_, kappa_eff_, ws, &wall_measures_);
 
   // 境界面別書き込み（face_spec_rad[idx] の += は面別に一意）→ 並列化してもビット一致。
@@ -222,17 +226,27 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
   });
 }
 
+const GradientBank& ViscousTerm::update_gradients(const Mesh& mesh,
+                                                  std::span<const Primitive> prim) const {
+  grad_bank_.update(*grad_, mesh, prim);
+  return grad_bank_;
+}
+
 void ViscousTerm::cell_gradient(long long cell, double gu[3], double gv[3],
                                 double gw[3], double gT[3]) const {
-  if (cell < 0 || static_cast<std::size_t>(cell * 3 + 2) >= grad_u_.size()) {
+  const auto grad_u = grad_bank_.grad_u();
+  const auto grad_v = grad_bank_.grad_v();
+  const auto grad_w = grad_bank_.grad_w();
+  const auto grad_T = grad_bank_.grad_T();
+  if (cell < 0 || static_cast<std::size_t>(cell * 3 + 2) >= grad_u.size()) {
     throw SolverError(ErrCode::CountMismatch, "cell_gradient index out of range");
   }
   const std::size_t c3 = 3 * static_cast<std::size_t>(cell);
   for (int k = 0; k < 3; ++k) {
-    gu[k] = grad_u_[c3 + static_cast<std::size_t>(k)];
-    gv[k] = grad_v_[c3 + static_cast<std::size_t>(k)];
-    gw[k] = grad_w_[c3 + static_cast<std::size_t>(k)];
-    gT[k] = grad_T_[c3 + static_cast<std::size_t>(k)];
+    gu[k] = grad_u[c3 + static_cast<std::size_t>(k)];
+    gv[k] = grad_v[c3 + static_cast<std::size_t>(k)];
+    gw[k] = grad_w[c3 + static_cast<std::size_t>(k)];
+    gT[k] = grad_T[c3 + static_cast<std::size_t>(k)];
   }
 }
 

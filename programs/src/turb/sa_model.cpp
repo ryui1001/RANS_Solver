@@ -76,12 +76,14 @@ double SaModel::f_w(double r) {
 void SaModel::compute_eddy_viscosity(
     const Mesh& mesh, const IdealGas& gas, std::span<const Primitive> prim,
     std::span<const double> grad_u, std::span<const double> grad_v,
+    std::span<const double> grad_w,
     std::span<const double> mu_mol, std::span<double> mu_t_out,
     std::span<double> kappa_t_out) const {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   const std::span<const double> nu_hat = field_.scalar(0);
   if (nu_hat.size() != nc || prim.size() != nc || mu_mol.size() != nc ||
       grad_u.size() != 3 * nc || grad_v.size() != 3 * nc ||
+      grad_w.size() != 3 * nc ||
       mu_t_out.size() != nc || kappa_t_out.size() != nc) {
     throw SolverError(ErrCode::CountMismatch, "SaModel: span size mismatch");
   }

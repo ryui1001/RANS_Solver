@@ -36,6 +36,7 @@ class Solver {
   const ResidualWorkspace& workspace() const { return ws_; }
   const EquationSystem& equation() const { return eq_; }
   const IdealGas& gas() const { return gas_; }
+  const Mesh& mesh() const { return mesh_; }
 
  private:
   const Mesh& mesh_;

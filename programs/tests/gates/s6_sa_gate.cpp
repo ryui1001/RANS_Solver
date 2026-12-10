@@ -295,10 +295,11 @@ int main(int argc, char** argv) {
       const SaModel model(field, dist);
       const auto prim = uniform_prim(mesh.n_cells, 1.2, 30.0, -5.0);
       const std::vector<double> mu_mol(nc, 0.02);
-      const std::vector<double> grad_u(3 * nc, 0.0), grad_v(3 * nc, 0.0);
+      const std::vector<double> grad_u(3 * nc, 0.0), grad_v(3 * nc, 0.0),
+          grad_w(3 * nc, 0.0);
       std::vector<double> mu_t(nc, -1.0), kappa_t(nc, -1.0);
-      model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, mu_mol,
-                                   mu_t, kappa_t);
+      model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, grad_w,
+                                   mu_mol, mu_t, kappa_t);
       double worst = 0.0;
       for (std::size_t c = 0; c < nc; ++c) {
         const double chi = nu_hat[c] / (mu_mol[c] / prim[c].rho);
@@ -318,16 +319,16 @@ int main(int argc, char** argv) {
       GATE_CHECK(worst < 1.0e-14);
       // 分子粘性が 0 でも χ の特異点で NaN にならないこと。
       const std::vector<double> mu_zero(nc, 0.0);
-      model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, mu_zero,
-                                   mu_t, kappa_t);
+      model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, grad_w,
+                                   mu_zero, mu_t, kappa_t);
       for (std::size_t c = 0; c < nc; ++c) {
         GATE_CHECK(std::isfinite(mu_t[c]) && mu_t[c] >= 0.0);
       }
       // サイズ不一致は例外（ErrCode::CountMismatch）。
       const std::vector<double> short_mu(nc - 1, 0.02);
       GATE_CHECK(rejects([&] {
-        model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, short_mu,
-                                     mu_t, kappa_t);
+        model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, grad_w,
+                                     short_mu, mu_t, kappa_t);
       }, ErrCode::CountMismatch));
       g_mu_t_worst = worst;
       report("sa_mu_t_nonnegative");
@@ -515,10 +516,10 @@ int main(int argc, char** argv) {
 
       // クリップ済み ν̂ を入れた SaModel の μ_t は非負・有限。
       const SaModel model(field, dist);
-      const std::vector<double> grad_u(3, 0.0), grad_v(3, 0.0);
+      const std::vector<double> grad_u(3, 0.0), grad_v(3, 0.0), grad_w(3, 0.0);
       std::vector<double> mu_t(1, -1.0), kappa_t(1, -1.0);
-      model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, mu_mol,
-                                   mu_t, kappa_t);
+      model.compute_eddy_viscosity(mesh, gas, prim, grad_u, grad_v, grad_w,
+                                   mu_mol, mu_t, kappa_t);
       GATE_CHECK(std::isfinite(mu_t[0]));
       GATE_CHECK(mu_t[0] >= 0.0);
       GATE_CHECK(std::isfinite(kappa_t[0]));

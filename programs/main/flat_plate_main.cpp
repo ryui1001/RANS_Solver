@@ -171,7 +171,7 @@ void write_wall_law_csv(const std::string& wall_law_out, const FlatPlateFlowRef&
       gas.to_primitive_batch(states, prim_sync);
       const SaModel probe(turb, wf);
       probe.compute_eddy_viscosity(mesh, gas, prim_sync, grad_zero, grad_zero,
-                                   viscous->mu_mol(), mu_t_sync, kappa_t_sync);
+                                   grad_zero, viscous->mu_mol(), mu_t_sync, kappa_t_sync);
     }
     std::ofstream os(wall_law_out);
     os << std::setprecision(17)
@@ -250,15 +250,10 @@ void write_sst_wall_law_csv(const std::string& wall_law_out, const FlatPlateFlow
     if (viscous) {
       gas.to_primitive_batch(states, prim_sync);
       LeastSquaresGradient grad(mesh);
-      std::vector<double> u_s(nc), v_s(nc), gu(3 * nc), gv(3 * nc);
-      for (std::size_t c = 0; c < nc; ++c) {
-        u_s[c] = prim_sync[c].u;
-        v_s[c] = prim_sync[c].v;
-      }
-      grad.compute_scalar_gradients(u_s, gu);
-      grad.compute_scalar_gradients(v_s, gv);
+      std::vector<double> gu, gv, gw, gT;
+      grad.compute_gradients(mesh, prim_sync, gu, gv, gw, gT);
       const SstModel probe(turb, wf, omega_floor);
-      probe.compute_eddy_viscosity(mesh, gas, prim_sync, gu, gv, viscous->mu_mol(),
+      probe.compute_eddy_viscosity(mesh, gas, prim_sync, gu, gv, gw, viscous->mu_mol(),
                                    mu_t_sync, kappa_t_sync);
     }
     std::ofstream os(wall_law_out);

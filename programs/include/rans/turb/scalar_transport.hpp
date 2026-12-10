@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "rans/core/ideal_gas.hpp"
+#include "rans/grad/gradient_bank.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/mesh.hpp"
@@ -103,9 +104,15 @@ struct MultiTransportCellContext {
   double du_dy = 0.0;
   double dv_dx = 0.0;
   double dv_dy = 0.0;
-  double omega_vort = 0.0;              // 2D 渦度大きさ |∂v/∂x − ∂u/∂y|
+  double omega_vort = 0.0;              // 3D 渦度大きさ |∇ × u|
   double grad_phi0_dot_grad_phi1 = 0.0; // ∇k·∇ω
   long long cell = -1;
+  // 3D 速度勾配テンソル追加成分（末尾配置で既存集約初期化と後方互換）。
+  double du_dz = 0.0;
+  double dv_dz = 0.0;
+  double dw_dx = 0.0;
+  double dw_dy = 0.0;
+  double dw_dz = 0.0;
 };
 
 struct MultiTransportCellResult {
@@ -148,6 +155,8 @@ class ScalarTransport {
     bc_per_scalar_[0] = bc;
   }
   void set_bc(int scalar_idx, const TurbBcSet* bc);
+  // 外部計算済みの 3D 速度勾配バンクを共有し、重複勾配計算を省く（nullptr で自己計算）。
+  void set_shared_gradients(const GradientBank* bank) { shared_grad_ = bank; }
 
   // 診断専用: 直近 step / 全 step 累計で下限へクリップされたセル数と、
   // クリップが 1 回でも発動した step 数。収束判定や係数値は読まない。
@@ -242,6 +251,7 @@ class ScalarTransport {
   const MultiTransportSource* multi_src_ = nullptr;
   const TurbBcSet* bc_ = nullptr;  // nullptr または未登録 patch は preserve。
   const TurbBcSet* bc_per_scalar_[2] = {nullptr, nullptr};
+  const GradientBank* shared_grad_ = nullptr;
 
   LeastSquaresGradient grad_;
   ScalarLineSgs sgs_;
@@ -267,12 +277,14 @@ class ScalarTransport {
   std::vector<std::size_t> bnd_face_conn_;    // mesh 面 ID → faces_ 添字（境界面のみ）。
   mutable std::vector<double> u_scalar_;
   mutable std::vector<double> v_scalar_;
+  mutable std::vector<double> w_scalar_;
   mutable std::vector<double> nu_;
   mutable std::vector<double> omega_;
   mutable std::vector<double> grad_nu_;
   mutable std::vector<double> grad_phi1_;
   mutable std::vector<double> grad_u_;
   mutable std::vector<double> grad_v_;
+  mutable std::vector<double> grad_w_;
   mutable std::vector<double> grad_rho_;
   mutable std::vector<double> grad_diff_;
   mutable std::vector<double> s_src_;
