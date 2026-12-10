@@ -59,7 +59,29 @@ struct LimiterCsrCache {
 
 class VenkatakrishnanLimiter final : public SlopeLimiter {
  public:
-  explicit VenkatakrishnanLimiter(double k = 1.0);
+  explicit VenkatakrishnanLimiter(double k = 1.0, bool scale_invariant = false);
+
+  double k() const { return k_; }
+  bool scale_invariant() const { return scale_invariant_; }
+
+  void compute_limiters(const Mesh& mesh, std::span<const Primitive> prim,
+                        std::span<const double> cell_grad,
+                        std::span<double> phi_out) const override;
+
+ private:
+  double k_;
+  bool scale_invariant_;
+  mutable std::vector<double> q_min_;
+  mutable std::vector<double> q_max_;
+  mutable std::vector<double> eps3_;
+  mutable LimiterCsrCache csr_;
+};
+
+// Nishikawa (2022, AIAA-2022-1374) smooth C1 R3 slope limiter with scale-invariant eps3:
+// phi(a, b) = (a^3 + eps3 + 4 a b^2) / (a^3 + eps3 + b (a^2 + 4 b^2)) for a <= 2b, else 1.
+class R3Limiter final : public SlopeLimiter {
+ public:
+  explicit R3Limiter(double k = 5.0);
 
   double k() const { return k_; }
 
@@ -68,24 +90,11 @@ class VenkatakrishnanLimiter final : public SlopeLimiter {
                         std::span<double> phi_out) const override;
 
  private:
-  double k_;
-  // 近傍最大・最小と η^3 の作業領域。compute_limiters() の途中で全要素を書き直すため
-  // 前回の残値は結果に影響しない。セル単位の書き込みはセル別スロットのみ。
-  // eps3_ は CSR キャッシュ miss 時のみ再計算（メッシュ不変時は保持）で、1 評価では
-  // 各要素読み取りのみ（並列ループで書き込まない）。
-  mutable std::vector<double> q_min_;
-  mutable std::vector<double> q_max_;
-  mutable std::vector<double> eps3_;
-  mutable LimiterCsrCache csr_;
-};
+  void ensure_cache(const Mesh& mesh) const;
 
-// Future API placeholder
-class MinmodLimiter final : public SlopeLimiter {
- public:
-  MinmodLimiter();
-  void compute_limiters(const Mesh& mesh, std::span<const Primitive> prim,
-                        std::span<const double> cell_grad,
-                        std::span<double> phi_out) const override;
+  double k_;
+  mutable std::vector<double> h_over_l4_;
+  mutable LimiterCsrCache csr_;
 };
 
 class VanAlbadaLimiter final : public SlopeLimiter {

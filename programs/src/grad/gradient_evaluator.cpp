@@ -56,22 +56,17 @@ void LeastSquaresGradient::compute_gradients(const Mesh& mesh, std::span<const P
     const Primitive& qc = prim[c];
     const std::size_t pb = stencils_.row_ptr[c];
     const std::size_t pe = stencils_.row_ptr[c + 1];
-    double b[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+    double g[4][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
     for (std::size_t p = pb; p < pe; ++p) {
       const Primitive& qn = prim[static_cast<std::size_t>(stencils_.neighbours[p])];
       const double dq[4] = {qn.u - qc.u, qn.v - qc.v, qn.w - qc.w, qn.T - qc.T};
-      const double* d = &stencils_.wdx[3 * p];
-      for (int i = 0; i < 3; ++i)
-        for (int m = 0; m < 4; ++m) b[i][m] += d[i] * dq[m];
+      const double* w = &stencils_.weights[3 * p];
+      for (int m = 0; m < 4; ++m)
+        for (int i = 0; i < 3; ++i) g[m][i] += w[i] * dq[m];
     }
-    const double* inv = &stencils_.inv[9 * c];
     double* dst[4] = {&grad_u[3 * c], &grad_v[3 * c], &grad_w[3 * c], &grad_T[3 * c]};
     for (int m = 0; m < 4; ++m) {
-      for (int i = 0; i < 3; ++i) {
-        dst[m][i] = inv[3 * i + 0] * b[0][m] +
-                    inv[3 * i + 1] * b[1][m] +
-                    inv[3 * i + 2] * b[2][m];
-      }
+      for (int i = 0; i < 3; ++i) dst[m][i] = g[m][i];
     }
   });
 }
@@ -87,24 +82,17 @@ void LeastSquaresGradient::compute_scalar_gradients(std::span<const double> q,
   }
   const std::size_t nc = static_cast<std::size_t>(n_cells_);
 
-  // セルごとの出力（grad3[3c..3c+2]）が一意なのでスレッド数非依存・ビット一致。
-  // ランク 0 のセルでは inv が零行列のため、既存版の早期 return と同じ零が入る。
   parallel_for(0, nc, [&](std::size_t c) {
     const std::size_t pb = stencils_.row_ptr[c];
     const std::size_t pe = stencils_.row_ptr[c + 1];
-    double b[3] = {0.0, 0.0, 0.0};
+    double g[3] = {0.0, 0.0, 0.0};
     const double qc = q[c];
     for (std::size_t p = pb; p < pe; ++p) {
       const double dq = q[static_cast<std::size_t>(stencils_.neighbours[p])] - qc;
-      const double* d = &stencils_.wdx[3 * p];
-      for (int i = 0; i < 3; ++i) b[i] += d[i] * dq;
+      const double* w = &stencils_.weights[3 * p];
+      for (int i = 0; i < 3; ++i) g[i] += w[i] * dq;
     }
-    const double* inv = &stencils_.inv[9 * c];
-    for (int i = 0; i < 3; ++i) {
-      const std::size_t row = 3U * static_cast<std::size_t>(i);
-      grad3[3 * c + static_cast<std::size_t>(i)] =
-          inv[row] * b[0] + inv[row + 1] * b[1] + inv[row + 2] * b[2];
-    }
+    for (int i = 0; i < 3; ++i) grad3[3 * c + static_cast<std::size_t>(i)] = g[i];
   });
 }
 

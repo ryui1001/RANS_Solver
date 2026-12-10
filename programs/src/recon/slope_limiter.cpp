@@ -169,7 +169,8 @@ void NoLimiter::compute_limiters(const Mesh& mesh, std::span<const Primitive> pr
   std::fill(phi_out.begin(), phi_out.end(), 1.0);
 }
 
-VenkatakrishnanLimiter::VenkatakrishnanLimiter(double k) : k_(k) {
+VenkatakrishnanLimiter::VenkatakrishnanLimiter(double k, bool scale_invariant)
+    : k_(k), scale_invariant_(scale_invariant) {
   if (!std::isfinite(k_) || k_ < 0.0) {
     throw SolverError(ErrCode::InvalidParameter,
                       "VenkatakrishnanLimiter k must be finite and >= 0");
@@ -185,8 +186,6 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     throw SolverError(ErrCode::CountMismatch,
                       "VenkatakrishnanLimiter input/output span size mismatch");
   }
-  // eps3（η^2 = k^3 * V^{3/2} 相当）はメッシュと k が不変なら再計算不要。CSR キャッシュ
-  // （ensure_limiter_csr）と同じ miss 条件で 1 回だけ計算し保持する。
   const bool csr_miss = ensure_limiter_csr(mesh, /*include_boundary=*/true, /*store_displacement=*/false, csr_);
   if (csr_miss) {
     eps3_.resize(nc);
@@ -200,9 +199,25 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     }
   }
 
+  double q_scale2[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
+  if (scale_invariant_ && nc > 0 && k_ > 0.0) {
+    double gmin[5] = {prim[0].rho, prim[0].u, prim[0].v, prim[0].w, prim[0].p};
+    double gmax[5] = {gmin[0], gmin[1], gmin[2], gmin[3], gmin[4]};
+    for (std::size_t c = 1; c < nc; ++c) {
+      const double v[5] = {prim[c].rho, prim[c].u, prim[c].v, prim[c].w, prim[c].p};
+      for (int m = 0; m < 5; ++m) {
+        gmin[m] = std::fmin(gmin[m], v[m]);
+        gmax[m] = std::fmax(gmax[m], v[m]);
+      }
+    }
+    for (int m = 0; m < 5; ++m) {
+      const double ref = std::fmax(gmax[m] - gmin[m], std::fmax(std::fabs(gmax[m]), std::fabs(gmin[m])));
+      q_scale2[m] = std::fmax(ref * ref, 1e-30);
+    }
+  }
+
   const std::vector<double>& eps3 = eps3_;
   const double k = k_;
-  // Fused single-pass min/max gather + Venkatakrishnan limiter per cell (bit-identical, zero q_min/q_max RAM traffic).
   parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
     const Primitive& pc = prim[c];
@@ -227,19 +242,112 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
         const double df = (gm[0] * le.v[0] + gm[1] * le.v[1] + gm[2] * le.v[2]) * le.sdist;
         if (df == 0.0) continue;
         const double dext = (df > 0.0) ? (qmax[m] - qc[m]) : (qmin[m] - qc[m]);
-        phi[m] = std::fmin(phi[m], eval_vk_phi(dext, df, e3, k));
+        phi[m] = std::fmin(phi[m], eval_vk_phi(dext, df, e3 * q_scale2[m], k));
       }
     }
     for (int m = 0; m < 5; ++m) phi_out[5 * c + static_cast<std::size_t>(m)] = phi[m];
   });
 }
 
-MinmodLimiter::MinmodLimiter() {
-  throw SolverError(ErrCode::InvalidParameter, "MinmodLimiter is not implemented yet");
+R3Limiter::R3Limiter(double k) : k_(k) {
+  if (!std::isfinite(k_) || k_ < 0.0) {
+    throw SolverError(ErrCode::InvalidParameter, "R3Limiter k must be finite and >= 0");
+  }
 }
-void MinmodLimiter::compute_limiters(const Mesh&, std::span<const Primitive>,
-                                     std::span<const double>, std::span<double>) const {
-  throw SolverError(ErrCode::InvalidParameter, "MinmodLimiter is not implemented yet");
+
+void R3Limiter::ensure_cache(const Mesh& mesh) const {
+  if (!ensure_limiter_csr(mesh, /*include_boundary=*/true, /*store_displacement=*/false, csr_)) {
+    return;
+  }
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  h_over_l4_.assign(nc, 0.0);
+  if (nc == 0 || !(k_ > 0.0)) return;
+  double xmin[3] = {mesh.cell_centroid[0], mesh.cell_centroid[1], mesh.cell_centroid[2]};
+  double xmax[3] = {xmin[0], xmin[1], xmin[2]};
+  for (std::size_t c = 1; c < nc; ++c) {
+    for (int d = 0; d < 3; ++d) {
+      const double x = mesh.cell_centroid[3 * c + static_cast<std::size_t>(d)];
+      xmin[d] = std::fmin(xmin[d], x);
+      xmax[d] = std::fmax(xmax[d], x);
+    }
+  }
+  double l_ref = std::fmax(xmax[0] - xmin[0], std::fmax(xmax[1] - xmin[1], xmax[2] - xmin[2]));
+  if (!(l_ref > 0.0)) l_ref = std::cbrt(mesh.cell_volume[0]);
+  const double inv_l = (l_ref > 0.0) ? (1.0 / l_ref) : 0.0;
+  for (std::size_t c = 0; c < nc; ++c) {
+    const double kh = k_ * mesh.cell_h[c] * inv_l;
+    const double kh2 = kh * kh;
+    h_over_l4_[c] = kh2 * kh2;
+  }
+}
+
+void R3Limiter::compute_limiters(const Mesh& mesh, std::span<const Primitive> prim,
+                                 std::span<const double> cell_grad,
+                                 std::span<double> phi_out) const {
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  if (prim.size() != nc || cell_grad.size() != 15 * nc || phi_out.size() != 5 * nc) {
+    throw SolverError(ErrCode::CountMismatch, "R3Limiter input/output span size mismatch");
+  }
+  if (nc == 0) return;
+  ensure_cache(mesh);
+
+  double q_ref3[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
+  double gmin[5] = {prim[0].rho, prim[0].u, prim[0].v, prim[0].w, prim[0].p};
+  double gmax[5] = {gmin[0], gmin[1], gmin[2], gmin[3], gmin[4]};
+  for (std::size_t c = 1; c < nc; ++c) {
+    const double v[5] = {prim[c].rho, prim[c].u, prim[c].v, prim[c].w, prim[c].p};
+    for (int m = 0; m < 5; ++m) {
+      gmin[m] = std::fmin(gmin[m], v[m]);
+      gmax[m] = std::fmax(gmax[m], v[m]);
+    }
+  }
+  for (int m = 0; m < 5; ++m) {
+    const double ref = std::fmax(gmax[m] - gmin[m], std::fmax(std::fabs(gmax[m]), std::fabs(gmin[m])));
+    q_ref3[m] = ref * ref * ref;
+  }
+
+  parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
+    const std::size_t c = static_cast<std::size_t>(ci);
+    const Primitive& pc = prim[c];
+    const double qc[5] = {pc.rho, pc.u, pc.v, pc.w, pc.p};
+    double qmin[5] = {qc[0], qc[1], qc[2], qc[3], qc[4]};
+    double qmax[5] = {qc[0], qc[1], qc[2], qc[3], qc[4]};
+    for (std::size_t e = csr_.gather_off[c]; e < csr_.gather_off[c + 1]; ++e) {
+      const Primitive& qn = prim[csr_.gather_other[e]];
+      const double vb[5] = {qn.rho, qn.u, qn.v, qn.w, qn.p};
+      for (int m = 0; m < 5; ++m) {
+        qmin[m] = std::fmin(qmin[m], vb[m]);
+        qmax[m] = std::fmax(qmax[m], vb[m]);
+      }
+    }
+    const double hl4 = h_over_l4_[c];
+    const double* gbase = &cell_grad[15 * c];
+    double phi[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
+    for (std::size_t e = csr_.limit_off[c]; e < csr_.limit_off[c + 1]; ++e) {
+      const LimiterCsrCache::LimitEntry& le = csr_.limit_adj[e];
+      for (int m = 0; m < 5; ++m) {
+        const double* gm = gbase + 3 * m;
+        const double df = (gm[0] * le.v[0] + gm[1] * le.v[1] + gm[2] * le.v[2]) * le.sdist;
+        if (df == 0.0 || !std::isfinite(df)) continue;
+        const double dext = (df > 0.0) ? (qmax[m] - qc[m]) : (qmin[m] - qc[m]);
+        if (dext * df <= 0.0) {
+          phi[m] = 0.0;
+          continue;
+        }
+        const double a = std::fabs(dext);
+        const double b = std::fabs(df);
+        if (a <= 2.0 * b) {
+          const double eps3 = q_ref3[m] * hl4 + 1e-30;
+          const double a2 = a * a;
+          const double b2 = b * b;
+          const double num = a2 * a + eps3 + 4.0 * a * b2;
+          const double den = a2 * a + eps3 + b * (a2 + 4.0 * b2);
+          phi[m] = std::fmin(phi[m], std::fmin(1.0, std::fmax(0.0, num / den)));
+        }
+      }
+    }
+    for (int m = 0; m < 5; ++m) phi_out[5 * c + static_cast<std::size_t>(m)] = phi[m];
+  });
 }
 
 VanAlbadaLimiter::VanAlbadaLimiter(double eps_scale) : eps_scale_(eps_scale) {

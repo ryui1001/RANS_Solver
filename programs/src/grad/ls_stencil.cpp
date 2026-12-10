@@ -14,9 +14,144 @@
 // ============================================================================
 #include "rans/grad/ls_stencil.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace rans {
+namespace {
+
+// Column-pivoted Householder QR for weighted m x 3 matrix A (row k = w_k * dx_k).
+// Computes direct gradient weights c_{ik} = w_k * (R^{-1} Q^T)_{:,k} without forming A^T A.
+// Returns rank in [0, 3], or -1 if a tilted rank-deficient plane requires SVD/Jacobi fallback.
+int compute_cell_qr_weights(const double* dx_ptr, const double* w_ptr, std::size_t m,
+                            double* weights_out) {
+  if (m == 0) return 0;
+  std::vector<double> a(m * 3, 0.0);
+  for (std::size_t k = 0; k < m; ++k) {
+    a[k * 3 + 0] = w_ptr[k] * dx_ptr[3 * k + 0];
+    a[k * 3 + 1] = w_ptr[k] * dx_ptr[3 * k + 1];
+    a[k * 3 + 2] = w_ptr[k] * dx_ptr[3 * k + 2];
+  }
+
+  int perm[3] = {0, 1, 2};
+  std::vector<double> v_store(3 * m, 0.0);
+  double betas[3] = {0.0, 0.0, 0.0};
+  double max_col_norm = 0.0;
+  for (int j = 0; j < 3; ++j) {
+    double s = 0.0;
+    for (std::size_t i = 0; i < m; ++i) s += a[i * 3 + static_cast<std::size_t>(j)] * a[i * 3 + static_cast<std::size_t>(j)];
+    max_col_norm = std::fmax(max_col_norm, std::sqrt(s));
+  }
+  if (!(max_col_norm > 0.0)) return 0;
+  const double tol = 1e-12 * max_col_norm;
+
+  int rank = 0;
+  const int max_cols = static_cast<int>(std::min<std::size_t>(m, 3));
+  for (int j = 0; j < max_cols; ++j) {
+    int piv = j;
+    double best_norm2 = -1.0;
+    for (int col = j; col < 3; ++col) {
+      double s = 0.0;
+      for (std::size_t i = static_cast<std::size_t>(j); i < m; ++i) {
+        const double val = a[i * 3 + static_cast<std::size_t>(col)];
+        s += val * val;
+      }
+      if (s > best_norm2) {
+        best_norm2 = s;
+        piv = col;
+      }
+    }
+    if (std::sqrt(std::fmax(0.0, best_norm2)) <= tol) break;
+    if (piv != j) {
+      std::swap(perm[j], perm[piv]);
+      for (std::size_t i = 0; i < m; ++i) {
+        std::swap(a[i * 3 + static_cast<std::size_t>(j)],
+                  a[i * 3 + static_cast<std::size_t>(piv)]);
+      }
+    }
+
+    const double norm_x = std::sqrt(best_norm2);
+    const double x0 = a[static_cast<std::size_t>(j) * 3 + static_cast<std::size_t>(j)];
+    const double alpha = (x0 >= 0.0) ? -norm_x : norm_x;
+    double* v = &v_store[static_cast<std::size_t>(j) * m];
+    double vnorm2 = 0.0;
+    for (std::size_t i = static_cast<std::size_t>(j); i < m; ++i) {
+      v[i] = a[i * 3 + static_cast<std::size_t>(j)];
+      if (i == static_cast<std::size_t>(j)) v[i] -= alpha;
+      vnorm2 += v[i] * v[i];
+    }
+    const double beta = (vnorm2 > 0.0) ? (2.0 / vnorm2) : 0.0;
+    betas[j] = beta;
+
+    // Apply H_j = I - beta v v^T to remaining columns j..2
+    for (int col = j; col < 3; ++col) {
+      double dot = 0.0;
+      for (std::size_t i = static_cast<std::size_t>(j); i < m; ++i) {
+        dot += v[i] * a[i * 3 + static_cast<std::size_t>(col)];
+      }
+      const double scale = beta * dot;
+      for (std::size_t i = static_cast<std::size_t>(j); i < m; ++i) {
+        a[i * 3 + static_cast<std::size_t>(col)] -= scale * v[i];
+      }
+    }
+    a[static_cast<std::size_t>(j) * 3 + static_cast<std::size_t>(j)] = alpha;
+    ++rank;
+  }
+
+  if (rank == 0) return 0;
+
+  // If rank < 3 and off-block R_{0:rank, rank:3} is non-negligible (tilted 2D/1D plane),
+  // signal caller to use minimum-norm pseudoinverse so null-space component is strictly zero.
+  if (rank < 3) {
+    double off_max = 0.0;
+    for (int i = 0; i < rank; ++i) {
+      for (int j = rank; j < 3; ++j) {
+        off_max = std::fmax(off_max, std::fabs(a[static_cast<std::size_t>(i) * 3 + static_cast<std::size_t>(j)]));
+      }
+    }
+    if (off_max > 1e-12 * max_col_norm) return -1;
+  }
+
+  // Reconstruct thin Q (m x rank): column c = H_0 ... H_{rank-1} e_c
+  std::vector<double> q(m * static_cast<std::size_t>(rank), 0.0);
+  for (int c = 0; c < rank; ++c) {
+    q[static_cast<std::size_t>(c) * static_cast<std::size_t>(rank) + static_cast<std::size_t>(c)] = 1.0;
+    for (int j = rank - 1; j >= 0; --j) {
+      const double beta = betas[j];
+      if (beta == 0.0) continue;
+      const double* v = &v_store[static_cast<std::size_t>(j) * m];
+      double dot = 0.0;
+      for (std::size_t i = static_cast<std::size_t>(j); i < m; ++i) {
+        dot += v[i] * q[i * static_cast<std::size_t>(rank) + static_cast<std::size_t>(c)];
+      }
+      const double scale = beta * dot;
+      for (std::size_t i = static_cast<std::size_t>(j); i < m; ++i) {
+        q[i * static_cast<std::size_t>(rank) + static_cast<std::size_t>(c)] -= scale * v[i];
+      }
+    }
+  }
+
+  // Back-substitute R_{0:rank, 0:rank} z = Q_{k, 0:rank}^T for each stencil row k
+  for (std::size_t k = 0; k < m; ++k) {
+    double z[3] = {0.0, 0.0, 0.0};
+    for (int i = rank - 1; i >= 0; --i) {
+      double rhs = q[k * static_cast<std::size_t>(rank) + static_cast<std::size_t>(i)];
+      for (int j = i + 1; j < rank; ++j) {
+        rhs -= a[static_cast<std::size_t>(i) * 3 + static_cast<std::size_t>(j)] * z[j];
+      }
+      z[i] = rhs / a[static_cast<std::size_t>(i) * 3 + static_cast<std::size_t>(i)];
+    }
+    double g[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < rank; ++i) g[perm[i]] = z[i];
+    weights_out[3 * k + 0] = w_ptr[k] * g[0];
+    weights_out[3 * k + 1] = w_ptr[k] * g[1];
+    weights_out[3 * k + 2] = w_ptr[k] * g[2];
+  }
+  return rank;
+}
+
+}  // namespace
 
 int sym3_pseudoinverse(const double a[3][3], double inv[3][3]) {
   double m[3][3];
@@ -159,16 +294,23 @@ LsStencilCsr build_ls_stencils_csr(const Mesh& mesh) {
   }
 
   csr.wdx.resize(3 * nnz);
+  csr.weights.assign(3 * nnz, 0.0);
   csr.inv.resize(9 * nc);
   csr.rank.resize(nc);
+  std::vector<double> w_buf;
   for (std::size_t c = 0; c < nc; ++c) {
     const std::size_t b = csr.row_ptr[c];
     const std::size_t e = csr.row_ptr[c + 1];
+    const std::size_t m = e - b;
+    w_buf.resize(m);
     double ata[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
-    for (std::size_t p = b; p < e; ++p) {
+    for (std::size_t k = 0; k < m; ++k) {
+      const std::size_t p = b + k;
       const double* d = &csr.dx[3 * p];
       const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-      const double w2 = (r2 > 1e-300) ? (1.0 / r2) : 0.0;
+      const double w = (r2 > 1e-300) ? (1.0 / std::sqrt(r2)) : 0.0;
+      const double w2 = w * w;
+      w_buf[k] = w;
       csr.wdx[3 * p + 0] = w2 * d[0];
       csr.wdx[3 * p + 1] = w2 * d[1];
       csr.wdx[3 * p + 2] = w2 * d[2];
@@ -176,12 +318,135 @@ LsStencilCsr build_ls_stencils_csr(const Mesh& mesh) {
         for (int j = 0; j < 3; ++j) ata[i][j] += w2 * d[i] * d[j];
     }
     double inv[3][3];
-    csr.rank[c] = sym3_pseudoinverse(ata, inv);
+    const int sym_rank = sym3_pseudoinverse(ata, inv);
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j)
         csr.inv[9 * c + static_cast<std::size_t>(3 * i + j)] = inv[i][j];
+
+    const int qr_rank = (m > 0) ? compute_cell_qr_weights(&csr.dx[3 * b], w_buf.data(), m,
+                                                          &csr.weights[3 * b])
+                                : 0;
+    if (qr_rank >= 0) {
+      csr.rank[c] = qr_rank;
+    } else {
+      csr.rank[c] = sym_rank;
+      for (std::size_t k = 0; k < m; ++k) {
+        const std::size_t p = b + k;
+        const double* wd = &csr.wdx[3 * p];
+        for (int i = 0; i < 3; ++i) {
+          csr.weights[3 * p + static_cast<std::size_t>(i)] =
+              inv[i][0] * wd[0] + inv[i][1] * wd[1] + inv[i][2] * wd[2];
+        }
+      }
+    }
   }
   return csr;
+}
+
+bool solve_constrained_wlsq_qr(const double dx_b[3], double dq_b,
+                               const double* nb_dx, const double* nb_dq,
+                               std::size_t n_nb, double grad_out[3]) {
+  const double db_norm = std::sqrt(dx_b[0] * dx_b[0] + dx_b[1] * dx_b[1] + dx_b[2] * dx_b[2]);
+  if (!(db_norm > 1e-30)) return false;
+  const double nc[3] = {dx_b[0] / db_norm, dx_b[1] / db_norm, dx_b[2] / db_norm};
+  const double g_n = dq_b / db_norm;
+
+  // Orthonormal tangent basis [t1, t2] perpendicular to nc
+  double t1[3];
+  if (std::fabs(nc[2]) < 0.9) {
+    t1[0] = -nc[1]; t1[1] = nc[0]; t1[2] = 0.0;
+  } else {
+    t1[0] = 0.0; t1[1] = -nc[2]; t1[2] = nc[1];
+  }
+  const double t1_len = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+  t1[0] /= t1_len; t1[1] /= t1_len; t1[2] /= t1_len;
+  const double t2[3] = {
+      nc[1] * t1[2] - nc[2] * t1[1],
+      nc[2] * t1[0] - nc[0] * t1[2],
+      nc[0] * t1[1] - nc[1] * t1[0],
+  };
+
+  if (n_nb == 0) {
+    for (int k = 0; k < 3; ++k) grad_out[k] = g_n * nc[k];
+    return true;
+  }
+
+  // Build weighted m x 2 tangential system A_t [gt1, gt2]^T = rhs
+  std::vector<double> at(n_nb * 2, 0.0);
+  std::vector<double> rhs(n_nb, 0.0);
+  for (std::size_t k = 0; k < n_nb; ++k) {
+    const double* d = &nb_dx[3 * k];
+    const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    const double w = (r > 1e-30) ? (1.0 / r) : 0.0;
+    const double dn = d[0] * nc[0] + d[1] * nc[1] + d[2] * nc[2];
+    const double dt1 = d[0] * t1[0] + d[1] * t1[1] + d[2] * t1[2];
+    const double dt2 = d[0] * t2[0] + d[1] * t2[1] + d[2] * t2[2];
+    at[2 * k + 0] = w * dt1;
+    at[2 * k + 1] = w * dt2;
+    rhs[k] = w * (nb_dq[k] - g_n * dn);
+  }
+
+  // Householder QR on n_nb x 2
+  const int max_c = static_cast<int>(std::min<std::size_t>(n_nb, 2));
+  int rank = 0;
+  double max_n = 0.0;
+  for (int j = 0; j < 2; ++j) {
+    double s = 0.0;
+    for (std::size_t i = 0; i < n_nb; ++i) s += at[2 * i + static_cast<std::size_t>(j)] * at[2 * i + static_cast<std::size_t>(j)];
+    max_n = std::fmax(max_n, std::sqrt(s));
+  }
+  const double tol = 1e-12 * max_n;
+  int perm[2] = {0, 1};
+  std::vector<double> v(n_nb, 0.0);
+  for (int j = 0; j < max_c; ++j) {
+    int piv = j;
+    double best = -1.0;
+    for (int col = j; col < 2; ++col) {
+      double s = 0.0;
+      for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) {
+        const double val = at[2 * i + static_cast<std::size_t>(col)];
+        s += val * val;
+      }
+      if (s > best) { best = s; piv = col; }
+    }
+    if (std::sqrt(std::fmax(0.0, best)) <= tol) break;
+    if (piv != j) {
+      std::swap(perm[j], perm[piv]);
+      for (std::size_t i = 0; i < n_nb; ++i) std::swap(at[2 * i + 0], at[2 * i + 1]);
+    }
+    const double nx = std::sqrt(best);
+    const double x0 = at[2 * static_cast<std::size_t>(j) + static_cast<std::size_t>(j)];
+    const double alpha = (x0 >= 0.0) ? -nx : nx;
+    double v2 = 0.0;
+    for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) {
+      v[i] = at[2 * i + static_cast<std::size_t>(j)] - (i == static_cast<std::size_t>(j) ? alpha : 0.0);
+      v2 += v[i] * v[i];
+    }
+    const double beta = (v2 > 0.0) ? (2.0 / v2) : 0.0;
+    for (int col = j; col < 2; ++col) {
+      double dot = 0.0;
+      for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) dot += v[i] * at[2 * i + static_cast<std::size_t>(col)];
+      for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) at[2 * i + static_cast<std::size_t>(col)] -= beta * dot * v[i];
+    }
+    double rdot = 0.0;
+    for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) rdot += v[i] * rhs[i];
+    for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) rhs[i] -= beta * rdot * v[i];
+    at[2 * static_cast<std::size_t>(j) + static_cast<std::size_t>(j)] = alpha;
+    ++rank;
+  }
+
+  double gt[2] = {0.0, 0.0};
+  double z[2] = {0.0, 0.0};
+  for (int i = rank - 1; i >= 0; --i) {
+    double val = rhs[static_cast<std::size_t>(i)];
+    for (int j = i + 1; j < rank; ++j) val -= at[2 * static_cast<std::size_t>(i) + static_cast<std::size_t>(j)] * z[j];
+    z[i] = val / at[2 * static_cast<std::size_t>(i) + static_cast<std::size_t>(i)];
+  }
+  for (int i = 0; i < rank; ++i) gt[perm[i]] = z[i];
+  for (int k = 0; k < 3; ++k) {
+    grad_out[k] = g_n * nc[k] + gt[0] * t1[k] + gt[1] * t2[k];
+  }
+  return true;
 }
 
 }  // namespace rans

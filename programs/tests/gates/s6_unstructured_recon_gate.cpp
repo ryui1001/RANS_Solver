@@ -27,6 +27,9 @@
 
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
+#include "rans/flux/l2roe_flux.hpp"
+#include "rans/flux/slau2_flux.hpp"
+#include "rans/grad/gradient_evaluator.hpp"
 #include "rans/grad/ls_stencil.hpp"
 #include "rans/mesh/box_generator.hpp"
 #include "rans/mesh/mesh.hpp"
@@ -381,6 +384,65 @@ int main(int argc, char** argv) {
       ScalarLineSgs sline(x_aniso);
       GATE_CHECK(sline.has_wall_normal_lines() && sline.num_lines() == 3);
       report("mavriplis_weighted_graph_x_anisotropic_lines");
+    }
+
+    // 7. Wave 5: Householder QR WLSQ (高AR線形厳密性＋境界拘束), R3Limiter, SLAU2 / L2Roe 流束。
+    {
+      const IdealGas gas(1.4, 287.05, 0.72);
+      // 7a. AR = 1e5 極端異方性メッシュで Householder QR WLSQ が線形場を厳密再現すること
+      const Mesh hi_ar = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
+                                           .lx = 3.0, .ly = 3.0e-5, .lz = 1.0}).build();
+      LeastSquaresGradient lsg(hi_ar);
+      const std::size_t nc = static_cast<std::size_t>(hi_ar.n_cells);
+      std::vector<double> phi(nc), gphi(3 * nc, 0.0);
+      for (std::size_t c = 0; c < nc; ++c) {
+        phi[c] = 1.5 + 2.3 * hi_ar.cell_centroid[3 * c] - 7.1 * hi_ar.cell_centroid[3 * c + 1];
+      }
+      lsg.compute_scalar_gradients(phi, gphi);
+      for (std::size_t c = 0; c < nc; ++c) {
+        GATE_CHECK(std::fabs(gphi[3 * c + 0] - 2.3) < 1.0e-9);
+        GATE_CHECK(std::fabs(gphi[3 * c + 1] - (-7.1)) < 1.0e-9);
+        GATE_CHECK(std::fabs(gphi[3 * c + 2]) < 1.0e-12);
+      }
+
+      // 7b. 境界拘束 WLSQ (White-Nishikawa-Baurle 2019): g·dx_b == dq_b 機械精度
+      const double dx_b[3] = {0.0, -1.0e-4, 0.0};
+      const double dq_b = -0.35;
+      const double nb_dx[9] = {1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 2.0e-4, 0.0};
+      const double nb_dq[3] = {2.0, -2.0, 0.70};
+      double g_con[3] = {0.0, 0.0, 0.0};
+      GATE_CHECK(solve_constrained_wlsq_qr(dx_b, dq_b, nb_dx, nb_dq, 3, g_con));
+      const double b_res = g_con[0] * dx_b[0] + g_con[1] * dx_b[1] + g_con[2] * dx_b[2] - dq_b;
+      GATE_CHECK(std::fabs(b_res) < 1.0e-14);
+      GATE_CHECK(std::fabs(g_con[0] - 2.0) < 1.0e-12);
+
+      // 7c. R3Limiter & scale-invariant VenkatakrishnanLimiter
+      const Mesh m = make_hex_grid(3, 3, 0.1, 0.05);
+      const UniformField uf = make_uniform_field(m, gas);
+      MusclReconstructor muscl_r3(std::make_unique<R3Limiter>(5.0));
+      run_recon_finite(muscl_r3, m, gas, "wave5_r3_limiter_finite");
+      MusclReconstructor muscl_vks(std::make_unique<VenkatakrishnanLimiter>(1.0, true));
+      run_recon_finite(muscl_vks, m, gas, "wave5_vk_scale_inv_finite");
+
+      // 7d. SLAU2 & L2Roe 一様流厳密性・対称性・低マッハ数有限性
+      const Primitive w0{1.2, 5.0, -2.0, 0.5, 101325.0, 0.0, 0.0};
+      const Primitive w1{1.21, 5.1, -1.9, 0.4, 101330.0, 0.0, 0.0};
+      const Conservative q0 = gas.to_conservative(w0);
+      const Conservative q1 = gas.to_conservative(w1);
+      const double n_pos[3] = {0.6, 0.8, 0.0};
+      const double n_neg[3] = {-0.6, -0.8, 0.0};
+      Slau2Flux slau2;
+      L2RoeFlux l2roe;
+      for (const InviscidFlux* fx : {static_cast<const InviscidFlux*>(&slau2),
+                                     static_cast<const InviscidFlux*>(&l2roe)}) {
+        const Flux5 f_ab = fx->evaluate_single(gas, q0, q1, n_pos, 1.5);
+        const Flux5 f_ba = fx->evaluate_single(gas, q1, q0, n_neg, 1.5);
+        GATE_CHECK(std::fabs(f_ab.mass + f_ba.mass) < 1.0e-11);
+        GATE_CHECK(std::fabs(f_ab.mx + f_ba.mx) < 1.0e-9);
+        GATE_CHECK(std::fabs(f_ab.my + f_ba.my) < 1.0e-9);
+        GATE_CHECK(std::fabs(f_ab.energy + f_ba.energy) < 1.0e-6);
+      }
+      report("wave5_qr_wlsq_r3_slau2_l2roe");
     }
 
     if (!json_path.empty()) write_json(json_path);

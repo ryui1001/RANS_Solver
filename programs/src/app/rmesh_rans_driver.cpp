@@ -24,6 +24,8 @@
 #include "rans/flux/rusanov_flux.hpp"
 #include "rans/flux/shus_flux.hpp"
 #include "rans/flux/slau_flux.hpp"
+#include "rans/flux/slau2_flux.hpp"
+#include "rans/flux/l2roe_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/mesh/native_mesh_reader.hpp"
@@ -224,6 +226,9 @@ int run_rmesh_rans_cli(int argc, char** argv) {
     if (o.recon_mode == "muscl2_va") {
       return std::make_unique<MusclReconstructor>(std::make_unique<VanAlbadaLimiter>());
     }
+    if (o.recon_mode == "muscl2_r3") {
+      return std::make_unique<MusclReconstructor>(std::make_unique<R3Limiter>(5.0));
+    }
     if (o.recon_mode == "first") return std::make_unique<FirstOrderReconstructor>();
     return std::make_unique<Upwind4Reconstructor>();
   };
@@ -232,6 +237,8 @@ int run_rmesh_rans_cli(int argc, char** argv) {
     if (o.flux_mode == "rusanov") return std::make_unique<RusanovFlux>();
     if (o.flux_mode == "ausm") return std::make_unique<AusmFlux>();
     if (o.flux_mode == "shus") return std::make_unique<ShusFlux>();
+    if (o.flux_mode == "slau2") return std::make_unique<Slau2Flux>();
+    if (o.flux_mode == "l2roe") return std::make_unique<L2RoeFlux>();
     return std::make_unique<SlauFlux>();
   };
   auto make_bcs = [&]() {

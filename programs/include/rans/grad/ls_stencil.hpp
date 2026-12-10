@@ -36,21 +36,26 @@ struct LsStencilCsr {
   std::vector<long long> neighbours; // size nnz
   std::vector<double> dx;            // size 3 * nnz, packed [dx, dy, dz]
   std::vector<double> wdx;           // size 3 * nnz, inverse-distance-squared weighted dx / |dx|^2
+  std::vector<double> weights;       // size 3 * nnz, direct Householder-QR WLSQ weights c_{ik}
   std::vector<double> inv;           // size 9 * n_cells, pseudoinverse of sum (dx/|dx|)(dx/|dx|)^T
   std::vector<int> rank;             // size n_cells
 };
 
 // 対称 3x3 の Jacobi 対角化擬似逆。戻り値は有効ランク。
-// 丸め順序は旧 LeastSquaresGradient::jacobi_sym3_pinv と同一（ビット一致契約）。
 int sym3_pseudoinverse(const double a[3][3], double inv[3][3]);
 
+// 境界拘束付き WLSQ 勾配（White, Nishikawa & Baurle 2019, AIAA-2019-0127）:
+// Dirichlet 拘束 g · dx_b = dq_b を厳密に満たした上で、接線 2 自由度を
+// m x 2 Householder QR で最小二乗解する。
+bool solve_constrained_wlsq_qr(const double dx_b[3], double dq_b,
+                               const double* nb_dx, const double* nb_dq,
+                               std::size_t n_nb, double grad_out[3]);
+
 // 全セルの最小二乗ステンシルを 1 回の隣接走査で構築する。
-// 隣接の列挙順序は旧 build_cell_adj / add_edge と同一順（内面 fi 昇順で owner→neighbour、
-// neighbour→owner、その後に周期ペア昇順で cell_a→cell_b、cell_b→cell_a）。
-// cell_a == cell_b の周期ペア（自己隣接）は除外する。
 std::vector<LsStencil> build_ls_stencils(const Mesh& mesh);
 
-// Same geometry/ordering as build_ls_stencils, stored in flat CSR arrays.
+// Same geometry/ordering as build_ls_stencils, stored in flat CSR arrays
+// with direct Householder-QR WLSQ weights (avoiding A^T A condition squaring).
 LsStencilCsr build_ls_stencils_csr(const Mesh& mesh);
 
 }  // namespace rans

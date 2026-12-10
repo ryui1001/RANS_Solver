@@ -42,6 +42,32 @@ inline Flux5 eval_viscous_face(const double n[3], double area, const double gu[3
   return fv;
 }
 
+// Nishikawa (2010, AIAA-2010-5093) alpha-damping face gradient (Edge-Midpoint form, alpha = 4/3).
+// Shared identically between interior and periodic faces: preserves exact linear fields
+// on arbitrary skewed unstructured meshes while strongly damping odd-even modes.
+inline void alpha_damping_face_grad(const double gL[3], const double gR[3],
+                                    double qL, double qR,
+                                    const double e_lr[3], const double n[3],
+                                    double g_out[3]) {
+  constexpr double kAlpha = 4.0 / 3.0;
+  const double g_avg[3] = {0.5 * (gL[0] + gR[0]), 0.5 * (gL[1] + gR[1]), 0.5 * (gL[2] + gR[2])};
+  const double e_len = std::sqrt(e_lr[0] * e_lr[0] + e_lr[1] * e_lr[1] + e_lr[2] * e_lr[2]);
+  const double e_dot_n = e_lr[0] * n[0] + e_lr[1] * n[1] + e_lr[2] * n[2];
+  const double d_eff = std::fmax(std::fabs(e_dot_n), 0.05 * e_len);
+  if (d_eff > 1e-30) {
+    const double sgn = (e_dot_n >= 0.0) ? 1.0 : -1.0;
+    const double jump = (qR - qL) - (g_avg[0] * e_lr[0] + g_avg[1] * e_lr[1] + g_avg[2] * e_lr[2]);
+    const double coeff = (kAlpha * sgn / d_eff) * jump;
+    g_out[0] = g_avg[0] + coeff * n[0];
+    g_out[1] = g_avg[1] + coeff * n[1];
+    g_out[2] = g_avg[2] + coeff * n[2];
+  } else {
+    g_out[0] = g_avg[0];
+    g_out[1] = g_avg[1];
+    g_out[2] = g_avg[2];
+  }
+}
+
 }  // namespace
 
 ViscousTerm::ViscousTerm(std::unique_ptr<GradientEvaluator> grad,
@@ -101,34 +127,16 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     const std::size_t a = static_cast<std::size_t>(f.owner);
     const std::size_t b = static_cast<std::size_t>(f.neighbour);
     try {
+      const double e_lr[3] = {
+          mesh.cell_centroid[3 * b + 0] - mesh.cell_centroid[3 * a + 0],
+          mesh.cell_centroid[3 * b + 1] - mesh.cell_centroid[3 * a + 1],
+          mesh.cell_centroid[3 * b + 2] - mesh.cell_centroid[3 * a + 2],
+      };
       double gu[3], gv[3], gw[3], gT[3];
-      for (int k = 0; k < 3; ++k) {
-        gu[k] = 0.5 * (grad_u[3 * a + static_cast<std::size_t>(k)] + grad_u[3 * b + static_cast<std::size_t>(k)]);
-        gv[k] = 0.5 * (grad_v[3 * a + static_cast<std::size_t>(k)] + grad_v[3 * b + static_cast<std::size_t>(k)]);
-        gw[k] = 0.5 * (grad_w[3 * a + static_cast<std::size_t>(k)] + grad_w[3 * b + static_cast<std::size_t>(k)]);
-        gT[k] = 0.5 * (grad_T[3 * a + static_cast<std::size_t>(k)] + grad_T[3 * b + static_cast<std::size_t>(k)]);
-      }
-      // Haselbacher / Blazek directional face-gradient correction:
-      // ∇φ_f = ∇φ_avg + ((φ_b - φ_a)/|r_ab| - ∇φ_avg · e_ab) e_ab
-      // Prevents odd-even decoupling and ensures accurate wall-normal shear on high-AR curved grids.
-      const double rx = mesh.cell_centroid[3 * b + 0] - mesh.cell_centroid[3 * a + 0];
-      const double ry = mesh.cell_centroid[3 * b + 1] - mesh.cell_centroid[3 * a + 1];
-      const double rz = mesh.cell_centroid[3 * b + 2] - mesh.cell_centroid[3 * a + 2];
-      const double r_len = std::sqrt(rx * rx + ry * ry + rz * rz);
-      if (r_len > 1e-30) {
-        const double inv_r = 1.0 / r_len;
-        const double ex = rx * inv_r, ey = ry * inv_r, ez = rz * inv_r;
-        auto correct = [&](double g[3], double phi_a, double phi_b) {
-          const double corr = (phi_b - phi_a) * inv_r - (g[0] * ex + g[1] * ey + g[2] * ez);
-          g[0] += corr * ex;
-          g[1] += corr * ey;
-          g[2] += corr * ez;
-        };
-        correct(gu, prim[a].u, prim[b].u);
-        correct(gv, prim[a].v, prim[b].v);
-        correct(gw, prim[a].w, prim[b].w);
-        correct(gT, prim[a].T, prim[b].T);
-      }
+      alpha_damping_face_grad(&grad_u[3 * a], &grad_u[3 * b], prim[a].u, prim[b].u, e_lr, f.normal, gu);
+      alpha_damping_face_grad(&grad_v[3 * a], &grad_v[3 * b], prim[a].v, prim[b].v, e_lr, f.normal, gv);
+      alpha_damping_face_grad(&grad_w[3 * a], &grad_w[3 * b], prim[a].w, prim[b].w, e_lr, f.normal, gw);
+      alpha_damping_face_grad(&grad_T[3 * a], &grad_T[3 * b], prim[a].T, prim[b].T, e_lr, f.normal, gT);
       const double uf = 0.5 * (prim[a].u + prim[b].u);
       const double vf = 0.5 * (prim[a].v + prim[b].v);
       const double wf = 0.5 * (prim[a].w + prim[b].w);
@@ -147,8 +155,7 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
   });
   if (eptr) std::rethrow_exception(eptr);
 
-  // 2. Periodic pairs（ペアごとに face インデックスは互いに素 → 並列化可・値は同一。
-  //    face_spec_rad の += もペア固有インデックスのみ）。
+  // 2. Periodic pairs (unified alpha_damping_face_grad with interior faces).
   parallel_for(0, static_cast<long long>(mesh.periodic_pairs.size()), [&](long long pi) {
     const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
     if (pp.cell_a == pp.cell_b) {
@@ -161,34 +168,16 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     const std::size_t ib = static_cast<std::size_t>(pp.face_b);
     const FaceGeom& fa = mesh.faces[ia];
     const FaceGeom& fb = mesh.faces[ib];
+    const double e_lr[3] = {
+        (fa.centroid[0] - mesh.cell_centroid[3 * a + 0]) + (mesh.cell_centroid[3 * b + 0] - fb.centroid[0]),
+        (fa.centroid[1] - mesh.cell_centroid[3 * a + 1]) + (mesh.cell_centroid[3 * b + 1] - fb.centroid[1]),
+        (fa.centroid[2] - mesh.cell_centroid[3 * a + 2]) + (mesh.cell_centroid[3 * b + 2] - fb.centroid[2]),
+    };
     double gu[3], gv[3], gw[3], gT[3];
-    for (int k = 0; k < 3; ++k) {
-      gu[k] = 0.5 * (grad_u[3 * a + static_cast<std::size_t>(k)] + grad_u[3 * b + static_cast<std::size_t>(k)]);
-      gv[k] = 0.5 * (grad_v[3 * a + static_cast<std::size_t>(k)] + grad_v[3 * b + static_cast<std::size_t>(k)]);
-      gw[k] = 0.5 * (grad_w[3 * a + static_cast<std::size_t>(k)] + grad_w[3 * b + static_cast<std::size_t>(k)]);
-      gT[k] = 0.5 * (grad_T[3 * a + static_cast<std::size_t>(k)] + grad_T[3 * b + static_cast<std::size_t>(k)]);
-    }
-    const double rx = (fa.centroid[0] - mesh.cell_centroid[3 * a + 0]) +
-                      (mesh.cell_centroid[3 * b + 0] - fb.centroid[0]);
-    const double ry = (fa.centroid[1] - mesh.cell_centroid[3 * a + 1]) +
-                      (mesh.cell_centroid[3 * b + 1] - fb.centroid[1]);
-    const double rz = (fa.centroid[2] - mesh.cell_centroid[3 * a + 2]) +
-                      (mesh.cell_centroid[3 * b + 2] - fb.centroid[2]);
-    const double r_len = std::sqrt(rx * rx + ry * ry + rz * rz);
-    if (r_len > 1e-30) {
-      const double inv_r = 1.0 / r_len;
-      const double ex = rx * inv_r, ey = ry * inv_r, ez = rz * inv_r;
-      auto correct = [&](double g[3], double phi_a, double phi_b) {
-        const double corr = (phi_b - phi_a) * inv_r - (g[0] * ex + g[1] * ey + g[2] * ez);
-        g[0] += corr * ex;
-        g[1] += corr * ey;
-        g[2] += corr * ez;
-      };
-      correct(gu, prim[a].u, prim[b].u);
-      correct(gv, prim[a].v, prim[b].v);
-      correct(gw, prim[a].w, prim[b].w);
-      correct(gT, prim[a].T, prim[b].T);
-    }
+    alpha_damping_face_grad(&grad_u[3 * a], &grad_u[3 * b], prim[a].u, prim[b].u, e_lr, fa.normal, gu);
+    alpha_damping_face_grad(&grad_v[3 * a], &grad_v[3 * b], prim[a].v, prim[b].v, e_lr, fa.normal, gv);
+    alpha_damping_face_grad(&grad_w[3 * a], &grad_w[3 * b], prim[a].w, prim[b].w, e_lr, fa.normal, gw);
+    alpha_damping_face_grad(&grad_T[3 * a], &grad_T[3 * b], prim[a].T, prim[b].T, e_lr, fa.normal, gT);
     const double uf = 0.5 * (prim[a].u + prim[b].u);
     const double vf = 0.5 * (prim[a].v + prim[b].v);
     const double wf = 0.5 * (prim[a].w + prim[b].w);

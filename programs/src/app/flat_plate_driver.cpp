@@ -24,6 +24,8 @@
 #include "rans/flux/rusanov_flux.hpp"
 #include "rans/flux/shus_flux.hpp"
 #include "rans/flux/slau_flux.hpp"
+#include "rans/flux/slau2_flux.hpp"
+#include "rans/flux/l2roe_flux.hpp"
 #include "rans/grad/gradient_evaluator.hpp"
 #include "rans/io/field_dump.hpp"
 #include "rans/mesh/flat_plate_generator.hpp"
@@ -145,6 +147,8 @@ std::unique_ptr<InviscidFlux> make_flux(const std::string& mode) {
   if (mode == "ausm") return std::make_unique<AusmFlux>();
   if (mode == "shus") return std::make_unique<ShusFlux>();
   if (mode == "slau") return std::make_unique<SlauFlux>();
+  if (mode == "slau2") return std::make_unique<Slau2Flux>();
+  if (mode == "l2roe") return std::make_unique<L2RoeFlux>();
   return std::make_unique<RoeFlux>();
 }
 
@@ -176,7 +180,8 @@ int run_flat_plate_cli(int argc, char** argv) {
     return 2;
   }
   if (o.flux_mode != "roe" && o.flux_mode != "rusanov" && o.flux_mode != "ausm" &&
-      o.flux_mode != "shus" && o.flux_mode != "slau") {
+      o.flux_mode != "shus" && o.flux_mode != "slau" &&
+      o.flux_mode != "slau2" && o.flux_mode != "l2roe") {
     std::cerr << "invalid --flux: " << o.flux_mode << "\n";
     return 2;
   }
