@@ -16,7 +16,7 @@
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.88\textwidth]{figures/fig_energy_cascade.pdf}
-  \caption{乱流のエネルギースペクトル $E(\kappa)$ とエネルギーカスケード。RANS はすべての渦変動をモデル化し、LES は大渦のみを直接解像、DNS は最小の粘性散逸渦 $\eta$ まで格子で直接解像する。}
+  \caption[乱流のエネルギースペクトルと解像スケール]{乱流のエネルギースペクトル $E(\kappa)$ と RANS・LES・DNS の解像スケール比較。}
   \label{fig:energy-cascade}
 \end{figure}
 
@@ -79,7 +79,7 @@
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.84\textwidth]{figures/fig_boundary_layer_wall.pdf}
-  \caption{乱流境界層の壁則プロファイル（$u^+$--$y^+$）。壁関数を使わず粘性底層まで直接解像する場合、壁隣接第1セルの中心を $y^+ \le 1$（SST では特に $y^+ \le 0.2$ 程度）に配置する必要がある。}
+  \caption[乱流境界層の壁則プロファイル]{乱流境界層の壁則プロファイル（$u^+$--$y^+$）と壁解像格子の第 1 セル要求水準。}
   \label{fig:bl-wall}
 \end{figure}
 
@@ -89,7 +89,7 @@
 \begin{figure}[htbp]
   \centering
   \resizebox{0.96\textwidth}{!}{\input{figures/tikz_wall_distance}}
-  \caption{曲壁における壁距離 $d$ の算出（\texttt{WallDistance}）。壁面中心までの直線距離 $L$ だけでは曲壁や粗い面で過大評価されるため、k-d ツリーで取得した最近傍 $k=4$ 壁面から内法線投影と曲面フィットによる補正を行い、遠方での過小評価を防ぐ下限拘束を課す。}
+  \caption[曲壁における壁距離の算出模式図]{曲壁近傍における \texttt{WallDistance} の内法線投影・曲面補正と下限拘束の模式図。}
   \label{fig:wall-distance}
 \end{figure}
 
@@ -173,7 +173,7 @@ Spalart と Allmaras~\cite{spalart1994} は、航空空力流れの壁境界層�
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig_turb_functions.pdf}
-  \caption{(a) SA モデルの壁面減衰関数 $f_{v1}(\chi), f_{v2}(\chi)$。粘性底層（$\chi \ll c_{v1}$）で $f_{v1} \to 0$ となり渦粘性が滑らかに消える。(b) $k$--$\omega$ SST モデルのブレンド関数 $F_1, F_2$。壁近傍で $1$、境界層外縁で $0$ に切り替わる。}
+  \caption[SA 減衰関数と $k$--$\omega$ SST ブレンド関数]{(a) SA モデルの壁面減衰関数 $f_{v1}, f_{v2}$ と (b) $k$--$\omega$ SST モデルのブレンド関数 $F_1, F_2$。}
   \label{fig:turb-functions}
 \end{figure}
 

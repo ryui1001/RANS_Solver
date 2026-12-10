@@ -48,7 +48,7 @@
 \begin{figure}[htbp]
   \centering
   \resizebox{\textwidth}{!}{\input{figures/tikz_mesh_struct_unstruct}}
-  \caption{(a) 構造格子の論理添字 $(i,j)$ と、(b) \texttt{RANS\_Solver} における面ベース統一表現 \texttt{FaceGeom}。面 $f$ ごとに流束を1回評価して \texttt{owner} へ加算・\texttt{neighbour} へ減算することで、構造・非構造を問わず厳密保存を実現する。}
+  \caption[構造格子と面ベース統一表現の対応]{(a) 構造格子の論理添字 $(i,j)$ と (b) \texttt{RANS\_Solver} における面ベース統一表現 \texttt{FaceGeom}。}
   \label{fig:mesh-struct-unstruct}
 \end{figure}
 
@@ -81,7 +81,7 @@
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.90\textwidth]{figures/fig_advection_upwind_central.pdf}
-  \caption{1次元線形移流方程式における離散化スキームの挙動比較。1次風上は数値粘性で不連続やピークを著しく鈍らせ、2次中心系（Lax--Wendroff 等）は分散誤差により不連続近傍で振動する。制限関数付き MUSCL 法は滑らかなピークと不連続の鋭さ・単調性を両立する。}
+  \caption[1 次元線形移流における離散化スキームの比較]{1 次元線形移流問題における 1 次風上・2 次中心系・制限付き MUSCL 法の数値解比較。}
   \label{fig:advection-compare}
 \end{figure}
 
@@ -107,7 +107,7 @@
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig_muscl_limiters.pdf}
-  \caption{(a) 1次元格子における1次風上・制限なし MUSCL・Van Albada 制限付き MUSCL の再構成比較。(b) 勾配比 $r$ に対する各種制限関数 $\phi(r)$ と Sweby の2次 TVD 領域。定常陰解法では滑らかで微分可能な Venkatakrishnan や Van Albada が収束性に優れる。}
+  \caption[MUSCL 再構成と各種勾配制限関数]{(a) 1 次元セル内再構成の比較と (b) 勾配比 $r$ に対する各種制限関数 $\phi(r)$ および TVD 領域。}
   \label{fig:muscl-limiters}
 \end{figure}
 
@@ -118,7 +118,7 @@
 \begin{figure}[htbp]
   \centering
   \resizebox{0.96\textwidth}{!}{\input{figures/tikz_wlsq_stencil}}
-  \caption{非構造格子における重み付き最小二乗（WLSQ）勾配ステンシル。セル $i$ から各隣接セル $j$ への変位ベクトル $\vect{d}_{ij}$ と距離逆二乗重み $w_{ij}^2 = 1/|\vect{d}_{ij}|^2$ を用いて $3\times 3$ 正規方程式を解く。}
+  \caption[非構造格子の重み付き最小二乗勾配ステンシル]{非構造格子における重み付き最小二乗（WLSQ）勾配再構成のステンシル配置。}
   \label{fig:wlsq-stencil}
 \end{figure}
 
@@ -180,7 +180,7 @@
 \begin{figure}[htbp]
   \centering
   \resizebox{0.84\textwidth}{!}{\input{figures/tikz_riemann_xt}}
-  \caption{セル界面 $x=0$ における 1 次元 Riemann 問題の $x$--$t$ 平面上の波構造。膨張波・接触不連続・衝撃波の 3 つの波が左右の状態 $Q_L, Q_R$ を中間状態 $Q_L^*, Q_R^*$ へつなぐ。}
+  \caption[1 次元 Riemann 問題の波構造]{セル界面 $x=0$ における 1 次元 Riemann 問題の $x$--$t$ 平面上の波構造。}
   \label{fig:riemann-xt}
 \end{figure}
 
@@ -255,7 +255,7 @@ SLAU（AUSM 族）の核心は、非粘性流束を「質量流束 $\dot{m}$ に
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig_slau_lowmach.pdf}
-  \caption{(a) SLAU の圧力分割関数 $\beta^\pm(M)$ と散逸関数 $\chi = (1 - \bar{M}_o)^2$。(b) 低マッハ数極限での相対圧力散逸スケーリングの比較。SLAU は $M \to 0$ で圧力散逸が $O(M)$ に自動調整され、境界層や低速流れでも精度を保てる。}
+  \caption[SLAU の圧力分割関数と低マッハ数散逸特性]{(a) SLAU の圧力分割関数 $\beta^\pm(M)$・散逸関数 $\chi$ と (b) 低マッハ数極限での圧力散逸スケーリング。}
   \label{fig:slau-lowmach}
 \end{figure}
 
@@ -320,7 +320,7 @@ Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL, const Primitive& wR,
 \begin{figure}[htbp]
   \centering
   \resizebox{0.98\textwidth}{!}{\input{figures/tikz_viscous_nonortho}}
-  \caption{非直交セル $a, b$ 間の粘性面勾配に対する Haselbacher / Blazek 方向補正。単純平均勾配の $\vect{e}_{ab}$ 方向成分を2点差分へ差し替えることで、奇偶分離を防ぎつつ非直交性を保つ。}
+  \caption[非直交セル間の粘性面勾配補正]{非直交セル $a, b$ 間の粘性面勾配に対する Haselbacher / Blazek 方向補正。}
   \label{fig:viscous-nonortho}
 \end{figure}
 

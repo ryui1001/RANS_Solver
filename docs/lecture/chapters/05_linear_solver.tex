@@ -28,7 +28,7 @@
 \begin{figure}[htbp]
   \centering
   \resizebox{0.96\textwidth}{!}{\input{figures/tikz_high_ar_cfl}}
-  \caption{高アスペクト比の乱流境界層格子（$\mathrm{AR} = \Delta x / \Delta y \sim 10^3\text{--}10^4$）。壁近傍の極小な $\Delta y$ が陽解法の時間刻みを極端に制限し、同時に壁法線方向の結合を支配的にする。}
+  \caption[高アスペクト比の乱流境界層格子]{壁近傍における高アスペクト比格子（$\mathrm{AR} = \Delta x / \Delta y \sim 10^3\text{--}10^4$）の模式図。}
   \label{fig:high-ar-cfl}
 \end{figure}
 
@@ -162,7 +162,7 @@ GMRES（Generalized Minimal Residual）法は、前処理済み線形系 $(A M^{
 \begin{figure}[htbp]
   \centering
   \resizebox{\textwidth}{!}{\input{figures/tikz_nk_gmres_flow}}
-  \caption{\texttt{NewtonKrylovIntegrator} の内外反復フロー。前処理 $M^{-1}$（Line-SGS）を適用したベクトル $\vect{z}$ に JFNK 方向微分を施して GMRES を回し、得られた $\Delta\vect{Q}$ に正値保存線探索を適用して安全に更新する。}
+  \caption[\texttt{NewtonKrylovIntegrator} の内外反復フロー]{\texttt{NewtonKrylovIntegrator} における Line-SGS 前処理付き JFNK--GMRES と線探索の反復フロー。}
   \label{fig:nk-gmres-flow}
 \end{figure}
 
@@ -184,7 +184,7 @@ JFNK + GMRES の成否は、右前処理 $M^{-1}$ が「高アスペクト比格
 \begin{figure}[htbp]
   \centering
   \resizebox{\textwidth}{!}{\input{figures/tikz_lusgs_vs_linesgs}}
-  \caption{(a) 点型 LU-SGS の前進・後退スイープと、(b) 壁法線 Line-SGS（$5\times 5$ Block-Thomas 直接求解）＋ Red-Black 列並列化の対比。壁法線1列の強い結合を一括で解くことで高アスペクト比格子でも GMRES 反復数を劇的に削減できる。}
+  \caption[点型 LU-SGS と壁法線 Line-SGS の比較]{(a) 点型 LU-SGS スイープと (b) 壁法線 Line-SGS（$5\times 5$ Block-Thomas）＋ Red-Black 列並列化の比較。}
   \label{fig:lusgs-vs-linesgs}
 \end{figure}
 
@@ -226,7 +226,7 @@ void solve_block_tridiag_column(int m, const M5* invD_lu, const M5* L,
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig_solver_convergence.pdf}
-  \caption{高アスペクト比平板格子における収束挙動の比較（\texttt{STATUS.md} の平板実測傾向に基づく）。(a) LU-SGS 単独は高アスペクト比セルの壁法線結合を伝えきれず頭打ちになる。(b) LUSGS 予備進行ののち Newton--Krylov + Line-SGS へ切り替えると、SER による CFL 拡大とともに急速に収束する。}
+  \caption[高アスペクト比平板格子における収束挙動の比較]{高アスペクト比平板格子における LU-SGS 単独と Newton--Krylov + Line-SGS の残差収束比較（\texttt{STATUS.md} の傾向に基づく）。}
   \label{fig:solver-convergence}
 \end{figure}
 

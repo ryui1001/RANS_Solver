@@ -44,7 +44,7 @@ Lagrange 視点の保存則を Euler 視点へ翻訳する橋渡しが、\textbf
 \begin{figure}[htbp]
   \centering
   \resizebox{0.98\textwidth}{!}{\input{figures/tikz_control_volume}}
-  \caption{固定検査体積 $\Omega_i$ における保存量 $\vect{Q}_i$ の収支。境界面 $f$ の外向き法線 $\vect{n}_f$ に対して、対流流束 $\vect{F}_c$ と粘性・熱流束 $\vect{F}_v$ の差が体積内部の時間変化を決める。}
+  \caption[固定検査体積における保存量収支]{固定検査体積 $\Omega_i$ における保存量 $\vect{Q}_i$ の対流・粘性流束収支。}
   \label{fig:control-volume}
 \end{figure}
 
@@ -258,7 +258,7 @@ Primitive IdealGas::to_primitive(const Conservative& Q) const {
 \begin{figure}[htbp]
   \centering
   \includegraphics[width=0.96\textwidth]{figures/fig_reynolds_favre.pdf}
-  \caption{(a) 瞬時速度の Reynolds 分解 $u = \avg{u} + \fluc{u}$ と、(b) 密度変動を伴う圧縮性場における Reynolds 平均 $\avg{u}$ と Favre 平均 $\favre{u} = \avg{\rho u}/\avg{\rho}$ の違い。}
+  \caption[Reynolds 分解と Favre 平均の比較]{瞬時速度の Reynolds 分解と、密度変動場における Reynolds 平均・Favre 平均の差異。}
   \label{fig:reynolds-favre}
 \end{figure}
 
