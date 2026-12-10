@@ -67,11 +67,11 @@ class TurbPreserveBc final : public TurbBc {
   double face_value(double interior, double nu) const override;
 };
 
-// 固定 Dirichlet 値 BC（SST の遠方・入口 k_inf / ω_inf 向け）。
+// 固定 Dirichlet 値 BC（SST の遠方・入口 k_inf / ω_inf / ln(ω_inf) 向け）。
 class TurbInletFixedBc final : public TurbBc {
  public:
   using TurbBc::face_value;
-  explicit TurbInletFixedBc(double value);
+  explicit TurbInletFixedBc(double value, bool allow_negative = false);
   double face_value(double interior, double nu) const override;
 
  private:
@@ -82,6 +82,17 @@ class TurbInletFixedBc final : public TurbBc {
 class TurbWallOmegaBc final : public TurbBc {
  public:
   explicit TurbWallOmegaBc(double beta1 = 0.075);
+  double face_value(double interior, double nu) const override;
+  double face_value(double interior, double nu, double d_wall) const override;
+
+ private:
+  double beta1_;
+};
+
+// Bassi et al. (2005) SST ln(ω) 変換用の壁面境界条件: ω̃_wall = ln(60 ν / (β_1 d_1^2))。
+class TurbWallLogOmegaBc final : public TurbBc {
+ public:
+  explicit TurbWallLogOmegaBc(double beta1 = 0.075);
   double face_value(double interior, double nu) const override;
   double face_value(double interior, double nu, double d_wall) const override;
 

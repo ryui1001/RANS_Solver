@@ -34,8 +34,9 @@ constexpr double kTiny = std::numeric_limits<double>::min();
 
 }  // namespace
 
-SaModel::SaModel(const TurbField& field, const WallDistanceField& dist, bool use_ft2)
-    : field_(field), use_ft2_(use_ft2) {
+SaModel::SaModel(const TurbField& field, const WallDistanceField& dist, bool use_ft2,
+                 bool sa_neg)
+    : field_(field), use_ft2_(use_ft2), sa_neg_(sa_neg) {
   if (field_.n_scalars() < 1) {
     throw SolverError(ErrCode::CountMismatch, "SaModel: ν̂ スカラーが無い");
   }
@@ -73,6 +74,26 @@ double SaModel::f_w(double r) {
   return g * std::pow((1.0 + cw3_6) / (g6 + cw3_6), 1.0 / 6.0);
 }
 
+double SaModel::f_n(double chi) {
+  if (chi >= 0.0) return 1.0;
+  // Allmaras, Johnson & Spalart (2012) ICCFD7-1902: f_n = (c_n1 + χ³) / (c_n1 − χ³)
+  if (std::abs(chi) > 1.0e4) {
+    const double inv = kCn1 / (chi * chi * chi);
+    return (inv + 1.0) / (inv - 1.0);
+  }
+  const double chi3 = chi * chi * chi;
+  return (kCn1 + chi3) / (kCn1 - chi3);
+}
+
+double SaModel::diffusion_factor(double nu_hat, double nu) const {
+  if (!sa_neg_ || nu_hat >= 0.0) return 1.0;
+  return f_n(nu_hat / std::max(nu, kTiny));
+}
+
+double SaModel::clip_floor() const {
+  return sa_neg_ ? -std::numeric_limits<double>::infinity() : 0.0;
+}
+
 void SaModel::compute_eddy_viscosity(
     const Mesh& mesh, const IdealGas& gas, std::span<const Primitive> prim,
     std::span<const double> grad_u, std::span<const double> grad_v,
@@ -107,6 +128,29 @@ void SaModel::evaluate_terms(const TransportCellContext& ctx,
                              TransportSourceTerms& out) const {
   const double d = std::max(ctx.d_wall, kTiny);
   const double d2 = d * d;
+  if (sa_neg_ && ctx.nu_hat < 0.0) {
+    // Allmaras et al. (2012) SA-neg 負値分岐:
+    //   P_n = c_b1 (1 − c_t3) Ω ν̂ （use_ft2=false 時は c_b1 Ω ν̂）
+    //   D_n = −c_w1 (ν̂/d)² ⇒ −D_n = +c_w1 (ν̂/d)² = −Λ ν̂（Λ = −c_w1 ν̂/d² > 0）
+    const double nh_neg = ctx.nu_hat;
+    const double chi = nh_neg / std::max(ctx.nu, kTiny);
+    const double q = (nh_neg / d) * (nh_neg / d);
+    out.production = use_ft2_ ? (kCb1 * (1.0 - kCt3) * ctx.omega * nh_neg)
+                              : (kCb1 * ctx.omega * nh_neg);
+    out.ft2 = 0.0;
+    out.grad = (kCb2 / kSigma) * ctx.grad_nu_hat2;
+    out.destruction = -kCw1 * q;
+    out.lambda = -kCw1 * nh_neg / d2;
+    out.s_tilde = ctx.omega;
+    out.s_tilde_clipped = std::max(ctx.omega, kTiny);
+    out.r = 0.0;
+    out.chi = chi;
+    out.f_v1 = 0.0;
+    out.f_v2 = 1.0;
+    out.f_t2 = use_ft2_ ? kCt3 : 0.0;
+    out.f_w = 0.0;
+    return;
+  }
   const double nh = std::max(0.0, ctx.nu_hat);  // ν̂_old（step 入口で凍結）
   const double chi = nh / std::max(ctx.nu, kTiny);              // Eq.(2)
   const double ft2 = use_ft2_ ? (kCt3 * std::exp(-kCt4 * chi * chi)) : 0.0;  // Eq.(9)

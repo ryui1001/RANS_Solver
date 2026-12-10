@@ -91,6 +91,9 @@ class TransportSource {
                         double& d_implicit_out) const = 0;
   // 診断専用。既定は全 0（内訳を持たない源項）。製品経路は呼ばない。
   virtual void evaluate_terms(const TransportCellContext&, TransportSourceTerms&) const {}
+  // SA-neg 向け拡張フック: 拡散係数補正 f_n(ν̂/ν)（既定 1.0）と下限クリップ値（既定 0.0）。
+  virtual double diffusion_factor(double /*nu_hat*/, double /*nu*/) const { return 1.0; }
+  virtual double clip_floor() const { return 0.0; }
 };
 
 // 2 変数乱流モデル（k-ω SST 等）向けのセル単位コンテキストと源項・拡散係数インタフェース。
@@ -113,6 +116,8 @@ struct MultiTransportCellContext {
   double dw_dx = 0.0;
   double dw_dy = 0.0;
   double dw_dz = 0.0;
+  // SST ln(ω) 変換の拡散変換源項 (μ + σ_ω μ_t)|∇ω̃|² 用（末尾配置で後方互換）。
+  double grad_phi1_sq = 0.0;
 };
 
 struct MultiTransportCellResult {

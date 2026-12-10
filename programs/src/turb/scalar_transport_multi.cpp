@@ -68,6 +68,9 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
     const double g0_dot_g1 = grad_nu_[3 * c] * grad_phi1_[3 * c] +
                              grad_nu_[3 * c + 1] * grad_phi1_[3 * c + 1] +
                              grad_nu_[3 * c + 2] * grad_phi1_[3 * c + 2];
+    const double g1_sq = grad_phi1_[3 * c] * grad_phi1_[3 * c] +
+                         grad_phi1_[3 * c + 1] * grad_phi1_[3 * c + 1] +
+                         grad_phi1_[3 * c + 2] * grad_phi1_[3 * c + 2];
     const MultiTransportCellContext ctx{
         .phi = {phi0[c], phi1[c]},
         .d_wall = dist_.at(ci),
@@ -78,7 +81,8 @@ void ScalarTransport::prepare_multi_fields(const TurbField& field,
         .omega_vort = omega_[c],
         .grad_phi0_dot_grad_phi1 = g0_dot_g1,
         .cell = ci,
-        .du_dz = gu[2], .dv_dz = gv[2], .dw_dx = gw[0], .dw_dy = gw[1], .dw_dz = gw[2]};
+        .du_dz = gu[2], .dv_dz = gv[2], .dw_dx = gw[0], .dw_dy = gw[1], .dw_dz = gw[2],
+        .grad_phi1_sq = g1_sq};
     MultiTransportCellResult res;
     multi_src_->evaluate_cell(ctx, res);
     for (int s = 0; s < 2; ++s) {

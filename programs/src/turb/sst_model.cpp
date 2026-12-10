@@ -31,8 +31,8 @@ constexpr double kTiny = std::numeric_limits<double>::min();
 }  // namespace
 
 SstModel::SstModel(const TurbField& field, const WallDistanceField& dist,
-                   double omega_floor)
-    : field_(field), dist_(dist), omega_floor_(omega_floor) {
+                   double omega_floor, bool use_log_omega)
+    : field_(field), dist_(dist), omega_floor_(omega_floor), use_log_omega_(use_log_omega) {
   if (field_.n_scalars() != 2) {
     throw SolverError(ErrCode::CountMismatch,
                       "SstModel: k と ω の 2 スカラーが必要",
@@ -82,6 +82,10 @@ double SstModel::eddy_viscosity(double rho, double k, double omega, double vort_
   return rho * kA1 * k_pos / std::max(denom, kTiny);
 }
 
+double SstModel::omega_from_log(double tilde_omega) {
+  return std::exp(std::clamp(tilde_omega, kMinLogOmega, kMaxLogOmega));
+}
+
 void SstModel::compute_eddy_viscosity(
     const Mesh& mesh, const IdealGas& gas, std::span<const Primitive> prim,
     std::span<const double> grad_u, std::span<const double> grad_v,
@@ -109,8 +113,9 @@ void SstModel::compute_eddy_viscosity(
     const double gv[3] = {grad_v[3 * c], grad_v[3 * c + 1], grad_v[3 * c + 2]};
     const double gw[3] = {grad_w[3 * c], grad_w[3 * c + 1], grad_w[3 * c + 2]};
     const double vort = vorticity_magnitude_3d(gu, gv, gw);
-    const double f2 = blending_f2(k_arr[c], w_arr[c], d, nu);
-    const double mu_t = eddy_viscosity(rho, k_arr[c], w_arr[c], vort, f2);
+    const double w_val = use_log_omega_ ? omega_from_log(w_arr[c]) : w_arr[c];
+    const double f2 = blending_f2(k_arr[c], w_val, d, nu);
+    const double mu_t = eddy_viscosity(rho, k_arr[c], w_val, vort, f2);
     mu_t_out[c] = mu_t;
     kappa_t_out[c] = cp_over_prt * mu_t;
   });
@@ -119,11 +124,15 @@ void SstModel::compute_eddy_viscosity(
 void SstModel::evaluate_cell(const MultiTransportCellContext& ctx,
                              MultiTransportCellResult& out) const {
   const double k = std::max(ctx.phi[0], 0.0);
-  const double w = std::max(ctx.phi[1], kMinOmega);
+  const double tilde_w =
+      use_log_omega_ ? std::clamp(ctx.phi[1], kMinLogOmega, kMaxLogOmega) : 0.0;
+  const double w = use_log_omega_ ? std::exp(tilde_w) : std::max(ctx.phi[1], kMinOmega);
   const double rho = std::max(ctx.rho, kTiny);
   const double d = std::max(ctx.d_wall, kTiny);
+  const double grad_k_dot_grad_w =
+      use_log_omega_ ? (w * ctx.grad_phi0_dot_grad_phi1) : ctx.grad_phi0_dot_grad_phi1;
 
-  const double f1 = blending_f1(k, w, d, ctx.nu, rho, ctx.grad_phi0_dot_grad_phi1);
+  const double f1 = blending_f1(k, w, d, ctx.nu, rho, grad_k_dot_grad_w);
   const double f2 = blending_f2(k, w, d, ctx.nu);
 
   const double sigma_k = blend(f1, kSigmaK1, kSigmaK2);
@@ -132,12 +141,11 @@ void SstModel::evaluate_cell(const MultiTransportCellContext& ctx,
   const double gamma = blend(f1, kGamma1, kGamma2);
 
   const double mu_t = eddy_viscosity(rho, k, w, ctx.omega_vort, f2);
+  const double diff_w = ctx.mu_mol + sigma_w * mu_t;
   out.diffusivity[0] = ctx.mu_mol + sigma_k * mu_t;
-  out.diffusivity[1] = ctx.mu_mol + sigma_w * mu_t;
+  out.diffusivity[1] = diff_w;
 
-  // 3D 圧縮性 Boussinesq 生成項（TMR SSTm 規約: -(2/3)ρk∇·u を除いた粘性せん断生成
-  // P = μ_t [2 S_ij S_ij − (2/3)(∇·u)²]）と 20 倍リミッタ（temp1sst.tex Eq.(38)）。
-  // 2D 場（w=0, ∂_z=0）では従来の 2D 表式と厳密一致する。
+  // 3D 圧縮性 Boussinesq 生成項（TMR SSTm 規約）と 20 倍リミッタ（temp1sst.tex Eq.(38)）。
   const double gu[3] = {ctx.du_dx, ctx.du_dy, ctx.du_dz};
   const double gv[3] = {ctx.dv_dx, ctx.dv_dy, ctx.dv_dz};
   const double gw[3] = {ctx.dw_dx, ctx.dw_dy, ctx.dw_dz};
@@ -150,10 +158,21 @@ void SstModel::evaluate_cell(const MultiTransportCellContext& ctx,
   out.s_explicit[0] = p_lim;
   out.d_implicit[0] = kBetaStar * rho * w;
 
-  // ω 方程式: 生成 (γ/ν_t) P̃_k = γ ρ min(strain_term, p_cap / μ_t)。
-  // k=0 時は p_cap=0 → p_omega=0。有限 k では strain_term で上から有界。
   const double p_omega_cap = p_cap / std::max(mu_t, kTiny);
   const double p_omega = gamma * rho * std::min(strain_term, p_omega_cap);
+  if (use_log_omega_) {
+    // Bassi et al. (2005) ω̃ = ln(ω) 変換:
+    //   S_ω̃ = (μ + σ_ω μ_t)|∇ω̃|² + P_ω/ω − β ρ ω + 2(1−F_1)ρ σ_ω2 (∇k·∇ω̃)/ω
+    //   破壊 −β ρ e^{ω̃} を Newton 線形化し、不動点で厳密一致かつ Λ_1 = β ρ ω > 0。
+    const double cd_tilde =
+        2.0 * (1.0 - f1) * rho * kSigmaW2 * ctx.grad_phi0_dot_grad_phi1 / w;
+    const double beta_rho_w = beta * rho * w;
+    out.s_explicit[1] = diff_w * ctx.grad_phi1_sq + p_omega / w + cd_tilde +
+                        beta_rho_w * (tilde_w - 1.0);
+    out.d_implicit[1] = beta_rho_w;
+    return;
+  }
+
   const double cd =
       2.0 * (1.0 - f1) * rho * kSigmaW2 * ctx.grad_phi0_dot_grad_phi1 / w;
   const double cd_pos = std::max(cd, 0.0);
@@ -165,7 +184,7 @@ void SstModel::evaluate_cell(const MultiTransportCellContext& ctx,
 
 double SstModel::clip_floor(int scalar_idx) const {
   if (scalar_idx == 0) return kMinK;
-  if (scalar_idx == 1) return omega_floor_;
+  if (scalar_idx == 1) return use_log_omega_ ? kMinLogOmega : omega_floor_;
   throw SolverError(ErrCode::InvalidParameter,
                     "SstModel::clip_floor: scalar_idx out of range",
                     std::to_string(scalar_idx));

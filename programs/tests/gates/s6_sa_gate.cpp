@@ -945,6 +945,65 @@ int main(int argc, char** argv) {
       report("sa_input_guards");
     }
 
+    // 15b. SA-neg (Allmaras et al. 2012):
+    //      - f_n(chi) の C² 連続性（f_n(0)=1, f_n'(0)=0, f_n''(0)=0, f_n(-inf)=-1）と正の拡散係数。
+    //      - 負の ν̂ で μ_t = 0、P_n・D_n の符号、陰係数 Λ = -c_w1 ν̂/d² > 0、不動点一致。
+    //      - 負初期値から clip なしで単調に 0 へ減衰。
+    {
+      GATE_CHECK(SaModel::f_n(0.0) == 1.0);
+      GATE_CHECK(SaModel::f_n(2.0) == 1.0);
+      GATE_CHECK(std::abs(SaModel::f_n(-1.0) - (15.0 / 17.0)) < 1.0e-14);
+      GATE_CHECK(std::abs(SaModel::f_n(-1.0e6) - (-1.0)) < 1.0e-12);
+      // C² 連続性確認: χ = -1e-4 で |f_n(χ) - 1| = O(|χ|³) < 1e-12。
+      GATE_CHECK(std::abs(SaModel::f_n(-1.0e-4) - 1.0) < 1.0e-12);
+      // すべての負 χ で 1 + χ f_n(χ) > 0（最小値 ≈ 0.0154、正の拡散係数保証）。
+      for (double x : {-0.1, -0.5, -1.0, -1.46, -2.0, -2.52, -5.0, -50.0}) {
+        GATE_CHECK(1.0 + x * SaModel::f_n(x) > 0.01);
+      }
+
+      const Mesh mesh = BoxMeshGenerator({.nx = 1, .ny = 1, .nz = 1,
+                                          .lx = 1.0, .ly = 1.0, .lz = 1.0}).build();
+      const IdealGas gas(1.4, 287.0);
+      const WallDistanceField dist = make_defined_dist(1, 0.05);
+      TurbField tf;
+      tf.resize(1, 1);
+      tf.scalar(0)[0] = -0.5;
+      const SaModel sa_neg(tf, dist, /*use_ft2=*/true, /*sa_neg=*/true);
+      GATE_CHECK(sa_neg.sa_neg());
+      GATE_CHECK(!std::isfinite(sa_neg.clip_floor()));
+
+      // 負の ν̂ で μ_t = κ_t = 0。
+      const auto prim = uniform_prim(1, 1.2, 10.0, 0.0);
+      const std::vector<double> mu_mol(1, 1.5e-5), g0(3, 0.0);
+      std::vector<double> mu_t(1, 99.0), kappa_t(1, 99.0);
+      sa_neg.compute_eddy_viscosity(mesh, gas, prim, g0, g0, g0, mu_mol, mu_t, kappa_t);
+      GATE_CHECK(mu_t[0] == 0.0 && kappa_t[0] == 0.0);
+
+      // 負分岐の源項と陰係数: s - Λ ν̂ = P_n - D_n + (c_b2/σ)|∇ν̂|²、Λ > 0。
+      TransportCellContext ctx{-0.5, 0.05, 1.0, 1.0, 10.0, 0.25};
+      double s = 0.0, lam = 0.0;
+      sa_neg.evaluate(ctx, s, lam);
+      const double p_n_ref = SaModel::kCb1 * (1.0 - SaModel::kCt3) * 10.0 * (-0.5);
+      const double d_n_ref = -SaModel::kCw1 * (-0.5 / 0.05) * (-0.5 / 0.05);
+      const double grad_ref = (SaModel::kCb2 / SaModel::kSigma) * 0.25;
+      GATE_CHECK(lam > 0.0);
+      GATE_CHECK(std::abs((s - lam * ctx.nu_hat) - (p_n_ref - d_n_ref + grad_ref)) < 1.0e-12);
+
+      // 負初期値から ScalarTransport で 5 step 進め、clip せず 0 方向へ単調減衰すること。
+      ScalarTransport tr(mesh, gas, dist);
+      tr.set_source(&sa_neg);
+      const std::vector<double> mu1(1, 1.0);
+      double prev_abs = std::abs(tf.scalar(0)[0]);
+      for (int k = 0; k < 5; ++k) {
+        tr.step(tf, uniform_prim(1, 1.0, 0.0, 0.0), mu1, {.cfl = 5.0});
+        GATE_CHECK(tr.clip_cells_last_step() == 0);
+        GATE_CHECK(tf.scalar(0)[0] < 0.0);
+        GATE_CHECK(std::abs(tf.scalar(0)[0]) < prev_abs);
+        prev_abs = std::abs(tf.scalar(0)[0]);
+      }
+      report("sa_neg_branch_and_c2_smoothness");
+    }
+
     // 16. JSON 完全性（Task 9）: --json 指定時も無指定時も 1 度書き出し、
     //     gate 名・全ケース名・verdict=ALL PASS が揃うことを読み返して検査する。
     {
@@ -958,7 +1017,7 @@ int main(int argc, char** argv) {
           "sa_bc_wall_zero_face", "sa_bc_inlet_ratio_3", "sa_bc_farfield_preserve",
           "sa_flatplate_channel_smoke", "sa_finite_after_coupled_run",
           "sa_chi_outlier_detected", "sa_conservation_identity", "sa_input_guards",
-          "sa_json_written"};
+          "sa_neg_branch_and_c2_smoothness", "sa_json_written"};
       GATE_CHECK(g_cases.size() + 1 == expected.size());
       for (std::size_t i = 0; i < g_cases.size(); ++i) {
         GATE_CHECK(g_cases[i] == expected[i]);

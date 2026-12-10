@@ -300,8 +300,9 @@ void ScalarTransport::prepare(const TurbField& field, std::span<const Primitive>
     const double h = face_bc_[fi];
     const double nu_f = 0.5 * (nu_[o] + nu_[n]);
     const double nu_hat_f = a * 0.5 * (phi[o] + phi[n]) + (1.0 - a) * face_ext_[fi];
+    const double fn_f = (src_ != nullptr) ? src_->diffusion_factor(nu_hat_f, nu_f) : 1.0;
     const double delta = f.d_owner + f.d_neighbour;
-    const double coef = (nu_f + nu_hat_f) / kSigma * f.area / delta;
+    const double coef = (nu_f + fn_f * nu_hat_f) / kSigma * f.area / delta;
     face_coef_[fi] = coef;
 
     const double wpos = std::max(mdot, 0.0);
@@ -453,14 +454,17 @@ void ScalarTransport::step(TurbField& field, std::span<const Primitive> prim,
   } else {
     sgs_.solve(step_diag_, step_residual_, step_lower_, step_upper_, field.scalar(0), 1);
   }
+  const double floor_val = (src_ != nullptr) ? src_->clip_floor() : 0.0;
   std::size_t clipped = 0;
-  for (const double value : field.scalar(0)) {
-    clipped += static_cast<std::size_t>(value < 0.0);
+  if (std::isfinite(floor_val)) {
+    for (const double value : field.scalar(0)) {
+      clipped += static_cast<std::size_t>(value < floor_val);
+    }
+    field.clip_min(0, floor_val);
   }
   clip_cells_last_step_ = clipped;
   clip_cells_total_ += clipped;
   clip_steps_ += static_cast<std::size_t>(clipped > 0);
-  field.clip_min(0, 0.0);
 }
 
 double ScalarTransport::face_flux_at(std::size_t fi, std::span<const double> phi) const {

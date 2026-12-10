@@ -537,6 +537,106 @@ void test_3d_shear_vorticity_and_gradient_bank() {
   report("sst_3d_shear_vorticity_and_gradient_bank");
 }
 
+void test_log_omega_transformation() {
+  BoxSpec spec{.nx = 6, .ny = 5, .nz = 1, .lx = 0.3, .ly = 0.1, .lz = 0.1};
+  spec.periodic_axes = {false, false, true};
+  const Mesh mesh = BoxMeshGenerator(spec).build();
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  const IdealGas gas(1.4, 287.05, 0.72);
+  const WallDistanceField wf = make_defined_dist(mesh.n_cells, 0.05);
+
+  const double k_val = 0.04;
+  const double w_val = 35.0;
+  const double tilde_w = std::log(w_val);
+
+  TurbField tf_std, tf_log;
+  tf_std.resize(nc, 2);
+  tf_log.resize(nc, 2);
+  std::fill(tf_std.scalar(0).begin(), tf_std.scalar(0).end(), k_val);
+  std::fill(tf_std.scalar(1).begin(), tf_std.scalar(1).end(), w_val);
+  std::fill(tf_log.scalar(0).begin(), tf_log.scalar(0).end(), k_val);
+  std::fill(tf_log.scalar(1).begin(), tf_log.scalar(1).end(), tilde_w);
+
+  const SstModel sst_std(tf_std, wf, SstModel::kMinOmega, false);
+  const SstModel sst_log(tf_log, wf, SstModel::kMinOmega, true);
+  GATE_CHECK(sst_log.use_log_omega());
+  GATE_CHECK(sst_log.clip_floor(1) == SstModel::kMinLogOmega);
+
+  // 1. 渦粘性の一致: ω = exp(ω̃) で μ_t, κ_t が標準 SST と機械精度一致。
+  const auto prim = uniform_prim(mesh.n_cells, 1.2, 20.0, 0.0);
+  std::vector<double> gu(3 * nc, 0.0), gv(3 * nc, 0.0), gw(3 * nc, 0.0);
+  for (std::size_t c = 0; c < nc; ++c) gu[3 * c + 1] = 80.0;
+  std::vector<double> mu_mol(nc, 1.8e-5);
+  std::vector<double> mut_std(nc), kt_std(nc), mut_log(nc), kt_log(nc);
+  sst_std.compute_eddy_viscosity(mesh, gas, prim, gu, gv, gw, mu_mol, mut_std, kt_std);
+  sst_log.compute_eddy_viscosity(mesh, gas, prim, gu, gv, gw, mu_mol, mut_log, kt_log);
+  for (std::size_t c = 0; c < nc; ++c) {
+    GATE_CHECK(std::fabs(mut_log[c] - mut_std[c]) < 1e-13 * std::max(1.0, mut_std[c]));
+    GATE_CHECK(std::fabs(kt_log[c] - kt_std[c]) < 1e-13 * std::max(1.0, kt_std[c]));
+  }
+
+  // 2. 源項の厳密変換関係:
+  //    k 式は完全一致、ω̃ 式の正味源項 = (μ+σ_ω μ_t)|∇ω̃|² + (ω 式の正味源項)/ω。
+  MultiTransportCellContext ctx_std{};
+  ctx_std.phi[0] = k_val;
+  ctx_std.phi[1] = w_val;
+  ctx_std.d_wall = 0.05;
+  ctx_std.nu = 1.5e-5;
+  ctx_std.mu_mol = 1.8e-5;
+  ctx_std.rho = 1.2;
+  ctx_std.du_dy = 80.0;
+  ctx_std.omega_vort = 80.0;
+  const double grad_k_dot_grad_tilde_w = 0.3;
+  ctx_std.grad_phi0_dot_grad_phi1 = w_val * grad_k_dot_grad_tilde_w;
+
+  MultiTransportCellContext ctx_log = ctx_std;
+  ctx_log.phi[1] = tilde_w;
+  ctx_log.grad_phi0_dot_grad_phi1 = grad_k_dot_grad_tilde_w;
+  ctx_log.grad_phi1_sq = 4.5;
+
+  MultiTransportCellResult r_std{}, r_log{};
+  sst_std.evaluate_cell(ctx_std, r_std);
+  sst_log.evaluate_cell(ctx_log, r_log);
+  GATE_CHECK(std::fabs(r_log.diffusivity[0] - r_std.diffusivity[0]) < 1e-14);
+  GATE_CHECK(std::fabs(r_log.diffusivity[1] - r_std.diffusivity[1]) < 1e-14);
+  GATE_CHECK(std::fabs(r_log.s_explicit[0] - r_std.s_explicit[0]) < 1e-13);
+  GATE_CHECK(std::fabs(r_log.d_implicit[0] - r_std.d_implicit[0]) < 1e-13);
+  const double net_w_std = r_std.s_explicit[1] - r_std.d_implicit[1] * w_val;
+  const double net_w_log = r_log.s_explicit[1] - r_log.d_implicit[1] * tilde_w;
+  const double expected_net_log =
+      r_log.diffusivity[1] * ctx_log.grad_phi1_sq + net_w_std / w_val;
+  GATE_CHECK(r_log.d_implicit[1] > 0.0);
+  GATE_CHECK(std::fabs(net_w_log - expected_net_log) <
+             1e-12 * std::max(1.0, std::fabs(expected_net_log)));
+
+  // 3. TurbWallLogOmegaBc と負値許可 TurbInletFixedBc、および輸送 5 step での正値保証。
+  TurbWallOmegaBc wbc_std(SstModel::kBeta1);
+  TurbWallLogOmegaBc wbc_log(SstModel::kBeta1);
+  GATE_CHECK(std::fabs(wbc_log.face_value(0.0, 1.5e-5, 1e-3) -
+                       std::log(wbc_std.face_value(0.0, 1.5e-5, 1e-3))) < 1e-14);
+  TurbInletFixedBc neg_inlet(-2.5, /*allow_negative=*/true);
+  GATE_CHECK(neg_inlet.face_value(0.0, 1.5e-5, 0.1) == -2.5);
+
+  TurbBcSet bc_k, bc_lw;
+  bc_k.add("ymin", std::make_unique<TurbWallZeroBc>());
+  bc_k.add("xmin", std::make_unique<TurbInletFixedBc>(k_val));
+  bc_lw.add("ymin", std::make_unique<TurbWallLogOmegaBc>(SstModel::kBeta1));
+  bc_lw.add("xmin", std::make_unique<TurbInletFixedBc>(tilde_w, true));
+  ScalarTransport tr(mesh, gas, wf);
+  tr.set_multi_source(&sst_log);
+  tr.set_bc(0, &bc_k);
+  tr.set_bc(1, &bc_lw);
+  for (int it = 0; it < 5; ++it) {
+    tr.step(tf_log, prim, mu_mol, {.cfl = 5.0});
+  }
+  for (std::size_t c = 0; c < nc; ++c) {
+    GATE_CHECK(std::isfinite(tf_log.scalar(0)[c]) && tf_log.scalar(0)[c] >= 0.0);
+    GATE_CHECK(std::isfinite(tf_log.scalar(1)[c]));
+    GATE_CHECK(SstModel::omega_from_log(tf_log.scalar(1)[c]) > 0.0);
+  }
+  report("sst_log_omega_transformation");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -556,6 +656,7 @@ int main(int argc, char** argv) {
   test_conservation_identity_both_scalars();
   test_coupled_smoke();
   test_3d_shear_vorticity_and_gradient_bank();
+  test_log_omega_transformation();
 
   if (!json_path.empty()) {
     std::ofstream os(json_path);

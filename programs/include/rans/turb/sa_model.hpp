@@ -43,7 +43,9 @@ class SaModel final : public TurbulenceModel, public TransportSource {
  public:
   // 構築時に壁距離の全定義を検査し、sentinel(-1) が源項へ流入するのを防ぐ。
   // use_ft2=true が原典 SA（既定・既存ゲートとビット一致）、false が NASA TMR 標準 SA-noft2。
-  SaModel(const TurbField& field, const WallDistanceField& dist, bool use_ft2 = true);
+  // sa_neg=true で Allmaras et al. (2012) の SA-neg 負値分岐を有効化する。
+  SaModel(const TurbField& field, const WallDistanceField& dist, bool use_ft2 = true,
+          bool sa_neg = false);
 
   // μ_t = ρ·ν̂·f_v1(χ)、χ = ν̂/ν（ν = mu_mol/ρ）。κ_t = c_p·μ_t/Pr_t。
   // grad_u / grad_v は Ω 計算用の共通引数。Ω は既に ctx.omega で供給されるため
@@ -71,12 +73,17 @@ class SaModel final : public TurbulenceModel, public TransportSource {
   // evaluate() はこの結果から s_out / d_implicit を組み立てる（二重実装にしない）。
   void evaluate_terms(const TransportCellContext& ctx,
                       TransportSourceTerms& out) const override;
+  double diffusion_factor(double nu_hat, double nu) const override;
+  double clip_floor() const override;
+
+  bool sa_neg() const { return sa_neg_; }
 
   static double f_v1(double chi);
   static double f_v2(double chi);
   static double f_w(double r);
+  static double f_n(double chi);
 
-  // temp1.tex Eq.(12),(13),(14),(15),(16),(17),(18),(19),(20),(21)。
+  // temp1.tex Eq.(12),(13),(14),(15),(16),(17),(18),(19),(20),(21) + Allmaras (2012) c_n1。
   static constexpr double kCb1 = 0.1355;
   static constexpr double kSigma = 2.0 / 3.0;
   static constexpr double kCb2 = 0.622;
@@ -86,12 +93,14 @@ class SaModel final : public TurbulenceModel, public TransportSource {
   static constexpr double kCv1 = 7.1;
   static constexpr double kCt3 = 1.2;
   static constexpr double kCt4 = 0.5;
+  static constexpr double kCn1 = 16.0;
   static constexpr double kCw1 = kCb1 / (kKappa * kKappa) + (1.0 + kCb2) / kSigma;
   static constexpr double kPrT = 0.90;
 
  private:
   const TurbField& field_;
   bool use_ft2_ = true;
+  bool sa_neg_ = false;
 };
 
 }  // namespace rans

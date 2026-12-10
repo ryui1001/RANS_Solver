@@ -39,10 +39,10 @@ namespace rans {
 class SstModel final : public TurbulenceModel, public MultiTransportSource {
  public:
   // 構築時に n_scalars == 2 と壁距離の全定義を検査する。
-  // omega_floor は ω の下限クリップ値（既定 kMinOmega=1e-10。実スケール流では
-  // 0.01·ω_∞ 等を指定して過渡負値クリップ時の 1/ω 交差拡散発散を防げる）。
+  // omega_floor は ω の下限クリップ値（既定 kMinOmega=1e-10）。
+  // use_log_omega=true のとき scalar(1) を Bassi et al. (2005) の ω̃ = ln(ω) として扱う。
   SstModel(const TurbField& field, const WallDistanceField& dist,
-           double omega_floor = kMinOmega);
+           double omega_floor = kMinOmega, bool use_log_omega = false);
 
   // μ_t = ρ a_1 k / max(a_1 ω, Ω F_2)、κ_t = c_p μ_t / Pr_t。
   // NOLINTBEGIN(bugprone-easily-swappable-parameters): TurbulenceModel 固定の署名
@@ -58,6 +58,7 @@ class SstModel final : public TurbulenceModel, public MultiTransportSource {
   void evaluate_cell(const MultiTransportCellContext& ctx,
                      MultiTransportCellResult& out) const override;
   double clip_floor(int scalar_idx) const override;
+  bool use_log_omega() const { return use_log_omega_; }
 
   // 検証・Gate 用の公開純関数（temp1sst.tex Eq.(6),(7),(10)-(14)）。
   static double blend(double f1, double phi1, double phi2) {
@@ -68,6 +69,7 @@ class SstModel final : public TurbulenceModel, public MultiTransportSource {
   static double blending_f2(double k, double omega, double d, double nu);
   static double eddy_viscosity(double rho, double k, double omega, double vort_mag,
                                double f2);
+  static double omega_from_log(double tilde_omega);
 
   // Menter (1994) SSTm 定数（temp1sst.tex Eq.(25)-(35),(38)）。
   static constexpr double kSigmaK1 = 0.85;
@@ -89,11 +91,14 @@ class SstModel final : public TurbulenceModel, public MultiTransportSource {
   static constexpr double kPrT = 0.90;
   static constexpr double kMinK = 0.0;
   static constexpr double kMinOmega = 1.0e-10;
+  static constexpr double kMinLogOmega = -30.0;
+  static constexpr double kMaxLogOmega = 50.0;
 
  private:
   const TurbField& field_;
   const WallDistanceField& dist_;
   double omega_floor_ = kMinOmega;
+  bool use_log_omega_ = false;
 };
 
 }  // namespace rans

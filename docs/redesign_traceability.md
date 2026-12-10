@@ -19,5 +19,5 @@
 | W4-02 | Wave 4 | ドライバ解体 | `io/field_dump.*`, `app/*_driver.*`, `main/*.cpp` | `FieldDumpFile` フラット化、共通ドライバ/I/O をライブラリ昇格、`main/` を 120 行以下へ解体、`audit_architecture.py --strict` 0 件 PASS | DONE |
 | W5-01 | Wave 5 | 空間離散化 | `grad/ls_stencil.cpp`, `grad/gradient_evaluator.cpp` | Householder QR 分解 WLSQ＋境界拘束 WLSQ 実装、`LsStencilCsr::weights` で $A^T A$ 条件数二乗を撤去 | DONE |
 | W5-02 | Wave 5 | 粘性・リミッタ・流束 | `terms/viscous_term.cpp`, `recon/slope_limiter.cpp`, `flux/slau2_flux.*`, `flux/l2roe_flux.*` | Nishikawa $\alpha$-damping ($\alpha=4/3$) 統一・内面/周期コピペ撤去、スケール不変 VK-eps & $R_3$ リミッタ（`Minmod` スタブ削除）、SLAU2 / L2Roe 追加、全 Gate & MMS 検証 | DONE |
-| W6-01 | Wave 6 | 乱流刷新 | `turb/sa_model.cpp`, `turb/sst_model.cpp` | SA-neg (Allmaras et al. 2012) 実装、SST $\tilde{\omega}=\ln\omega$ 変換 (Bassi et al. 2005) 実装 | PENDING |
-| W6-02 | Wave 6 | 強連成 JFNK | `time/coupled_newton_krylov.*`, `solver/coupled_solver.cpp` | 統一状態ベクトル `NV=5/6/7` 強連成 JFNK（Chisholm-Zingg スケーリング＋Ceze-Fidkowski Constrained PTC＋分離/全ブロック Line-SGS 前処理切替）、全 CTest・MMS・S6 受入再検証 | PENDING |
+| W6-01 | Wave 6 | 乱流刷新 | `turb/sa_model.cpp`, `turb/sst_model.cpp`, `turb/turb_bc.*` | SA-neg (Allmaras et al. 2012) 実装、SST $\tilde{\omega}=\ln\omega$ 変換 (Bassi et al. 2005) + `TurbWallLogOmegaBc` 実装 | DONE |
+| W6-02 | Wave 6 | 強連成 JFNK | `time/coupled_newton_krylov.*`, `tests/gates/s6_coupled_jfnk_gate.cpp` | 統一状態ベクトル `NV=5/6/7` 強連成 JFNK（Chisholm-Zingg スケーリング＋Ceze-Fidkowski Constrained PTC＋分離/全ブロック前処理切替）、CTest 22/22 PASS・`audit_architecture.py --strict` 0 件 | DONE |
