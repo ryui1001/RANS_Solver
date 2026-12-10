@@ -303,7 +303,6 @@ Mesh UnstructuredMeshBuilder::build() {
   }
 
   // 非構造ビルダの真実をここで明示する（設計 §7.1。Box/FlatPlate 側は既定 true を維持）。
-  mesh.structured = false;
   mesh.validate();
   return mesh;
 }

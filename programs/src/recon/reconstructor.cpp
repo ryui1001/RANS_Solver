@@ -42,32 +42,17 @@ inline void finish_and_check(Primitive& w, const IdealGas& gas, const char* side
   w.a = std::sqrt(gas.gamma() * w.p / w.rho);
 }
 
-struct AdjEntry { long long face, other, other_face; };
-
-std::vector<std::vector<AdjEntry>> build_cell_adj(const Mesh& mesh) {
-  std::vector<std::vector<AdjEntry>> adj(static_cast<std::size_t>(mesh.n_cells));
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    adj[static_cast<std::size_t>(f.owner)].push_back({fi, f.neighbour, fi});
-    adj[static_cast<std::size_t>(f.neighbour)].push_back({fi, f.owner, fi});
-  }
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    adj[static_cast<std::size_t>(pp.cell_a)].push_back({pp.face_a, pp.cell_b, pp.face_b});
-    adj[static_cast<std::size_t>(pp.cell_b)].push_back({pp.face_b, pp.cell_a, pp.face_a});
-  }
-  return adj;
-}
-
-long long pick_aligned_cell(const std::vector<AdjEntry>& list, const Mesh& mesh,
+long long pick_aligned_cell(const MeshTopology& topo, const Mesh& mesh,
                             long long cell, long long excl_face, long long excl_other,
                             const double target[3]) {
   long long best = -1;
   double best_dot = -1e300;
-  for (const AdjEntry& e : list) {
-    if (e.face == excl_face || e.other == excl_other) continue;
+  const std::size_t uc = static_cast<std::size_t>(cell);
+  for (std::size_t p = topo.cell_face_ptr[uc]; p < topo.cell_face_ptr[uc + 1]; ++p) {
+    const CellFaceEdge& e = topo.cell_face_edges[p];
+    if (e.other < 0 || e.face == excl_face || e.other == excl_other) continue;
     const FaceGeom& g = mesh.faces[static_cast<std::size_t>(e.face)];
-    const double sgn = (g.owner == cell) ? 1.0 : -1.0;
-    const double d = sgn * (g.normal[0] * target[0] + g.normal[1] * target[1] + g.normal[2] * target[2]);
+    const double d = e.sign * (g.normal[0] * target[0] + g.normal[1] * target[1] + g.normal[2] * target[2]);
     if (d > best_dot) { best_dot = d; best = e.other; }
   }
   return (best_dot > 0.5) ? best : -1;
@@ -118,15 +103,15 @@ void FirstOrderReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas
 void Upwind4Reconstructor::ensure_cache(const Mesh& mesh) {
   if (cached_mesh_ == &mesh && cached_cells_ == mesh.n_cells &&
       cached_int_faces_ == mesh.n_interior_faces) return;
-  const auto adj = build_cell_adj(mesh);
+  const MeshTopology& topo = mesh.topology();
 
   auto make_st = [&](long long a, long long b, long long excl_face, const double n[3]) {
     FaceStencil st;
     const double neg[3] = {-n[0], -n[1], -n[2]};
-    st.o1 = pick_aligned_cell(adj[static_cast<std::size_t>(a)], mesh, a, excl_face, -1, neg);
-    if (st.o1 >= 0) st.o2 = pick_aligned_cell(adj[static_cast<std::size_t>(st.o1)], mesh, st.o1, -1, a, neg);
-    st.n1 = pick_aligned_cell(adj[static_cast<std::size_t>(b)], mesh, b, excl_face, -1, n);
-    if (st.n1 >= 0) st.n2 = pick_aligned_cell(adj[static_cast<std::size_t>(st.n1)], mesh, st.n1, -1, b, n);
+    st.o1 = pick_aligned_cell(topo, mesh, a, excl_face, -1, neg);
+    if (st.o1 >= 0) st.o2 = pick_aligned_cell(topo, mesh, st.o1, -1, a, neg);
+    st.n1 = pick_aligned_cell(topo, mesh, b, excl_face, -1, n);
+    if (st.n1 >= 0) st.n2 = pick_aligned_cell(topo, mesh, st.n1, -1, b, n);
     return st;
   };
 
@@ -155,10 +140,10 @@ void Upwind4Reconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& g
                                              std::vector<Primitive>& wR_out) {
   // fail-fast（設計 §7.2 案 A）: 等間隔 4 点 Lagrange 重みは非構造配置では成立しない。
   // 入口 1 回のガードで全経路・全ドライバに同じ保証を与える（ループ内分岐は作らない）。
-  if (!mesh.structured) {
+  if (!mesh.topology().is_cartesian_regular) {
     throw SolverError(ErrCode::InvalidParameter,
-                      "Upwind4 requires a structured mesh (4th-order Lagrange weights assume "
-                      "equispaced layout)",
+                      "Upwind4 requires a Cartesian-regular mesh (4th-order Lagrange weights assume "
+                      "axis-aligned layout)",
                       "Upwind4Reconstructor");
   }
   if (static_cast<long long>(states.size()) != mesh.n_cells) {
@@ -261,23 +246,14 @@ void MusclReconstructor::ensure_cache(const Mesh& mesh) {
   grad_stencils_ = build_ls_stencils_csr(mesh);
   bnd_grad_corrs_.clear();
   if (boundary_grad_extrap_) {
-    std::vector<unsigned char> is_periodic(mesh.faces.size(), 0);
-    for (const PeriodicPair& pp : mesh.periodic_pairs) {
-      if (pp.face_a >= 0 && static_cast<std::size_t>(pp.face_a) < is_periodic.size())
-        is_periodic[static_cast<std::size_t>(pp.face_a)] = 1;
-      if (pp.face_b >= 0 && static_cast<std::size_t>(pp.face_b) < is_periodic.size())
-        is_periodic[static_cast<std::size_t>(pp.face_b)] = 1;
-    }
-    const auto adj = build_cell_adj(mesh);
+    const MeshTopology& topo = mesh.topology();
     for (long long fi = mesh.n_interior_faces; fi < static_cast<long long>(mesh.faces.size()); ++fi) {
-      if (is_periodic[static_cast<std::size_t>(fi)]) continue;
+      if (topo.is_periodic_face[static_cast<std::size_t>(fi)]) continue;
       const FaceGeom& bf = mesh.faces[static_cast<std::size_t>(fi)];
       const double neg_n[3] = {-bf.normal[0], -bf.normal[1], -bf.normal[2]};
-      const long long c1 = pick_aligned_cell(adj[static_cast<std::size_t>(bf.owner)], mesh,
-                                             bf.owner, -1, -1, neg_n);
+      const long long c1 = pick_aligned_cell(topo, mesh, bf.owner, -1, -1, neg_n);
       if (c1 < 0) continue;
-      const long long c2 = pick_aligned_cell(adj[static_cast<std::size_t>(c1)], mesh,
-                                             c1, -1, bf.owner, neg_n);
+      const long long c2 = pick_aligned_cell(topo, mesh, c1, -1, bf.owner, neg_n);
       if (c2 < 0) continue;
       const std::size_t i0 = 3 * static_cast<std::size_t>(bf.owner);
       const std::size_t i1 = 3 * static_cast<std::size_t>(c1);

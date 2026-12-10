@@ -1,0 +1,235 @@
+% ============================================================
+\chapter{有限体積法で離散化する}
+\label{ch:fvm}
+
+\section{連続方程式から格子上の式へ}
+第2章の連続方程式（方程式\ref{eq:conservative}）を、計算格子のセルごとに
+積分することで、離散的な更新式を得る［\cite{tateishi2015}］。
+これが\textbf{有限体積法（ Finite Volume Method, FVM）}である。
+
+\subsection{制御体積で積分する}
+i 番目のセル（セル中心）の制御体積 $V_i$ で方程式\ref{eq:conservative} を積分すると、
+
+\begin{equation}
+  \frac{d}{d t}\int_{V_i} \rho\,\mathbf{U}\,d V
+  + \int_{\partial V_i} \rho\,\mathbf{F}\cdot\mathbf{n}\,d A
+  = \int_{V_i} \mathbf{S}\,d V.
+  \label{eq:ive-volume}
+\end{equation}
+
+この左辺第1項は $V_i \rho \mathbf{U}_i$（保存量をセル体積で割ったもの）に、
+右辺第1項は周りの面を通過する物理流束の総和に、
+右辺は源項積分にそれぞれ対応する。
+
+\subsection{面積ベクトルと法線}
+面 f の法線 $\mathbf{n}_f$ と面積 $\Delta A_f$ を用いると、
+$\int_{\partial V_i} \rho\,\mathbf{F}\cdot\mathbf{n}\,d A$ は、
+面ごとの $\mathbf{F}_f \cdot\mathbf{S}_f$ の和として書ける。ここで
+$\mathbf{S}_f = \mathbf{n}_f\,\Delta A_f$ は\textbf{面積ベクトル}$\mathbf{S}_f=(S_x,S_y,S_z)$。
+
+図\ref{fig:control-volume}は制御体積とその周りの面を一つのセルについて示したものだ。
+数値的には、i 番目のセルの各面の
+左の状態 $Q_L$ と右の状態 $Q_R$（両者は面を挟んで離れている）から、
+$\mathbf{F}_f$ の数値近似を評価し、総和して保存量を更新する。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/control\_volume.pdf}
+  \caption{非構造格子の制御体積（左）と構造格子の中点法（右）。画像は実測値ではない概略図で、面積ベクトル $\mathbf{S}_f$ の符号反転の仕組みを示す。}
+  \label{fig:control-volume}
+\end{figure}
+
+\subsection{時間離散化}
+方程式\ref{eq:ive-volume} の時間微分を、陽的に Euler 法で離散化すると
+次のような差分が得られる。
+
+\begin{equation}
+  \frac{\rho_i \mathbf{U}_i^{n+1} - \rho_i \mathbf{U}_i^{n}}{\Delta t^n}
+  + \frac{1}{V_i}\sum_{f\in\partial i} \mathbf{F}_f^{\,n+\frac{1}{2}}\cdot\mathbf{S}_f
+  = \frac{1}{V_i}\int_{\partial V_i}\mathbf{S}\,d V.
+  \label{eq:fvm-update}
+\end{equation}
+
+ここで $\Delta t^n$ は n 番目の時刻の刻み幅、$\mathbf{F}_f^{\,n+\frac{1}{2}}$ は
+n 時刻（並びに局所時間刻みがあれば n+$\frac{1}{2}$ 時刻）で評価した数値流束。
+
+\section{局所時間刻み——SteadyLocalTimeTerm}
+構造格子では各セルの $\Delta t$ を \textbf{CFL 数} で決める［\file{programs/include/rans/terms/time\_term.hpp}］。
+これが\textbf{局所時間刻み（local time stepping）}であり、
+各セルはそれぞれの $\Delta t$ を持って更新される。
+
+本リポジトリでは \code{SteadyLocalTimeTerm} がこの更新を担う
+［\file{programs/include/rans/terms/time\_term.hpp}］。
+
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{均一時間刻み（\code{UniformTimeTerm}）}——全セルで同じ $\Delta t$ を使う。
+        構造格子でシンプルに書くならこれが第一選択だが、CFL 数はノードごとに異なる。
+  \item \textbf{局所時間刻み（\code{SteadyLocalTimeTerm}）}——$\Delta t_i$ を各セルごとに独立して決める。
+        $\Delta t_i = \mathrm{CFL}\,V_i / \max_{f\in\partial i} (|u_n| + a)|\mathbf{S}_f|$。
+\end{itemize}
+
+この更新の本質は、\emph{各ノードで $\Delta t$ が異なる}という一点にある。
+$\Delta t_i$ をセルごとに独立して決めるため、
+格子ではファン型（扇状）な更新順序にならない。
+
+\section{数値流束——ここが一番大事}
+第2章の物理流束（方程式\ref{eq:phys-flux}）は原始変数 $q$ だけで書けるが、
+数値流束は $Q_L$ と $Q_R$ から評価する。
+数値流束は近似を含むため、
+\textbf{物理流束とは異なる結果}を返す。
+
+本リポジトリでは同じ物理流束をベースにして、
+2つの数値流束を組み立てている。
+
+\begin{itemize}[leftmargin=1.6em,itemsep=3pt]
+  \item \textbf{SHUS}（Surkov/Shima/Hsu's）——構造格子向けの圧力流入分割型
+        非粘性流束［\cite{tateishi2015}］。
+  \item \textbf{SLAU}（Shima \& Kitamura 2009）——非構造・全速度域向けの係数ゼロ・低散逸型
+        圧力流入分割型流束［\cite{shima2009,shima2011}］。
+\end{itemize}
+
+\subsection{SHUS の流束（要約）}
+SHUS は「圧力項を FVS 風の $\beta_\pm$ 分割で、移流項（質量流束）を Roe FDS 由来の係数で風上化する」分割型の数値流束であり、
+立石敦博士論文［\cite{tateishi2015}］第4章 §4.1.2 Eq.~4.12--4.19 に従って実装されている
+［\file{programs/include/rans/flux/shus\_flux.hpp}］。数値流束は次のように書ける。
+
+\begin{equation}
+  \hat{E} \;=\; m\,\phi \;+\; p^{1/2}\,\mathbf{N},
+  \label{eq:shus-flux}
+\end{equation}
+
+ここで
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item $\phi = (1,\; u,\; v,\; w,\; h)$ は $\mathrm{sign}(m)$ に応じた風上状態で評価した量（h は比全エンタルピ）
+  \item $\mathbf{N} = (\xi_x,\,\xi_y,\,\xi_z,\,-\xi_t)$ は面積ベクトル（静止格子では $\xi_t$ を 0 とする）
+  \item $p^{1/2} = \beta_+ p_+ + \beta_- p_-$ で、$\beta_\pm$ は $-1<M_\pm<1$ の範囲で
+        \begin{equation}
+          \beta_\pm = \frac{1}{4}(2 \mp M_\pm)(M_\pm \pm 1)^2,\quad M_\pm = V_{n,\pm}/\bar{a},
+          \label{eq:shus-beta}
+        \end{equation}
+        と書ける（$M_\pm>1$ では $\beta_+=1,\,\beta_-=0$、$M_\pm<-1$ では逆）
+  \item 質量流束は
+        \begin{equation}
+          m = \frac{1}{2}\big[(\rho V)^+ + (\rho V)^-\big] - |\bar{V}|\,\Delta\rho
+               - \frac{1}{2}(|\bar{M}+1|-|\bar{M}-1|)\,\bar{\rho}\,\Delta V
+               - \frac{1}{2}(|\bar{M}+1|+|\bar{M}-1|-2|\bar{M}|)\,\frac{\Delta p}{\bar{a}},
+          \label{eq:shus-mass}
+        \end{equation}
+        と定義される。ここで $\bar{a} = \sqrt{\gamma(p^+ + p^-)/(\rho^+ + \rho^-)}$ は面転の算術平均音速（Eq.~4.19）
+\end{itemize}
+
+注記として、\textbf{この式は厳密な保存則を直接は満たさない}。保存的には更新局所セルでの
+$\mathbf{F}_f \cdot \mathbf{S}_f$ の総和がセル体積で割ることで
+更新式に\emph{閉形式}は書けないことに注意が必要である。
+厳密な保存則は、物理流束と数値流束の差（\textbf{残差}）を評価して評価することで限界的に満たせる。
+
+\subsection{SLAU の特徴}
+SLAU は Shima \& Kitamura（2009）が開発した係数調整ゼロ・低散逸の圧力流入分割型
+流束であり、
+\textbf{全速度域（低速から高速まで）での数値安定性}と
+\textbf{非構造格子との互換性}を主目的とする［\cite{shima2009,shima2011,kitamura2013}］。
+本リポジトリでは SU2 の ausm\_slau kernel（SU2 をコピー元とする実装）と逐語突合済みで、
+算術順序は当リポジトリの流儀に正規化している。
+
+\subsection{Riemann ソルバーと再構成}
+数値流束の評価には面の左・右の状態（$Q_L, Q_R$）が必要だ
+（第2章で述べた\emph{「更新は Q」「評価は q」}の切れ目）。
+面の左・右の状態は、セル中心の状態から\textbf{再構成}(reconstruction) して得られる。
+
+一般には $Q_L = (1-\phi_L) Q_{L-1} + \phi_L Q_i$ と線形で補間するが、
+単純な線形補間は衝撃波の近くで\textbf{過渡振動}を生む。
+そこで\textbf{制限関数（limiter）}と\textbf{超粘性（TVD）}を使う
+（例: van Leer［\cite{vanleer1979}］や Sweby［\cite{sweby1984}］）。
+本リポジトリはこの工程で \code{Upwind4}（構造格子）や \code{MUSCL}（非構造）を使う
+［\file{programs/include/rans/recon/reconstructor.hpp}］。
+
+\section{制限関数（limiter）——衝撃波の周りの安定化}
+\subsection{制限関数の役割}
+単純な線形再構成（$Q_L = Q_i$, $Q_R = Q_{i+1}$）は物理的には正しい（保守性を満たす）
+が、衝撃波の近傍で超音速数を超える上下振動を起こす。
+制限関数はこの振動を抑えつつ、
+\textbf{真解（衝撃波前の急激な勾配）を近似的に再現}するように、再構成係数 $\phi$ を調整する。
+
+本リポジトリはこの工程で \code{Upwind4}（構造格子向けの極大値制限関数）と
+\code{MUSCL} + VK\_eps（Venkatakrishnan\,1995［\cite{venkatakrishnan1995}］）を使う。
+
+\subsection{TVD 条件}
+制限関数の典型的な選択肢——最小最大値制限（MMS）・風洞制限（TVD）——は、
+全て次の\textbf{TVD（total variation diminishing）}条件を満たす
+（Sweby［\cite{sweby1984}］の分類に基づく）。
+
+\begin{equation}
+  0 \le\, \sigma\,(r) \le \min(2r,\,1),
+  \label{eq:tvd}
+\end{equation}
+
+ここで $r$ はセル間差分 $r = (Q_{j+1}-Q_j)/(Q_j-Q_{j-1})$。
+制限関数はこの $\sigma(r)$ を選ぶ操作であり、
+大雑把には $\sigma(r)=r$（線形）が衝撃波では発散するが、
+$\sigma(r)=\min(2r,1)$（TVD 最大値）では安定になる。
+
+\section{ここまでのまとめと設計の根本}
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item 制御体積で連続方程式を積分すると、更新式が得られる
+  \item 数値流束は物理流束の近似であり、保存性だけで決まるものではない
+  \item 再構成と制限関数は、保存的（ conservative ）な誤差を受け入れ
+        つつ、衝撃波まわりでの発散を抑える
+\end{itemize}
+
+\medskip
+\noindent\textbf{設計の柱（再掲）}:
+\emph{更新は保存量 Q で行い、評価は原始変数 q で行う}
+——この分離に\textbf{面流束}という接合部が挟まることで、
+ソルバーは部品の交換が可能になる。
+
+\section{検証の前振り——Blasius 層流平板}
+第3章までは「ソルバーがどういう部品になっているか」を説明する章だった。
+この節では実測値を一つ載せることで、「ソルバーがどの程度の誤差で動いているか」
+という感触を渡す。
+
+S5 で承認された Blasius 層流平板の検証ケースでは、
+M=0.1 の静圧自由流と、SlauFlux + Upwind4 + OutflowPressure +
+Newton--Krylov GMRES + Line-SGS + 格子連続法の組み合わせを使い、
+3 格子（64\times48 / 128\times64 / 256\times96）で各々解析した
+［\file{results/S5/blasius.json}］。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/fig\_blasius\_convergence.pdf}
+  \caption{Blasius 平板の誤差収束（実測値）。$e_{max}^{u}$ は速度の最大誤差、
+           $e_{max}^{cf}$ は摩擦係数の最大誤差。3 格子は
+           $64\times48$ / $128\times64$ / $256\times96$。
+           $p_{obs}^{u}=1.9641$ / $p_{obs}^{cf}=1.8450$ 観測収束率。}
+  \label{fig:blasius-convergence}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering\small
+  \caption{Blasius 検証の実測値（3 格子）}
+  \label{tab:blasius}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    格子 & $64\times48$ & $128\times64$ & $256\times96$ \\
+    \midrule
+    セル数（$N_x \times N_y$） & $64\times48=3{,}072$ & $128\times64=8{,}192$ & $256\times96=24{,}576$ \\
+    ステップ数 & 110 & 69 & 101 \\
+    Residual 比 & $7.87\times10^{-9}$ & $1.42\times10^{-10}$ & $2.25\times10^{-10}$ \\
+    $e_{max}^{u}$ & $4.77\times10^{-3}$ & $2.81\times10^{-3}$ & $3.03\times10^{-3}$ \\
+    $e_{max}^{cf}$ & $2.13\times10^{-2}$ & $1.08\times10^{-2}$ & $6.61\times10^{-3}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\noindent 注意点は 2 つある。
+
+\begin{enumerate}[leftmargin=1.8em,itemsep=3pt]
+  \item 速度の誤差は 128\times64 が最良で 256\times96 は 64\times48 より
+        やや悪くなっている。
+        摩擦係数は 256\times96 が最小だが、両者が同時に収束するわけではない。
+  \item $e_{max}^{u}$ で観測された収束率は $p_{obs}^{u}=1.9641$ で、2次には達していない。
+        理由は多いが、特にフラックスの再構成近似と、格子の細かさがフーリエ解の
+        速度分布（大変な細かさ）に非適合なことが考えられる。
+\end{enumerate}
+
+\noindent この第1版（デモ）はここまでにして、残りの章への展開の可否は読者に判断を仰ぐ。
+次に作るとしたら第4章以降——流束部品・再構成・時間積分・検証・乱流・失敗教訓——である。

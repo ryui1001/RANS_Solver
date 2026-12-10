@@ -28,6 +28,8 @@
 #include <string>
 #include <utility>
 
+#include "rans/mesh/spatial_index.hpp"
+
 namespace rans {
 namespace {
 
@@ -94,96 +96,7 @@ void build_tangent_frame(const double n[3], double t1[3], double t2[3]) {
   cross3(n, t1, t2);
 }
 
-// 壁面中心の点集合に対する k-d ツリー。壁面ベクトルの vector を外部から借用し、
-// 返り値は外部 vector の添字(連番)を返すので呼び出し側は walls[.] を直接引ける。
-// 同一距離の並べ替えは連番固定なので、格子が同じなら検索結果も再現する。
-class FaceKdTree {
- public:
-  explicit FaceKdTree(const std::vector<WallFaceLocal>& faces) : faces_(&faces) {
-    ids_.resize(faces.size());
-    for (std::size_t i = 0; i < ids_.size(); ++i) ids_[i] = static_cast<long long>(i);
-    left_.assign(ids_.size(), -1);
-    right_.assign(ids_.size(), -1);
-    axis_.assign(ids_.size(), 0);
-    if (!ids_.empty()) root_ = build(0, static_cast<long long>(ids_.size()), 0);
-  }
-
-  // 点 p に近い順に最大 k 件の (二乗距離, 壁面の連番)。壁面が 1 件もないときは空。
-  std::vector<std::pair<double, long long>> nearest(const double p[3], int k) const {
-    std::vector<std::pair<double, long long>> best;
-    if (root_ >= 0) search(root_, p, k, best);
-    return best;
-  }
-
- private:
-  long long build(long long begin, long long end, int depth) {
-    if (begin >= end) return -1;
-    const long long mid = begin + (end - begin) / 2;
-    int axis = depth % 3;
-    double spread[3] = {0.0, 0.0, 0.0};
-    for (int d = 0; d < 3; ++d) {
-      double lo = (*faces_)[static_cast<std::size_t>(begin)].x[d];
-      double hi = lo;
-      for (long long i = begin + 1; i < end; ++i) {
-        const double value = (*faces_)[static_cast<std::size_t>(i)].x[d];
-        lo = std::min(lo, value);
-        hi = std::max(hi, value);
-      }
-      spread[d] = hi - lo;
-    }
-    if (spread[1] > spread[axis]) axis = 1;
-    if (spread[2] > spread[axis]) axis = 2;
-    std::nth_element(ids_.begin() + static_cast<std::ptrdiff_t>(begin),
-                     ids_.begin() + static_cast<std::ptrdiff_t>(mid),
-                     ids_.begin() + static_cast<std::ptrdiff_t>(end),
-                     [&](long long lhs, long long rhs) {
-                       const double xl = (*faces_)[static_cast<std::size_t>(lhs)].x[axis];
-                       const double xr = (*faces_)[static_cast<std::size_t>(rhs)].x[axis];
-                       if (xl != xr) return xl < xr;
-                       return lhs < rhs;
-                     });
-    axis_[static_cast<std::size_t>(mid)] = axis;
-    left_[static_cast<std::size_t>(mid)] = build(begin, mid, depth + 1);
-    right_[static_cast<std::size_t>(mid)] = build(mid + 1, end, depth + 1);
-    return mid;
-  }
-
-  void search(long long node, const double p[3], int k,
-              std::vector<std::pair<double, long long>>& best) const {
-    if (node < 0) return;
-    const long long slot = ids_[static_cast<std::size_t>(node)];
-    const WallFaceLocal& f = faces_->at(static_cast<std::size_t>(slot));
-    const double delta[3] = {p[0] - f.x[0], p[1] - f.x[1], p[2] - f.x[2]};
-    const double dist2 = dot3(delta, delta);
-    const bool accepted = static_cast<int>(best.size()) < k || dist2 < best.back().first ||
-                          (dist2 == best.back().first && slot < best.back().second);
-    if (accepted) {
-      best.emplace_back(dist2, slot);
-      std::sort(best.begin(), best.end(), [](const auto& lhs, const auto& rhs) {
-        if (lhs.first != rhs.first) return lhs.first < rhs.first;
-        return lhs.second < rhs.second;
-      });
-      if (static_cast<int>(best.size()) > k) best.pop_back();
-    }
-    const int axis = axis_[static_cast<std::size_t>(node)];
-    const double diff = p[axis] - f.x[axis];
-    const long long left = left_[static_cast<std::size_t>(node)];
-    const long long right = right_[static_cast<std::size_t>(node)];
-    const long long near_child = diff < 0.0 ? left : right;
-    const long long far_child = diff < 0.0 ? right : left;
-    search(near_child, p, k, best);
-    if (static_cast<int>(best.size()) < k || diff * diff < best.back().first) {
-      search(far_child, p, k, best);
-    }
-  }
-
-  const std::vector<WallFaceLocal>* faces_ = nullptr;
-  std::vector<long long> ids_;
-  std::vector<long long> left_;
-  std::vector<long long> right_;
-  std::vector<int> axis_;
-  long long root_ = -1;
-};
+// SpatialIndex3D を用いた壁面最近傍探索（旧プライベート FaceKdTree を共通実装へ統一）。
 
 // 偶数次曲面 z = a u^2 + b u v + c v^2 の係数。3 つまとめて渡す(個々の double* は
 // 取り違えやすいので 1 構造体にする)。
@@ -280,19 +193,19 @@ std::vector<long long> collect_wall_faces(const Mesh& mesh, const WallDistanceSp
 
 // 壁面の曲率係数を埋める(w.x / w.m / w.t1 / w.t2 は呼び出し側で作成済み)。
 // tree は w.x を照会するだけなので walls の連番と一致する。平面化へ落とした件数を返す。
-long long fit_wall_curvature(const FaceKdTree& tree, std::vector<WallFaceLocal>* walls) {
+long long fit_wall_curvature(const SpatialIndex3D& tree, std::vector<WallFaceLocal>* walls) {
   long long n_fallback = 0;
   std::vector<std::array<double, 3>> uvz;
+  std::vector<std::pair<double, std::size_t>> candidates;
   uvz.reserve(static_cast<std::size_t>(kFitNeighbors));
   for (std::size_t i = 0; i < walls->size(); ++i) {
     WallFaceLocal& w = walls->at(i);
     uvz.clear();
-    const std::vector<std::pair<double, long long>> candidates =
-        tree.nearest(w.x, kFitNeighbors * kFitSearchFactor);
+    tree.k_nearest(w.x, static_cast<std::size_t>(kFitNeighbors * kFitSearchFactor), candidates);
     for (const auto& candidate : candidates) {
       if (static_cast<int>(uvz.size()) >= kFitNeighbors) break;
-      const long long j = candidate.second;
-      if (static_cast<std::size_t>(j) == i) continue;  // 自身は除外
+      const std::size_t j = candidate.second;
+      if (j == i) continue;  // 自身は除外
       const WallFaceLocal& other = walls->at(static_cast<std::size_t>(j));
       if (dot3(other.m, w.m) <= kFitNormalDot) continue;  // 局部面が続かない壁面は使わない
       const double delta[3] = {other.x[0] - w.x[0], other.x[1] - w.x[1], other.x[2] - w.x[2]};
@@ -435,27 +348,36 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
     build_tangent_frame(w.m, w.t1, w.t2);
   }
 
-  // (2) 面中心の k-d ツリー → (3) 曲率係数の fit
-  const FaceKdTree tree(walls);
+  // (2) 面中心の共通 SpatialIndex3D → (3) 曲率係数の fit
+  std::vector<double> wall_coords(3 * walls.size());
+  for (std::size_t i = 0; i < walls.size(); ++i) {
+    wall_coords[3 * i + 0] = walls[i].x[0];
+    wall_coords[3 * i + 1] = walls[i].x[1];
+    wall_coords[3 * i + 2] = walls[i].x[2];
+  }
+  SpatialIndex3D tree;
+  tree.build(wall_coords, walls.size());
   field.n_wall_faces = static_cast<long long>(walls.size());
   field.n_curvature_fit_fallback = fit_wall_curvature(tree, &walls);
   double curv_sum2 = 0.0;
   for (const WallFaceLocal& w : walls) {
-    const double mean_curvature = w.a + w.c;  // フィットした z = a u² + b uv + c v² の Δz/2
+    const double mean_curvature = w.a + w.c;
     curv_sum2 += mean_curvature * mean_curvature;
   }
   field.curv_rms = std::sqrt(curv_sum2 / static_cast<double>(walls.size()));
 
   // (4) 全セル中心: 最近傍 k 候補から d を評価し、正値の最小値を採用する
   long long n_defined = 0;
+  std::vector<std::pair<double, std::size_t>> candidates;
   for (long long c = 0; c < mesh.n_cells; ++c) {
     const std::size_t ci = static_cast<std::size_t>(c);
     const double xc[3] = {mesh.cell_centroid[3 * ci], mesh.cell_centroid[3 * ci + 1],
                           mesh.cell_centroid[3 * ci + 2]};
     double best_d = 0.0;
     bool found = false;
-    for (const auto& candidate : tree.nearest(xc, spec_.n_candidate_faces)) {
-      const WallFaceLocal& w = walls[static_cast<std::size_t>(candidate.second)];
+    tree.k_nearest(xc, static_cast<std::size_t>(spec_.n_candidate_faces), candidates);
+    for (const auto& candidate : candidates) {
+      const WallFaceLocal& w = walls[candidate.second];
       const double delta[3] = {xc[0] - w.x[0], xc[1] - w.x[1], xc[2] - w.x[2]};
       const double normal_gap = dot3(delta, w.m);
       const double u = dot3(delta, w.t1);

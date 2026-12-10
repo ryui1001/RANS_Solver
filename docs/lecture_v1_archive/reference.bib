@@ -1,0 +1,186 @@
+% RANS ソルバー講義ノート 参考文献台帳
+% 実装・理論の出典（立石敦博士論文・CFD 基礎・粘性流束・乱流モデル等）。
+% 各条は 2026-11 時点のリポジトリ文書（STATUS.md / docs/s5_implementation.md /
+% docs/s6_implementation.md / docs/architecture\_design.md）で確認したものに限定する。
+
+@phdthesis{tateishi2015,
+  author = {立石 敦},
+  year   = {2015},
+  title  = {博士論文（第3章・第4章：有限体積法による流体の数値解析）},
+  note   = {本リポジトリの定式化の正典。第4章 §4.1 で有限体積法・非粘性項（SHUS）・粘性項・局所時間刻み（式(4.80)）を定式化。本リポジトリ docs/architecture\_design.md §4 参照。},
+}
+
+@book{blazek2001,
+  author    = {J.~Blazek},
+  year      = {2001},
+  title     = {Computational Fluid Dynamics: Principles and Applications},
+  publisher = {Elsevier},
+  note      = {非構造セル中心 FVM・勾配再構成・limiter・時間積分の参照。},
+}
+
+@book{lee2017,
+  author = {Dongwook~Lee},
+  year   = {2017},
+  title  = {Lecture Notes on Computational Fluid Dynamics},
+  note   = {AMS 260（Lecture Notes on Computational Fluid Dynamics）。Euler 有限体積法・Roe・区分線形再構成・MUSCL・limiter の学習資料。},
+}
+
+@article{roe1981,
+  author  = {P.~L.~Roe},
+  year    = {1981},
+  title   = {Approximate Riemann solvers, parameter vectors, and difference schemes},
+  journal = {Journal of Computational Physics},
+  volume  = {43},
+  number  = {2},
+  pages   = {357--372},
+}
+
+@article{vanleer1979,
+  author  = {Bram~van~Leer},
+  year    = {1979},
+  title   = {Towards the ultimate conservative difference scheme. V. A second-order sequel to Godunov's method},
+  journal = {Journal of Computational Physics},
+  volume  = {32},
+  number  = {1},
+  pages   = {101--136},
+}
+
+@article{sweby1984,
+  author  = {P.~K.~Sweby},
+  year    = {1984},
+  title   = {High resolution schemes using flux limiters for hyperbolic conservation laws},
+  journal = {SIAM Journal on Numerical Analysis},
+  volume  = {21},
+  number  = {3},
+  pages   = {995--1011},
+}
+
+@article{venkatakrishnan1995,
+  author  = {V.~Venkatakrishnan},
+  year    = {1995},
+  title   = {Convergence to steady state solutions of the Euler equations on unstructured grids with limiters},
+  journal = {Journal of Computational Physics},
+  volume  = {118},
+  number  = {1},
+  pages   = {120--130},
+}
+
+@inproceedings{mavriplis2003,
+  author    = {Dimitri~J.~Mavriplis},
+  year      = {2003},
+  title     = {Revisiting the least-squares procedure for gradient reconstruction on unstructured meshes},
+  booktitle = {16th AIAA Computational Fluid Dynamics Conference, Orlando, FL},
+  note      = {AIAA Paper 2003-3986（pp.~1399--1411）。NASA/CR-2003-212683 に同内容の技術報告あり。},
+}
+
+@article{poinsot1992,
+  author  = {T.~J.~Poinsot and S.~K.~Lele},
+  year    = {1992},
+  title   = {Boundary conditions for direct simulations of compressible viscous flows},
+  journal = {Journal of Computational Physics},
+  volume  = {101},
+  number  = {2},
+  pages   = {221--239},
+}
+
+@article{choudhary2016,
+  author  = {Aniruddha~Choudhary, Christopher~J.~Roy, Edward~A.~Luke and Subrahmanya~P.~Veluri},
+  year    = {2016},
+  title   = {Code verification of boundary conditions for compressible and incompressible computational fluid dynamics codes},
+  journal = {International Journal for Numerical Methods in Fluids},
+  note    = {境界条件の MMS 検証（圧縮性・非圧縮性）。},
+}
+
+@article{spalart1994,
+  author  = {P.~R.~Spalart and S.~R.~Allmaras},
+  year    = {1994},
+  title   = {A one-equation turbulence model for aerodynamic flows},
+  journal = {AIAA Journal},
+  volume  = {32},
+  number  = {8},
+  pages   = {2051--2057},
+}
+
+@inproceedings{allmaras2012,
+  author    = {Steven~R.~Allmaras, Forrester~T.~Johnson and P.~R.~Spalart},
+  year      = {2012},
+  title     = {Modifications and Clarifications for the Implementation of the Spalart-Allmaras Turbulence Model},
+  booktitle = {Proceedings of the Seventh International Conference on Computational Fluid Dynamics (ICCFD7)},
+  address   = {Big Island, HI, USA},
+  note      = {ICCFD7-1902。SA の負値・低解像度・非物理的過渡状態への修正と明確化。},
+}
+
+@inproceedings{rumsey2008,
+  author    = {Christopher~L.~Rumsey and P.~R.~Spalart},
+  year      = {2008},
+  title     = {Turbulence Model Behavior in Low Reynolds Number Regions of Aerodynamic Flowfields},
+  booktitle = {38th AIAA Fluid Dynamics Conference and Exhibit, Seattle, WA},
+  note      = {AIAA Paper 2008-4403。SA / SST の低 Re・再層流化挙動の出典。},
+}
+
+@article{menter1994,
+  author  = {F.~R.~Menter},
+  year    = {1994},
+  title   = {Two-Equation Eddy-Viscosity Turbulence Models for Engineering Applications},
+  journal = {AIAA Journal},
+  volume  = {32},
+  number  = {8},
+  pages   = {1598--1605},
+}
+
+@techreport{menter1992,
+  author       = {F.~R.~Menter},
+  year         = {1992},
+  title        = {Improved Two-Equation Turbulence Models for Aerodynamic Flows},
+  institution  = {NASA Langley Research Center},
+  number       = {NASA TM-103975},
+  note         = {AIAA Paper 92-2906。SST(1994) の直接の前段となる k-omega 改良版（保存形への書き直しと壁近傍処理の導出）。},
+}
+
+@inproceedings{menter2003,
+  author    = {F.~R.~Menter, M.~Kuntz and R.~Langtry},
+  year      = {2003},
+  title     = {Ten Years of Industrial Experience with the SST Turbulence Model},
+  booktitle = {Turbulence, Heat and Mass Transfer 4},
+  publisher = {Begell House},
+  pages     = {625--632},
+  note      = {SST-2003 改訂版の出典（mu\_t の S 化・生成項リミッタ 10・CD\_kω 下限 1e-10・gamma1=5/9・gamma2=0.44）。本リポジトリは本番既定にしない。},
+}
+
+@inproceedings{shima2009,
+  author    = {E.~Shima and K.~Kitamura},
+  year      = {2009},
+  title     = {On New Simple Low-Dissipation Scheme of AUSM-Family for All Speeds},
+  booktitle = {47th AIAA Aerospace Sciences Meeting},
+  note      = {AIAA Paper 2009-136, Orlando, FL, 2009. SLAU の出典。},
+}
+
+@article{shima2011,
+  author  = {E.~Shima and K.~Kitamura},
+  year    = {2011},
+  title   = {Parameter-Free Simple Low-Dissipation AUSM-Family Scheme for All Speeds},
+  journal = {AIAA Journal},
+  volume  = {49},
+  number  = {8},
+  pages   = {1649--1656},
+  note    = {doi:10.2514/1.J050905。SLAU の学術誌版。本リポジトリは SU2 の ausm\_slau kernel と逐語突合済み。},
+}
+
+@article{kitamura2013,
+  author  = {K.~Kitamura and E.~Shima},
+  year    = {2013},
+  title   = {Towards Shock-Stable and Accurate Hypersonic Heating Computations: A New Pressure Flux for AUSM-Family Schemes},
+  journal = {Journal of Computational Physics},
+  volume  = {245},
+  pages   = {62--83},
+  note    = {SLAU 質量流束の Δp 散逸係数の権威ある再掲（Eq.(2.3i)）。},
+}
+
+@article{sutherland1896,
+  author  = {S.~Sutherland},
+  year    = {1896},
+  title   = {The Viscosity of Gases and Its Dependence on Temperature},
+  journal = {Philosophical Magazine},
+  volume  = {42},
+  pages   = {13--24},
+}

@@ -47,6 +47,8 @@ add_library(rans_solver_lib STATIC
   src/core/workspace.cpp
   src/core/parallel_for.cpp
   src/mesh/mesh.cpp
+  src/mesh/mesh_topology.cpp
+  src/mesh/spatial_index.cpp
   src/mesh/unstructured_builder.cpp
   src/mesh/native_mesh_reader.cpp
   src/mesh/cgns_reader.cpp

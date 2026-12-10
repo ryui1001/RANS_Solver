@@ -1,0 +1,52 @@
+\begin{thebibliography}{1}
+
+\bibitem{kitamura2013}
+K.~Kitamura and E.~Shima.
+\newblock Towards shock-stable and accurate hypersonic heating computations: A
+  new pressure flux for ausm-family schemes.
+\newblock {\em Journal of Computational Physics}, 245:62--83, 2013.
+\newblock SLAU 質量流束の Δp
+  散逸係数の権威ある再掲（Eq.(2.3i)）。.
+
+\bibitem{shima2009}
+E.~Shima and K.~Kitamura.
+\newblock On new simple low-dissipation scheme of ausm-family for all speeds.
+\newblock In {\em 47th AIAA Aerospace Sciences Meeting}, 2009.
+\newblock AIAA Paper 2009-136, Orlando, FL, 2009. SLAU の出典。.
+
+\bibitem{shima2011}
+E.~Shima and K.~Kitamura.
+\newblock Parameter-free simple low-dissipation ausm-family scheme for all
+  speeds.
+\newblock {\em AIAA Journal}, 49(8):1649--1656, 2011.
+\newblock doi:10.2514/1.J050905。SLAU の学術誌版。本リポジトリは
+  SU2 の ausm\_slau kernel と逐語突合済み。.
+
+\bibitem{sweby1984}
+P.~K. Sweby.
+\newblock High resolution schemes using flux limiters for hyperbolic
+  conservation laws.
+\newblock {\em SIAM Journal on Numerical Analysis}, 21(3):995--1011, 1984.
+
+\bibitem{vanleer1979}
+Bram van Leer.
+\newblock Towards the ultimate conservative difference scheme. v. a
+  second-order sequel to godunov's method.
+\newblock {\em Journal of Computational Physics}, 32(1):101--136, 1979.
+
+\bibitem{venkatakrishnan1995}
+V.~Venkatakrishnan.
+\newblock Convergence to steady state solutions of the euler equations on
+  unstructured grids with limiters.
+\newblock {\em Journal of Computational Physics}, 118(1):120--130, 1995.
+
+\bibitem{tateishi2015}
+立石 敦.
+\newblock {\em
+  博士論文（第3章・第4章：有限体積法による流体の数値解析）}.
+\newblock PhD thesis, 2015.
+\newblock 本リポジトリの定式化の正典。第4章 §4.1
+  で有限体積法・非粘性項（SHUS）・粘性項・局所時間刻み（式(4.80)）を定式化。本リポジトリ
+  docs/architecture\_design.md §4 参照。.
+
+\end{thebibliography}

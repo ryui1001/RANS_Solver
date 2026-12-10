@@ -1,0 +1,94 @@
+% ============================================================
+\chapter{はじめに}
+\label{ch:intro}
+
+\section{この講義でわかること}
+CFD（数値流体力学）ソルバー——冷凍機のエンジンカバーから航空機の翼まで、流体の運動を数値計算で求めるプログラム——は、多くは「たくさんのプログラミングテンプレートをただ積み重ねたもの」ではない。
+一つの数式の系（連続方程式）と、それをどのように離散化して解くかという設計の組み合わせでできている。
+
+本講義は、この「数式からプログラミングまで」の一本の流れを、
+実際に動作しているソルバー\textbf{RANS\_Solver}（圧縮性 RANS、C++20、
+立石敦博士論文［\cite{tateishi2015}］第4章の有限体積法に基づく）を実例としてたどる。
+読み終わるころには、以下のように説明できるようになることを目指す。
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item なぜ連続方程式を有限体積法で解くのか（物理と数値の接点）
+  \item 保存量 $Q=(\rho,\rho\mathbf{v},\rho E)$ と原始変数 $q=(\rho,\mathbf{v},p,T,a)$ の関係
+  \item 物理流束と数値流束の違い（ロー構成と風洞での見え方）
+  \item このソルバーがどういう部品に組み立てられ、どこに理論的出典があるか
+  \item Blasius 層流平板の検証で実際に出た誤差と、その分解
+\end{enumerate}
+
+\section{読み方の約束事}
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{C++ は浅い前提で書く}。\code{struct} や \code{class} の文法は使うが、
+        テンプレート・メタプログラミングには立ち入らない。
+        代わりに「疑似コード＋リポジトリのファイル＋行番号」を併記して、
+        実際の実装にすぐ辿れるようにする。
+  \item \textbf{数式は立石敦（2015）第4章に基づく}。オリジナルではないため\footnote{ここでいう立石敦論文（2015）は、
+        本リポジトリの定式化の正典として docs/architecture\_design.md で引用されている、
+        有限体積法による流体の数値解析を扱う博士論文である。厳密な題名・学位校は
+        本ノートの参照文献［\cite{tateishi2015}］に載せるが、ここでは断言しない。}、
+        出典を明示する。
+  \item \textbf{図には実測値を使う}。まずこのノートでは S5 の Blasius 検証結果［\file{results/S5/blasius.json}］を引用する。
+        \code{results/} は Git に登録していないため、図データはすべてこのノートに
+        直接転記する（リポジトリ外のデータは読み込まない）。
+\end{itemize}
+
+\section{想定読者}
+流体基礎（連続方程式・オイラー流れ・層流・乱流の意味）は知っている人。
+ソルバー経験はない学生やエンジニア。
+逆に、C++ の文法を細かく知っている人は少ない。
+本ノートでは \code{while} 文よりも\textbf{「何を計算して、どこに還元するか」}を
+先に説明し、C++ の細部は参考文献として切り離す。
+
+\section{本ノートの構成}
+\begin{description}[leftmargin=1.8em,style=nextline,itemsep=3pt,font=\sffamily\bfseries\color{brand}]
+  \item[第1章 はじめに]{本章}
+  \item[第2章 連続方程式]{保存量・原始変数・状態方程式・理想気体}
+  \item[第3章 有限体積法]{制御体積・面積ベクトル・離散化・時刻の局所刻み}
+  \item[第4章以降（予定）]{流束部品・再構成・時間積分・検証・乱流・失敗教訓}
+\end{description}
+
+この第1版（デモ）では第1章から第3章を載せ、あとの章は設計だけ示す。
+第1章は「なぜこのソルバーが存在するか」を短く始め、
+第2章で物理方程式、第3章で離散化の核を置く。
+
+\vspace{10pt}
+\noindent\begin{center}
+  \begin{tikzpicture}[scale=0.95, transform shape]
+    \node[draw=rule, fill=lightbg, rounded corners=4pt, minimum width=6.2cm, minimum height=0.9cm, inner sep=4pt] (a) {連続方程式};
+    \node[draw=rule, fill=lightbg, rounded corners=4pt, minimum width=6.2cm, minimum height=0.9cm, inner sep=4pt, below=0.35cm of a] (b) {有限体積法で離散化};
+    \node[draw=rule, fill=lightbg, rounded corners=4pt, minimum width=6.2cm, minimum height=0.9cm, inner sep=4pt, below=0.35cm of b] (c) {部品を組み立ててソルバーに};
+    \node[draw=rule, fill=lightbg, rounded corners=4pt, minimum width=6.2cm, minimum height=0.9cm, inner sep=4pt, below=0.35cm of c] (d) {検証・評価（Blasius）};
+    \draw[-{Latex[length=2mm]}, accent, thick] (a) -- (b);
+    \draw[-{Latex[length=2mm]}, accent, thick] (b) -- (c);
+    \draw[-{Latex[length=2mm]}, accent, thick] (c) -- (d);
+  \end{tikzpicture}
+\end{center}
+
+\section{本ノートで使う記号}
+\begin{center}
+  \small\sffamily
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    記号 & 意味 \\
+    \midrule
+    $\rho$ & 密度 \\
+    $\mathbf{v}=(u,v,w)$ & 流速ベクトル \\
+    $p$ & 圧力 \\
+    $T$ & 温度 \\
+    $a$ & 音速（$a=\sqrt{\gamma p/\rho}$） \\
+    $E$ & 比全エネルギー（$E=e+|\mathbf{v}|^2/2$） \\
+    $Q$ & 保存量 $(\rho,\rho\mathbf{v},\rho E)$ \\
+    $q$ & 原始変数 $(\rho,\mathbf{v},p,T,a)$ \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\section{リポジトリとこのノートの関係}
+リポジトリ（現在の）は \url{https://github.com/ryui1001/RANS\_Solver} にある。\footnote{リポジトリの公開範囲・ライセンス等は未確認。本ノートは開示範囲の変更を意図しない。}
+本ノートは説明資料であり、リポジトリの公式仕様書（\file{AGENTS.md}・\file{docs/architecture\_design.md}）の上位に位置づけはしない。
+数値情報（ Blasius 誤差等）は \file{results/S5/blasius.json} を実測ベースにした内容で、
+実装の詳細は各アーキテクチャ文書を正とする。
+

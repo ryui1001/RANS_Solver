@@ -184,16 +184,16 @@ int main(int argc, char** argv) {
     }
     std::cout << "s6_unstructured_recon_gate: 非構造メッシュ再構成系の統合 Gate\n";
 
-    // 1. メッシュ種別フラグ: Box 経由は true、UnstructuredMeshBuilder は false。
+    // 1. 幾何トポロジ判定: Box 経由は Cartesian-regular、剪断 HEXA_8 は非正規。
     {
       const Mesh box = BoxMeshGenerator({.nx = 3, .ny = 3, .nz = 1,
                                          .lx = 3.0, .ly = 3.0, .lz = 1.0}).build();
-      GATE_CHECK(box.structured);
+      GATE_CHECK(box.topology().is_cartesian_regular);
       report("mesh_flag_structured_true");
 
-      const Mesh hex = make_hex_grid(2, 2, 0.0, 0.0);
+      const Mesh hex = make_hex_grid(2, 2, 0.3, 0.0);
       GATE_CHECK(hex.n_cells == 4);
-      GATE_CHECK(!hex.structured);
+      GATE_CHECK(!hex.topology().is_cartesian_regular);
       report("mesh_flag_unstructured_false");
     }
 
@@ -301,7 +301,7 @@ int main(int argc, char** argv) {
     {
       const IdealGas gas(1.4, 287.05, 0.72);
       const Mesh curved = make_hex_grid(3, 3, 0.2, 0.1);
-      GATE_CHECK(!curved.structured);
+      GATE_CHECK(!curved.topology().is_cartesian_regular);
       const UniformField uf = make_uniform_field(curved, gas);
       LineSgsPreconditioner pre;
       pre.build(curved, gas, uf.states, uf.prim, nullptr, nullptr, 1.0);

@@ -44,41 +44,12 @@ void NewtonPreconditioner::apply_scaled(std::span<const double> rhs,
 
 ScalarJacobiPreconditioner::ScalarJacobiPreconditioner(PrecondOptions opt) : opt_(opt) {}
 
-void ScalarJacobiPreconditioner::ensure_face_cache(const Mesh& mesh) {
-  const long long n_faces = static_cast<long long>(mesh.faces.size());
-  if (cached_mesh_ == &mesh && cached_cells_ == mesh.n_cells && cached_faces_ == n_faces) {
-    return;
-  }
-  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
-  cf_.assign(nc, {});
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    cf_[static_cast<std::size_t>(f.owner)].push_back(CellFace{fi, f.neighbour, 1.0});
-    cf_[static_cast<std::size_t>(f.neighbour)].push_back(CellFace{fi, f.owner, -1.0});
-  }
-  std::vector<long long> periodic_other(static_cast<std::size_t>(n_faces), -1);
-  for (const PeriodicPair& pp : mesh.periodic_pairs) {
-    if (pp.cell_a != pp.cell_b) {
-      periodic_other[static_cast<std::size_t>(pp.face_a)] = pp.cell_b;
-      periodic_other[static_cast<std::size_t>(pp.face_b)] = pp.cell_a;
-    }
-  }
-  for (long long fi = mesh.n_interior_faces; fi < n_faces; ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    const long long other = periodic_other[static_cast<std::size_t>(fi)];
-    cf_[static_cast<std::size_t>(f.owner)].push_back(CellFace{fi, other, 1.0});
-  }
-  cached_mesh_ = &mesh;
-  cached_cells_ = mesh.n_cells;
-  cached_faces_ = n_faces;
-}
-
 void ScalarJacobiPreconditioner::build_scalar_diags(const Mesh& mesh, const IdealGas& gas,
                                                       std::span<const Primitive> prim,
                                                       const std::vector<double>* mu_eff,
                                                       const std::vector<double>* kappa_eff,
                                                       double ptc_diag) {
-  ensure_face_cache(mesh);
+  topo_ = &mesh.topology();
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   const std::size_t nf = mesh.faces.size();
   const bool has_visc = (mu_eff != nullptr && kappa_eff != nullptr &&
@@ -122,7 +93,8 @@ void ScalarJacobiPreconditioner::build_scalar_diags(const Mesh& mesh, const Idea
   parallel_for(0, static_cast<long long>(nc), [&](long long ci) {
     const std::size_t c = static_cast<std::size_t>(ci);
     double sumc = 0.0, sumv = 0.0;
-    for (const CellFace& e : cf_[c]) {
+    for (std::size_t p = topo_->cell_face_ptr[c]; p < topo_->cell_face_ptr[c + 1]; ++p) {
+      const CellFaceEdge& e = topo_->cell_face_edges[p];
       sumc += lc_[static_cast<std::size_t>(e.face)];
       sumv += lv_[static_cast<std::size_t>(e.face)];
     }
@@ -174,7 +146,8 @@ void BlockJacobiPreconditioner::build_block_diags(const Mesh& mesh, const IdealG
     M5 dblk;
     m5_zero(dblk);
     double sumv = 0.0;
-    for (const CellFace& e : cf_[c]) {
+    for (std::size_t p = topo_->cell_face_ptr[c]; p < topo_->cell_face_ptr[c + 1]; ++p) {
+      const CellFaceEdge& e = topo_->cell_face_edges[p];
       const std::size_t fi = static_cast<std::size_t>(e.face);
       const FaceGeom& f = mesh.faces[fi];
       const double no[3] = {e.sign * f.normal[0], e.sign * f.normal[1], e.sign * f.normal[2]};

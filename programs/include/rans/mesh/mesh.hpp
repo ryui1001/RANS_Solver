@@ -12,9 +12,12 @@
 //    - docs/architecture_design.md §2, §6.1, §7.1
 //    - docs/refactoring_implementation_plan.md Task 1, Review Focus #2
 // ============================================================================
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "rans/mesh/mesh_topology.hpp"
 
 namespace rans {
 
@@ -27,8 +30,6 @@ struct FaceGeom {
   double centroid[3]{};
   double d_owner = 0.0;      // normal projection distance (x_f - x_owner).n
   double d_neighbour = 0.0;  // normal projection distance (x_neighbour - x_f).n
-  // 面の実寸(面内最遠頂点距離): max |vertex - centroid|。壁距離が接平面外挿を面の
-  // 横範囲に限定するときの半径に使う(0 = 実寸情報なし扱い = 面中心距離まで保守的)。
   double face_radius = 0.0;
 };
 
@@ -43,6 +44,30 @@ struct PeriodicPair {
   long long cell_a = -1;
   long long cell_b = -1;
   double separation[3]{};
+  // Rotational periodicity transform (a -> b): identity for translational periodicity.
+  double rot_a_to_b[9]{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+  bool is_rotational = false;
+
+  void rotate_a_to_b(const double in[3], double out[3]) const {
+    if (!is_rotational) {
+      out[0] = in[0]; out[1] = in[1]; out[2] = in[2];
+      return;
+    }
+    out[0] = rot_a_to_b[0] * in[0] + rot_a_to_b[1] * in[1] + rot_a_to_b[2] * in[2];
+    out[1] = rot_a_to_b[3] * in[0] + rot_a_to_b[4] * in[1] + rot_a_to_b[5] * in[2];
+    out[2] = rot_a_to_b[6] * in[0] + rot_a_to_b[7] * in[1] + rot_a_to_b[8] * in[2];
+  }
+
+  void rotate_b_to_a(const double in[3], double out[3]) const {
+    if (!is_rotational) {
+      out[0] = in[0]; out[1] = in[1]; out[2] = in[2];
+      return;
+    }
+    // R^T * in for orthogonal rotation matrix
+    out[0] = rot_a_to_b[0] * in[0] + rot_a_to_b[3] * in[1] + rot_a_to_b[6] * in[2];
+    out[1] = rot_a_to_b[1] * in[0] + rot_a_to_b[4] * in[1] + rot_a_to_b[7] * in[2];
+    out[2] = rot_a_to_b[2] * in[0] + rot_a_to_b[5] * in[1] + rot_a_to_b[8] * in[2];
+  }
 };
 
 struct Mesh {
@@ -56,14 +81,16 @@ struct Mesh {
   std::vector<FaceGeom> faces;        // [0..n_interior_faces-1] interior, rest boundary
   std::vector<BoundaryPatch> patches;
   std::vector<PeriodicPair> periodic_pairs;
-  // メッシュ種別。ビルダが真実を持って設定する（ヒューリスティック検出はしない。
-  // docs/superpowers/specs/2026-11-26-unstructured-mesh-support-design.md §6.1 案 A）。
-  // true = 構造格子（等間隔・行優先 id 前提の部品が使える）、false = 非構造。
-  // Box/FlatPlate 経由は既定 true のまま、UnstructuredMeshBuilder::build() が false を立てる。
-  bool structured = true;
 
   const BoundaryPatch* find_patch(std::string_view name) const;
   void validate() const;
+
+  // Shared flat CSR topology (built lazily once and cached on the mesh).
+  const MeshTopology& topology() const;
+  void invalidate_topology() const { topology_cache_.reset(); }
+
+ private:
+  mutable std::shared_ptr<const MeshTopology> topology_cache_;
 };
 
 class MeshBuilder {

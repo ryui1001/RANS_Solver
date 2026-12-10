@@ -17,14 +17,14 @@
 namespace rans {
 
 std::unique_ptr<Reconstructor> make_default_recon(const Mesh& mesh) {
-  if (mesh.structured) {
+  if (mesh.topology().is_cartesian_regular) {
     return std::make_unique<Upwind4Reconstructor>();
   }
   return std::make_unique<MusclReconstructor>(std::make_unique<VenkatakrishnanLimiter>(1.0));
 }
 
 std::string recon_auto_name(const Mesh& mesh) {
-  return mesh.structured ? "upwind4" : "muscl2";
+  return mesh.topology().is_cartesian_regular ? "upwind4" : "muscl2";
 }
 
 }  // namespace rans

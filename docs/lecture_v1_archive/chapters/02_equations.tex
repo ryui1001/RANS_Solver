@@ -1,0 +1,158 @@
+% ============================================================
+\chapter{連続方程式——保存量と原始変数}
+\label{ch:equations}
+
+\section{流体の「状態」は何か}
+流体の状態とは、ある位置での温度・密度・流速など、一点で定義される変数の集合だ。
+この講義で対象とするのは\textbf{圧縮性多相流れ（ compressible flow ）}だが、
+ここではまずにして一相・単一流体（密度が空間的に変化する）だけを扱う。
+
+CFD ではこの状態を保存する2つの代表的な表現が使われる。
+
+\begin{itemize}[leftmargin=1.6em,itemsep=3pt]
+  \item \textbf{保存量（conservative variables）} $Q=(\rho,\rho u,\rho v,\rho w,\rho E)$
+        ——質量・運動量・エネルギーという自然な物理量に比例。
+        ソルバーはこのを格子セルごとに保持し、保存則を満たすように時刻刻みしながら更新する。
+  \item \textbf{原始変数（primitive variables）} $q=(\rho,u,v,w,p)$ ——密度・流速・圧力。
+        流束の評価・衝撃波条件・診断量の計算にはこちらが向いている。
+\end{itemize}
+
+この2つは\textbf{1対1の双射}であり、状態方程式（ideal gas law）を通じて変換できる。
+ソルバーは内部では主に保存量で更新し、面流束の評価などの場面では原始変数に変換して使う
+——これは状態方程式を通した本リポジトリの設計と一致する［\file{programs/include/rans/core/state.hpp}・\file{programs/include/rans/core/ideal\_gas.hpp}］。
+
+\section{保存則の定式化——連続方程式}
+立石敦博士論文第4章の記法にならい［\cite{tateishi2015}］、
+はじめの保存則は以下の 5\times1 ベクトルで書ける。
+
+\begin{equation}
+  \frac{\partial (\rho \mathbf{U})}{\partial t}
+  + \sum_{i=1}^{3} \frac{\partial (\rho \mathbf{F}_i)}{\partial x_i}
+  = \mathbf{S},
+  \label{eq:conservative}
+\end{equation}
+
+ここで
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item $\rho \mathbf{U} = (\rho,\, \rho u,\, \rho v,\, \rho w,\, \rho E)$ は質量密度 $\rho$ に保存量を掛けたもの
+  \item $\rho \mathbf{F}_i = \rho f_i(\mathbf{U},\partial \mathbf{U}/\partial x_i)$ は i 方向の流束（物理的な運動量・エネルギーの流れ）
+  \item $\mathbf{S}$ は源項（自重・外力・局所時間刻みを入れる場面）
+\end{itemize}
+
+\subsection{保存量の物理的意味}
+\begin{center}
+  \small\sffamily
+  \begin{tabular}{@{}llp{6.5cm}@{}}
+    \toprule
+    成分 & 記号 & 意味 \\
+    \midrule
+    0 & $\rho$ & 質量密度 \\
+    1 & $\rho u$ & x 方向の運動量密度 \\
+    2 & $\rho v$ & y 方向の運動量密度 \\
+    3 & $\rho w$ & z 方向の運動量密度 \\
+    4 & $\rho E$ & $\rho$ 倍した全エネルギー密度 \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+ここで $E$ は比全エネルギー（$E = e + |\mathbf{v}|^2/2$）で、
+$e$ は比内部エネルギー。ここでは理想気体を想定し、
+$e = p/[(\gamma-1)\rho]$（$\gamma$ は比熱比）と書ける。
+
+\section{原始変数と状態方程式}
+\subsection{理想気体による変換}
+理想気体［理想気体］では状態方程式は次のように与えられる。
+
+\begin{equation}
+  p = \rho R T,
+  \qquad
+  E = \frac{e + |\mathbf{v}|^2/2}{1}
+  \qquad\text{（比全エネルギー）},\tag{ideal gas}
+\end{equation}
+
+ここで $R$ は気体定数、$\gamma = c_p/c_v$ は比熱比、
+$c_p, c_v$ は定圧・定容比熱。
+このとき、保存量の各成分と原始変数は次のように結びつく。
+\begin{align}
+  q_0 = \rho, &\qquad \text{（密度は同じ名前で保存量とも原始量とも）} \label{eq:q0}\\
+  q_1 = \rho u = Q_1 &\quad\Longrightarrow\quad u = Q_1/Q_0, \label{eq:q1}\\
+  q_2 = \rho v = Q_2 &\quad\Longrightarrow\quad v = Q_2/Q_0, \label{eq:q2}\\
+  q_3 = \rho w = Q_3 &\quad\Longrightarrow\quad w = Q_3/Q_0, \label{eq:q3}\\
+  p = (\gamma-1)\left(Q_4/Q_0 - \frac{u^2+v^2+w^2}{2}\right)\rho,\label{eq:p}\\
+  T = \frac{p}{\rho R},\qquad a = \sqrt{\gamma p/\rho}.\label{eq:a}
+\end{align}
+
+{\sloppy この変換を、本リポジトリでは \code{IdealGas::to\_primitive()} として実装している
+［\file{programs/include/rans/core/ideal\_gas.hpp}］。コード的には\textbf{保存量→原始変数}と
+\textbf{原始変数→保存量}を双射で定義している：\par}
+
+\begin{itemize}[leftmargin=1.8em,itemsep=2pt]
+  \item \code{IdealGas::to\_primitive(const Conservative\& Q)}
+        — p を計算し、T と a を導く
+  \item \code{IdealGas::to\_conservative(const Primitive\& q)}
+        — $E = p/[(\gamma-1)\rho] + |\mathbf{v}|^2/2$ を使って $Q_4$ を復元する
+\end{itemize}
+
+\begin{lstlisting}[language=C++,caption={IdealGas クラスの骨格（\file{programs/include/rans/core/ideal\_gas.hpp} より要約）}]
+class IdealGas {
+ public:
+  IdealGas(double gamma, double R, double Pr = 0.72);
+  Primitive to_primitive(const Conservative& Q) const;
+  Conservative to_conservative(const Primitive& q) const;
+  // ...
+};
+\end{lstlisting}
+
+\subsection{状態方程式の意味}
+状態方程式は\textbf{密度・圧力・温度を一対一で結びつける}契約だ。
+一点で保存量だけが与えられれば原始変数が計算できるし、その逆も同様である。
+
+この性質が、ソルバーの設計を決める。
+\textbf{更新は保存量で行い、面流束の評価や診断には原始変数を使う}のは、
+保存則は Q で自然に書けるからだ。
+
+\section{物理流束と数値フラックスの構造}
+\subsection{1 面あたりの物理流束}
+面 f の単位面積あたりの物理流束は、法線 $\mathbf{n}$ と面積 $\Delta A$ に対し
+次のように書ける［\cite{tateishi2015}］。
+
+\begin{equation}
+  \mathbf{F}_f = \begin{pmatrix}
+    \rho u_n \\[2pt]
+    \rho u u_n + p S_x \\[2pt]
+    \rho v u_n + p S_y \\[2pt]
+    \rho w u_n + p S_z \\[2pt]
+    (\rho E + p) u_n
+  \end{pmatrix},
+  \label{eq:phys-flux}
+\end{equation}
+
+ここで
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item $u_n = \mathbf{v}\cdot\mathbf{n}$ は法線方向流速
+  \item $\mathbf{S} = (S_x, S_y, S_z)$ は面積ベクトル（$S_x = \Delta A n_x$ など）
+\end{itemize}
+
+\subsection{この式の意味}
+流束の成分は\textbf{x,y,z 方向の質量・運動量・エネルギーの流れ}を積分したものだ。
+物理流束は原始変数qで書けるが、数値流束はソルバーが使う離散的な流束であり、
+数値流束は $Q_L$（面の左の状態）と $Q_R$（面の右の状態）から、
+ロー構成などの近似を使って評価する
+（詳細は第3章で扱う）。
+
+\subsection{物理流束の実装——FVM メソッド"face\_flux"}
+{\sloppy \code{physical\_inviscid\_flux(Q, q, S)} がこの物理流束を面単位で計算する
+［\file{programs/include/rans/flux/inviscid\_flux.hpp}］。これは SHUS と SLAU のどちらの数値流束も、面の右・左の原始変数が与えられたときに参照する物理上の流束である。\par}
+
+\section{ここまでのまとめ}
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+  \item ソルバーは保存量 Q を更新する（連続方程式）
+  \item 原始変数 q は状態方程式（理想気体）で得られる
+  \item 物理流束の式が、数値流束の評価の出発点になる
+\end{itemize}
+
+\medskip
+\noindent\textbf{設計の柱（Poincaré cut）}: 保存量を更新し、原始変数で評価する ——
+この2つを切って扱うことで、ソルバーは
+\emph{「更新は Q」「評価は q」}という設計に分離できる。
+第3章ではこの切れ目を離散化して見ていく。

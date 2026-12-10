@@ -25,6 +25,15 @@ const BoundaryPatch* Mesh::find_patch(std::string_view name) const {
   return nullptr;
 }
 
+const MeshTopology& Mesh::topology() const {
+  if (!topology_cache_ || topology_cache_->n_cells != n_cells ||
+      topology_cache_->n_faces != static_cast<long long>(faces.size()) ||
+      topology_cache_->n_interior_faces != n_interior_faces) {
+    topology_cache_ = std::make_shared<MeshTopology>(build_mesh_topology(*this));
+  }
+  return *topology_cache_;
+}
+
 void Mesh::validate() const {
   if (n_cells <= 0) {
     throw SolverError(ErrCode::InvalidMesh, "mesh must contain at least one cell");

@@ -79,13 +79,7 @@ class ScalarJacobiPreconditioner : public NewtonPreconditioner {
   PrecondOptions options() const override { return opt_; }
 
  protected:
-  struct CellFace {
-    long long face = -1;
-    long long other = -1;
-    double sign = 1.0;
-  };
-
-  void ensure_face_cache(const Mesh& mesh);
+ protected:
   void build_scalar_diags(const Mesh& mesh, const IdealGas& gas,
                           std::span<const Primitive> prim,
                           const std::vector<double>* mu_eff,
@@ -93,10 +87,7 @@ class ScalarJacobiPreconditioner : public NewtonPreconditioner {
                           double ptc_diag);
 
   PrecondOptions opt_;
-  const Mesh* cached_mesh_ = nullptr;
-  long long cached_cells_ = -1;
-  long long cached_faces_ = -1;
-  std::vector<std::vector<CellFace>> cf_;
+  const MeshTopology* topo_ = nullptr;
   std::vector<double> lc_, lv_, diag_, diag_inv_;
 };
 

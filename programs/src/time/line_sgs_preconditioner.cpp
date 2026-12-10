@@ -218,7 +218,8 @@ void LineSgsPreconditioner::ensure_line_cache(const Mesh& mesh) {
           (j > 0) ? col_cells_[static_cast<std::size_t>(off + j - 1)] : -1;
       const long long next_y =
           (j + 1 < len) ? col_cells_[static_cast<std::size_t>(off + j + 1)] : -1;
-      for (const CellFace& e : cf_[c]) {
+      for (std::size_t p = topo_->cell_face_ptr[c]; p < topo_->cell_face_ptr[c + 1]; ++p) {
+        const CellFaceEdge& e = topo_->cell_face_edges[p];
         if (e.other < 0) continue;
         if (e.face >= mesh.n_interior_faces) continue;  // 周期面は鎖・x 掃引から除外
         if (e.other == prev_y) {

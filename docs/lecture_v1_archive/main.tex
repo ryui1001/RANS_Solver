@@ -1,0 +1,239 @@
+% ======================================================================
+% RANS ソルバー講義ノート（第1版・デモ）
+% ビルド: make （xelatex × 2 + bibtex × 1 + xelatex × 2）
+% 日本語: xeCJK + noto serif/sans CJK JP / 欧文: TeX Gyre Termes / 数式: unicode-math
+% ======================================================================
+\documentclass[11pt,a4paper]{book}
+
+% ------------------------------------------------------------------ fonts
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Termes}
+\setsansfont{TeX Gyre Heros}
+\setmonofont{Noto Sans Mono CJK JP}[Scale=0.82]
+\usepackage{unicode-math}
+% amsmath は unicode-math が内部で読み込む
+\setmathfont{TeX Gyre Termes Math}
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Serif CJK JP}
+\setCJKsansfont{Noto Sans CJK JP}
+
+% ------------------------------------------------------------------ 基本
+\usepackage[a4paper,top=28mm,bottom=30mm,left=24mm,right=24mm,headheight=14pt,headsep=7mm,footskip=12mm]{geometry}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{booktabs}
+\usepackage{colortbl}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,calc,backgrounds,fit,shadows}
+\usepackage{tocloft}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{listings}
+
+% ------------------------------------------------------------------ colors
+\renewcommand{\bibname}{参考文献}
+\renewcommand{\contentsname}{目次}
+\renewcommand{\listfigurename}{図目次}
+\renewcommand{\listtablename}{表目次}
+\definecolor{brand}{HTML}{0E3A53}
+\definecolor{accent}{HTML}{0C6E8C}
+\definecolor{lightbg}{HTML}{EEF4F6}
+\definecolor{rule}{HTML}{BFD0D8}
+\definecolor{warn}{HTML}{B23B1E}
+\definecolor{ok}{HTML}{1E7B4B}
+
+% ------------------------------------------------------------------ caption
+\captionsetup{font=small,labelfont={bf,color=brand},labelsep=endash,skip=6pt}
+\setlength{\abovecaptionskip}{8pt}
+\setlength{\belowcaptionskip}{10pt}
+
+% ------------------------------------------------------------------ titlesec（セクション系のみ。章頭は自作で日本語を扱う）
+\makeatletter
+\renewcommand{\@makechapterhead}[1]{%
+  \vspace*{28\p@}%
+  {\parindent \z@ \raggedright \normalfont
+    \ifnum \c@secnumdepth >\m@ne
+      \if@mainmatter
+        {\Large\bfseries\sffamily\color{brand}第\arabic{chapter}章}%
+        \par\nobreak
+        \vskip 8\p@
+        {\color{accent}\rule{0.6\textwidth}{1.5pt}}%
+        \par\nobreak
+        \vskip 16\p@
+      \fi
+    \fi
+    \interlinepenalty\@M
+    {\Huge\bfseries\sffamily #1\par\nobreak}
+    \vskip 34\p@
+  }}
+\renewcommand{\@makeschapterhead}[1]{%
+  \vspace*{28\p@}%
+  {\parindent \z@ \raggedright \normalfont
+    \interlinepenalty\@M
+    {\Huge\bfseries\sffamily\color{brand}#1\par\nobreak}
+    \vskip 10\p@
+    {\color{accent}\rule{0.6\textwidth}{1.5pt}}%
+    \vskip 24\p@
+  }}
+\makeatother
+\titleformat{\section}
+  {\large\bfseries\sffamily\color{brand}}{\thesection}{0.6em}{\large}
+\titlespacing*{\section}{0pt}{18pt}{8pt}
+\titleformat{\subsection}
+  {\normalsize\bfseries\sffamily\color{accent}}{\thesubsection}{0.6em}{}
+\titlespacing*{\subsection}{0pt}{12pt}{6pt}
+
+% ------------------------------------------------------------------ tocloft
+\setlength{\cftbeforesecskip}{10pt}
+\renewcommand{\cftchapfont}{\normalsize\bfseries\sffamily\color{brand}}
+\renewcommand{\cftchappagefont}{\sffamily\bfseries\color{brand}}
+\renewcommand{\cftsecfont}{\normalsize\color{brand}}
+\renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}}
+\renewcommand{\cfttoctitlefont}{\huge\bfseries\sffamily\color{brand}}
+\renewcommand{\cftfigdotsep}{\cftdotsep}
+\renewcommand{\cfttabdotsep}{\cftdotsep}
+\setcounter{tocdepth}{2}
+
+% ------------------------------------------------------------------ listings
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\ttfamily\bfseries\color{accent},
+  commentstyle=\itshape\color{gray},
+  stringstyle=\color{ok},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  frame=single,
+  rulecolor=\color{rule},
+  backgroundcolor=\color{lightbg},
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b
+}
+
+% ------------------------------------------------------------------ fancyhdr
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{brand}RANS ソルバー講義}
+\fancyhead[R]{\small\sffamily\color{accent}\leftmark}
+\fancyfoot[L]{\small\sffamily\color{brand}RANS\_Solver}
+\fancyfoot[C]{\small\sffamily\color{brand}p.\ \thepage\ /\ \pageref{LastPage}}
+\fancyfoot[R]{\small\sffamily\color{accent}\today}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\color{rule}\hrule width\headwidth height 0.4pt}
+\renewcommand{\footrulewidth}{0.3pt}
+\renewcommand{\footrule}{\color{rule}\hrule width\headwidth height 0.3pt\vskip 2pt}
+\renewcommand{\chaptermark}[1]{%
+  \markboth{第\arabic{chapter}章\ #1}{}}
+\renewcommand{\sectionmark}[1]{}
+
+% ------------------------------------------------------------------ hyperref
+\usepackage[colorlinks=true,
+            linkcolor=brand,
+            citecolor=accent,
+            urlcolor=accent,
+            bookmarks=false]{hyperref}
+\hypersetup{unicode=true}
+
+% ------------------------------------------------------------------ 特殊
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\file}[1]{\href{https://github.com/ryui1001/RANS_Solver/search?q=#1}{\texttt{#1}}}
+\newcommand{\codeline}[2]{\code{#1}~（#2行）}
+\newcommand{\refsec}[1]{\S\ref{#1}}
+\setlength{\parskip}{0.55em}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{2em}
+\hbadness=10000
+\vbadness=10000
+
+% ======================================================================
+\begin{document}
+
+% ------------------------------------------------------------------ 表紙
+\begin{titlepage}
+  \thispagestyle{empty}
+  \begin{tikzpicture}[remember picture,overlay]
+    \fill[brand] (current page.north west) rectangle ([yshift=-30mm]current page.north east);
+    \fill[accent] ([yshift=-30mm]current page.north west) rectangle ([yshift=-27.5mm]current page.north east);
+  \end{tikzpicture}
+  \vspace*{22mm}
+  \begin{center}
+    {\LARGE\sffamily\color{brand}\bfseries 連続方程式から検証まで\par}
+    \vspace{8mm}
+    {\Huge\sffamily\bfseries\color{brand}RANS ソルバー講義ノート\par}
+    \vspace{10mm}
+    {\large\sffamily\color{accent}有限体積法とモジュラー工場による\par}
+    {\large\sffamily\color{accent}圧縮性 RANS ソルバーの実装\par}
+    \vspace{18mm}
+    {\small\sffamily\color{brand}
+      立石敦 博士論文（2015）第4章の定式化に基づく\par}
+    {\small\sffamily\color{brand}
+      実装・理論の出典は本文の学術文献とコメントに明示\par}
+    \vfill
+    {\small\sffamily\color{brand}
+      RANS\_Solver \quad リポジトリ\par}
+    {\small\sffamily\color{brand}
+      \href{https://github.com/ryui1001/RANS_Solver}{github.com/ryui1001/RANS\_Solver}\par}
+    \vspace{6mm}
+    {\normalsize\sffamily\color{accent}2026年11月版\quad Stage S1--S5 実装完了・S6 検証中\par}
+  \end{center}
+\end{titlepage}
+
+% ------------------------------------------------------------------ 目次類（前書き）
+\tableofcontents
+\clearpage
+\listoffigures
+\clearpage
+\listoftables
+
+% ------------------------------------------------------------------ 本文
+\mainmatter
+
+\input{chapters/01_intro}
+\input{chapters/02_equations}
+\input{chapters/03_fvm}
+
+% 参考文献は番号なし章頭（番号なし・見出し・余白を本書の章頭と揃える）。ページは清算させず本文の流れで続ける。
+\makeatletter
+\renewenvironment{thebibliography}[1]
+  {%
+   \clearpage
+   \thispagestyle{plain}
+   \par\bigskip
+   {\parindent \z@ \raggedright \normalfont
+    \interlinepenalty\@M
+    {\Huge\bfseries\sffamily\color{brand}参考文献\par\nobreak}%
+    \vskip 10\p@
+    {\color{accent}\rule{0.6\textwidth}{1.5pt}}%
+    \vskip 24\p@
+   }%
+   \list{\@biblabel{\@arabic\c@enumiv}}%
+     {\settowidth\labelwidth{\@biblabel{#1}}%
+      \leftmargin\labelwidth
+      \advance\leftmargin\labelsep
+      \@openbib@code
+      \usecounter{enumiv}%
+      \let\p@enumiv\@empty
+      \renewcommand\theenumiv{\@arabic\c@enumiv}}%
+   \sloppy
+   \clubpenalty4000
+   \@clubpenalty \clubpenalty
+   \widowpenalty4000%
+   \sfcode`\.\@m}%
+  {\def\@noitemerr{\@latex@warning{Empty `thebibliography' environment}}%
+   \endlist}
+\makeatother
+
+% ------------------------------------------------------------------ 参考文献
+\phantomsection
+\addcontentsline{toc}{chapter}{参考文献}
+\bibliographystyle{plain}
+\bibliography{reference}
+
+\end{document}

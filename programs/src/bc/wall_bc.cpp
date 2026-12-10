@@ -80,23 +80,20 @@ double wall_derivative_g3(double phi_w, double phi1, double d1, double phi2,
 }
 
 std::vector<WallLineStencil> build_wall_stencils(const Mesh& mesh, const BoundaryPatch& patch) {
-  std::vector<std::vector<std::pair<long long, long long>>> adj(static_cast<std::size_t>(mesh.n_cells));
-  for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
-    const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    adj[static_cast<std::size_t>(f.owner)].push_back({fi, f.neighbour});
-    adj[static_cast<std::size_t>(f.neighbour)].push_back({fi, f.owner});
-  }
+  const MeshTopology& topo = mesh.topology();
   auto step_inward = [&](long long cell, const double n_out[3]) -> long long {
     long long best = -1;
     double best_dot = 0.9;
-    for (const auto& [fi, other] : adj[static_cast<std::size_t>(cell)]) {
-      const FaceGeom& g = mesh.faces[static_cast<std::size_t>(fi)];
-      const double sgn = (g.owner == cell) ? 1.0 : -1.0;
-      const double dot = sgn * (g.normal[0] * (-n_out[0]) + g.normal[1] * (-n_out[1]) +
-                                g.normal[2] * (-n_out[2]));
+    const std::size_t uc = static_cast<std::size_t>(cell);
+    for (std::size_t p = topo.cell_face_ptr[uc]; p < topo.cell_face_ptr[uc + 1]; ++p) {
+      const CellFaceEdge& e = topo.cell_face_edges[p];
+      if (e.other < 0 || e.is_periodic) continue;
+      const FaceGeom& g = mesh.faces[static_cast<std::size_t>(e.face)];
+      const double dot = e.sign * (g.normal[0] * (-n_out[0]) + g.normal[1] * (-n_out[1]) +
+                                   g.normal[2] * (-n_out[2]));
       if (dot > best_dot) {
         best_dot = dot;
-        best = other;
+        best = e.other;
       }
     }
     return best;
