@@ -589,13 +589,21 @@ __global__ void k_scale_du(int nc, int nv,
   du[idx] = col_scale[m] * x_hat[idx];
 }
 
-__global__ void k_trial_update(int n_dof, double alpha,
+__global__ void k_trial_update(int nc, int nv, double alpha, bool allow_neg_t0,
                                const double* __restrict__ U_base,
                                const double* __restrict__ du,
                                double* __restrict__ U_cand) {
   const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int n_dof = nc * nv;
   if (idx >= n_dof) return;
-  U_cand[idx] = U_base[idx] + alpha * du[idx];
+  double v = U_base[idx] + alpha * du[idx];
+  const int m = idx / nc;
+  if (m == 5 && !allow_neg_t0) {
+    // Enforce positivity floor on non-negative turbulence scalar (SST k >= 1e-12, SA nu_hat >= 0)
+    const double floor_val = (nv >= 7) ? 1.0e-12 : 0.0;
+    if (v < floor_val) v = floor_val;
+  }
+  U_cand[idx] = v;
 }
 
 __global__ void k_check_admissible(int nc, int nv, double gamma, double max_rel_change,
@@ -1385,7 +1393,8 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
         if (has_ptc_adm && ptc_alpha >= 0.999 && ptc_norm <= 1.15 * cur_norm && alpha < 0.25) {
           break;
         }
-        k_trial_update<<<grd_dof, blk>>>(n_dof_, alpha, d_U_, d_du_, d_U_cand_);
+        k_trial_update<<<grd_dof, blk>>>(nc_, nv_, alpha, cfg_.allow_negative_turb0,
+                                         d_U_, d_du_, d_U_cand_);
         if (check_admissible_on_device(d_U_, d_U_cand_)) {
           eval_coupled_on_device(d_U_cand_, d_R_cand_, /*compute_dt=*/true, rep.residual_ms);
           cand_norm = scaled_norm_on_device(d_R_cand_);
@@ -1411,7 +1420,8 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
 
     if (!accepted && has_ptc_adm) {
       alpha = ptc_alpha;
-      k_trial_update<<<grd_dof, blk>>>(n_dof_, alpha, d_U_, d_du_, d_U_cand_);
+      k_trial_update<<<grd_dof, blk>>>(nc_, nv_, alpha, cfg_.allow_negative_turb0,
+                                       d_U_, d_du_, d_U_cand_);
       eval_coupled_on_device(d_U_cand_, d_R_cand_, /*compute_dt=*/true, rep.residual_ms);
       cand_norm = scaled_norm_on_device(d_R_cand_);
       accepted = std::isfinite(cand_norm);

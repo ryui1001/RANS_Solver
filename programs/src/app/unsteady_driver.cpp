@@ -118,14 +118,14 @@ int run_gpu_unsteady(const Mesh& mesh, const IdealGas& gas, const WallDistanceFi
   std::ofstream hist_os;
   if (!uo.history_csv.empty()) {
     hist_os.open(uo.history_csv, step0 > 0 ? std::ios::app : std::ios::trunc);
-    if (step0 == 0) {
+    if (hist_os.tellp() == 0) {
       hist_os << "step,t,inner_steps,gmres_mv,res0,res_end,CL,CD,CDp,CDv,yplus_avg,gpu_ms\n";
     }
   }
   std::ofstream probe_os;
   if (!uo.probe_csv.empty() && !probe_cells.empty()) {
     probe_os.open(uo.probe_csv, step0 > 0 ? std::ios::app : std::ios::trunc);
-    if (step0 == 0) {
+    if (probe_os.tellp() == 0) {
       probe_os << "step,t";
       for (std::size_t i = 0; i < probe_cells.size(); ++i) {
         probe_os << ",p" << i << "_u,p" << i << "_v,p" << i << "_p,p" << i << "_cp";
