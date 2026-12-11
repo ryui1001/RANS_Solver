@@ -149,4 +149,47 @@ double UniformTimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const IdealGas
   return dt_global;
 }
 
+Bdf2TimeTerm::Bdf2TimeTerm(double pseudo_cfl, DualTimeCoeffs phys)
+    : pseudo_cfl_(pseudo_cfl), phys_(phys) {
+  if (!std::isfinite(pseudo_cfl_) || !(pseudo_cfl_ > 0.0)) {
+    throw SolverError(ErrCode::InvalidParameter, "Bdf2TimeTerm pseudo_cfl must be positive");
+  }
+}
+
+void Bdf2TimeTerm::set_history(const DualTimeCoeffs& phys, const StateField* u_n,
+                               const StateField* u_nm1) {
+  phys_ = phys;
+  u_n_ = u_n;
+  u_nm1_ = u_nm1;
+}
+
+double Bdf2TimeTerm::accumulate_rhs_and_diag(const Mesh& mesh, const IdealGas& gas,
+                                             const StateField& states,
+                                             ResidualWorkspace& ws) const {
+  SteadyLocalTimeTerm pseudo(pseudo_cfl_);
+  const double dt_min = pseudo.accumulate_rhs_and_diag(mesh, gas, states, ws);
+  if (!phys_.active() || u_n_ == nullptr) return dt_min;
+  const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
+  if (u_n_->size() != nc || (phys_.alpha2 != 0.0 && (u_nm1_ == nullptr || u_nm1_->size() != nc))) {
+    throw SolverError(ErrCode::CountMismatch, "Bdf2TimeTerm history state size mismatch");
+  }
+  const double inv_dt = 1.0 / phys_.dt_phys;
+  const double a0 = phys_.alpha0;
+  const double a1 = phys_.alpha1;
+  const double a2 = phys_.alpha2;
+  for (std::size_t c = 0; c < nc; ++c) {
+    const double fac = mesh.cell_volume[c] * inv_dt;
+    const Conservative& qc = states[c];
+    const Conservative& qn = (*u_n_)[c];
+    const Conservative qnm1 = (a2 != 0.0) ? (*u_nm1_)[c] : Conservative{0, 0, 0, 0, 0};
+    ws.residual[c].mass += fac * (a0 * qc.rho + a1 * qn.rho + a2 * qnm1.rho);
+    ws.residual[c].mx += fac * (a0 * qc.rho_u + a1 * qn.rho_u + a2 * qnm1.rho_u);
+    ws.residual[c].my += fac * (a0 * qc.rho_v + a1 * qn.rho_v + a2 * qnm1.rho_v);
+    ws.residual[c].mz += fac * (a0 * qc.rho_w + a1 * qn.rho_w + a2 * qnm1.rho_w);
+    ws.residual[c].energy += fac * (a0 * qc.rho_E + a1 * qn.rho_E + a2 * qnm1.rho_E);
+    ws.cell_diag_add[c] += fac * a0;
+  }
+  return dt_min;
+}
+
 }  // namespace rans

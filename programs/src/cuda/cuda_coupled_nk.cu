@@ -202,8 +202,60 @@ __device__ inline void scalar_face_coeff(int c, int nb, int f, double sign, int 
   off_val = fmin(mdot, 0.0) - diff;
 }
 
+__global__ void k_compute_dual_time_hist(int nc, int nv, double alpha1_over_dt,
+                                         double alpha2_over_dt, bool has_nm1,
+                                         bool turb_density_weighted,
+                                         const double* __restrict__ cell_vol,
+                                         const double* __restrict__ U_n,
+                                         const double* __restrict__ U_nm1,
+                                         double* __restrict__ hist_src) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int n_dof = nc * nv;
+  if (idx >= n_dof) return;
+  const int m = idx / nc;
+  const int c = idx - m * nc;
+  const double wn = (m >= 5 && turb_density_weighted) ? U_n[c] : 1.0;
+  double acc = alpha1_over_dt * wn * U_n[idx];
+  if (has_nm1 && U_nm1 != nullptr) {
+    const double wnm1 = (m >= 5 && turb_density_weighted) ? U_nm1[c] : 1.0;
+    acc += alpha2_over_dt * wnm1 * U_nm1[idx];
+  }
+  hist_src[idx] = cell_vol[c] * acc;
+}
+
+__global__ void k_add_dual_time_residual(int nc, int nv, double alpha0_over_dt,
+                                         bool turb_density_weighted,
+                                         const double* __restrict__ cell_vol,
+                                         const double* __restrict__ U,
+                                         const double* __restrict__ hist_src,
+                                         double* __restrict__ R) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int n_dof = nc * nv;
+  if (idx >= n_dof) return;
+  const int m = idx / nc;
+  const int c = idx - m * nc;
+  const double w = (m >= 5 && turb_density_weighted) ? U[c] : 1.0;
+  R[idx] += cell_vol[c] * alpha0_over_dt * w * U[idx] + hist_src[idx];
+}
+
+__global__ void k_add_dual_time_turb_only(int nc, int ns, double alpha0_over_dt,
+                                          bool turb_density_weighted,
+                                          const double* __restrict__ cell_vol,
+                                          const double* __restrict__ rho_base,
+                                          const double* __restrict__ phi_probe,
+                                          const double* __restrict__ hist_src_turb,
+                                          double* __restrict__ R_turb) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int n_tot = nc * ns;
+  if (idx >= n_tot) return;
+  const int s = idx / nc;
+  const int c = idx - s * nc;
+  const double w = turb_density_weighted ? rho_base[c] : 1.0;
+  R_turb[idx] += cell_vol[c] * alpha0_over_dt * w * phi_probe[idx] + hist_src_turb[idx];
+}
+
 __global__ void k_build_turb_line_sgs(
-    int nc, int s, int nnz_off, bool is_sst, double ptc_scale,
+    int nc, int s, int nnz_off, bool is_sst, double ptc_scale, double phys_diag,
     const double* __restrict__ cell_vol, const double* __restrict__ dt,
     const double* __restrict__ prim, const double* __restrict__ mu_mol,
     const double* __restrict__ phi_s, const double* __restrict__ lam,
@@ -220,7 +272,8 @@ __global__ void k_build_turb_line_sgs(
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= nc) return;
   const double vol = cell_vol[c];
-  double d = ptc_scale * (vol / fmax(dt[c], 1.0e-30));
+  const double w_phys = is_sst ? fmax(prim[0 * nc + c], 1.0e-12) : 1.0;
+  double d = ptc_scale * (vol / fmax(dt[c], 1.0e-30)) + phys_diag * vol * w_phys;
   if (lam != nullptr) {
     d += vol * fmax(lam[s * nc + c], 0.0);
   }
@@ -696,6 +749,41 @@ void CudaCoupledNewtonKrylovSolver::release() noexcept {
   dev_free(d_cell_row_scale_);
   dev_free(d_norm_work_);
   dev_free(d_admissible_);
+  dev_free(d_U_hist_n_);
+  dev_free(d_U_hist_nm1_);
+  dev_free(d_hist_src_);
+}
+
+void CudaCoupledNewtonKrylovSolver::prepare_dual_time_on_device(const DualTimeState* dual_time) {
+  if (dual_time == nullptr || !dual_time->coeffs.active() || dual_time->u_n == nullptr) {
+    dual_time_active_ = false;
+    dual_time_turb_density_weighted_ = false;
+    dual_time_alpha0_over_dt_ = 0.0;
+    return;
+  }
+  const std::size_t nd = static_cast<std::size_t>(n_dof_);
+  if (d_U_hist_n_ == nullptr) d_U_hist_n_ = dev_alloc<double>(nd);
+  if (d_U_hist_nm1_ == nullptr) d_U_hist_nm1_ = dev_alloc<double>(nd);
+  if (d_hist_src_ == nullptr) d_hist_src_ = dev_alloc<double>(nd);
+
+  upload_coupled_state(*dual_time->u_n, dual_time->turb_n, d_U_hist_n_);
+  const bool has_nm1 = (dual_time->u_nm1 != nullptr && dual_time->coeffs.alpha2 != 0.0);
+  if (has_nm1) {
+    upload_coupled_state(*dual_time->u_nm1, dual_time->turb_nm1, d_U_hist_nm1_);
+  }
+
+  dual_time_active_ = true;
+  dual_time_turb_density_weighted_ = dual_time->turb_density_weighted;
+  dual_time_alpha0_over_dt_ = dual_time->coeffs.alpha0 / dual_time->coeffs.dt_phys;
+  const double a1_dt = dual_time->coeffs.alpha1 / dual_time->coeffs.dt_phys;
+  const double a2_dt = dual_time->coeffs.alpha2 / dual_time->coeffs.dt_phys;
+
+  const int blk = 256;
+  const int grd = (n_dof_ + blk - 1) / blk;
+  k_compute_dual_time_hist<<<grd, blk>>>(nc_, nv_, a1_dt, a2_dt, has_nm1,
+                                         dual_time_turb_density_weighted_,
+                                         residual_.device_mesh().d_cell_vol, d_U_hist_n_,
+                                         d_U_hist_nm1_, d_hist_src_);
 }
 
 void CudaCoupledNewtonKrylovSolver::upload_coupled_state(const StateField& states,
@@ -750,13 +838,23 @@ void CudaCoupledNewtonKrylovSolver::eval_coupled_on_device(const double* d_U, do
                                        d_U + static_cast<std::size_t>(5) * nc_,
                                        d_R + static_cast<std::size_t>(5) * nc_);
   }
+  if (dual_time_active_) {
+    const int blk = 256;
+    const int grd = (n_dof_ + blk - 1) / blk;
+    k_add_dual_time_residual<<<grd, blk>>>(nc_, nv_, dual_time_alpha0_over_dt_,
+                                           dual_time_turb_density_weighted_,
+                                           residual_.device_mesh().d_cell_vol, d_U, d_hist_src_,
+                                           d_R);
+  }
   residual_ms_accum += elapsed_ms(t0);
 }
 
 void CudaCoupledNewtonKrylovSolver::evaluate_coupled(const StateField& states,
                                                      const TurbField* turb,
                                                      std::vector<Flux5>& mean_res_out,
-                                                     std::vector<double>* turb_res_soa_out) {
+                                                     std::vector<double>* turb_res_soa_out,
+                                                     const DualTimeState* dual_time) {
+  prepare_dual_time_on_device(dual_time);
   upload_coupled_state(states, turb, d_U_);
   double dummy_ms = 0.0;
   eval_coupled_on_device(d_U_, d_R0_, /*compute_dt=*/false, dummy_ms);
@@ -770,6 +868,7 @@ void CudaCoupledNewtonKrylovSolver::evaluate_coupled(const StateField& states,
                           count * sizeof(double), cudaMemcpyDeviceToHost),
                "download turb residual");
   }
+  dual_time_active_ = false;
 }
 
 void CudaCoupledNewtonKrylovSolver::compute_scaling_on_device(const double* d_U) {
@@ -836,15 +935,16 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
   if (!cfg_.use_preconditioner) return;
   const auto t0 = Clock::now();
   const double ptc_scale = residual_.config().cfl / std::max(cfl_cur, 1.0e-12);
+  const double phys_diag = dual_time_active_ ? dual_time_alpha0_over_dt_ : 0.0;
   const int blk = 256;
   const int grd_c = (nc_ + blk - 1) / blk;
   const auto& dm = residual_.device_mesh();
 
   if (cfg_.precond_mode == CoupledPrecondKind::Decoupled) {
-    // 1. Mean 5x5 FP32 Multicolor Line-SGS (exact 1st-order flux Jacobian)
+    // 1. Mean 5x5 FP64 Multicolor Line-SGS (exact 1st-order flux Jacobian + physical time diag)
     mean_precond_.build(residual_.d_prim(), residual_.d_mu_eff(), residual_.d_kappa_eff(),
                         residual_.d_dt(), ptc_scale, static_cast<int>(residual_.config().flux),
-                        residual_.config().enable_viscous);
+                        residual_.config().enable_viscous, phys_diag);
     // 2. Turbulence scalar wall-normal Line-SGS tridiagonal Jacobian (exact M-matrix)
     if (turb_ != nullptr && ns_ > 0) {
       const bool is_sst = (turb_->config().model == TurbModelKind::Sst);
@@ -852,7 +952,8 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
       for (int s = 0; s < ns_; ++s) {
         const double* phi_s = d_U + static_cast<std::size_t>(5 + s) * nc_;
         k_build_turb_line_sgs<<<grd_c, blk>>>(
-            nc_, s, std::max(nnz_off_, 1), is_sst, ptc_scale, dm.d_cell_vol, residual_.d_dt(),
+            nc_, s, std::max(nnz_off_, 1), is_sst, ptc_scale, is_sst ? 0.0 : phys_diag,
+            dm.d_cell_vol, residual_.d_dt(),
             residual_.d_prim(), residual_.d_mu_mol(), phi_s, is_sst ? nullptr : turb_->d_lam(),
             turb_->d_diff(),
             dm.d_y_minus_face, dm.d_y_minus_nb, dm.d_y_minus_sign,
@@ -873,6 +974,13 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
                                              residual_.d_grad_visc(),
                                              d_U_probe_ + static_cast<std::size_t>(5) * nc_,
                                              d_R_probe_ + static_cast<std::size_t>(5) * nc_);
+          if (dual_time_active_) {
+            k_add_dual_time_turb_only<<<(ns_ * nc_ + blk - 1) / blk, blk>>>(
+                nc_, ns_, dual_time_alpha0_over_dt_, dual_time_turb_density_weighted_,
+                dm.d_cell_vol, d_U, d_U_probe_ + static_cast<std::size_t>(5) * nc_,
+                d_hist_src_ + static_cast<std::size_t>(5) * nc_,
+                d_R_probe_ + static_cast<std::size_t>(5) * nc_);
+          }
           k_add_turb_fd_src_diag<<<grd_c, blk>>>(
               nc_, s, 1.0 / eps_s, d_R0 + static_cast<std::size_t>(5) * nc_,
               d_R_probe_ + static_cast<std::size_t>(5) * nc_, d_turb_diag_);
@@ -901,7 +1009,7 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
         nv_, turb_kind, sa_neg, sa_ft2, sst_log, residual_.d_prim(), residual_.d_mu_mol(),
         residual_.d_mu_eff(), residual_.d_kappa_eff(), residual_.d_grad_visc(), d_phi, d_tg,
         residual_.d_dt(), ptc_scale, static_cast<int>(residual_.config().flux),
-        residual_.config().enable_viscous);
+        residual_.config().enable_viscous, phys_diag);
     precond_ms_accum += elapsed_ms(t0);
   } else {
     // FullBlock: NV batched column perturbations on GPU
@@ -1196,10 +1304,12 @@ bool CudaCoupledNewtonKrylovSolver::check_admissible_on_device(const double* d_U
   return h_ok != 0;
 }
 
-CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbField* turb) {
+CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbField* turb,
+                                                     const DualTimeState* dual_time) {
   const auto t_total = Clock::now();
   CoupledNkReport rep{};
 
+  prepare_dual_time_on_device(dual_time);
   upload_coupled_state(states, turb, d_U_);
   eval_coupled_on_device(d_U_, d_R0_, /*compute_dt=*/true, rep.residual_ms);
   compute_scaling_on_device(d_U_);
@@ -1211,6 +1321,7 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
 
   if (rep.initial_residual <= cfg_.residual_tol) {
     rep.converged = true;
+    dual_time_active_ = false;
     rep.total_ms = elapsed_ms(t_total);
     return rep;
   }
@@ -1331,8 +1442,10 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
       }
       rep.final_cfl = cfl;
 
+      const double rel_tol =
+          (cfg_.inner_rel_tol > 0.0) ? cfg_.inner_rel_tol : cfg_.residual_tol;
       if (rep.final_residual <= cfg_.residual_tol ||
-          rep.final_residual <= cfg_.residual_tol * rep.initial_residual) {
+          rep.final_residual <= rel_tol * rep.initial_residual) {
         rep.converged = true;
         break;
       }
@@ -1351,6 +1464,7 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
 
   cuda_check(cudaDeviceSynchronize(), "coupled solve final sync");
   download_coupled_state(d_U_, states, turb);
+  dual_time_active_ = false;
   rep.total_ms = elapsed_ms(t_total);
   return rep;
 }

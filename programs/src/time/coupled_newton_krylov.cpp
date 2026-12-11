@@ -148,7 +148,8 @@ CoupledNewtonKrylovSolver::CoupledNewtonKrylovSolver(CoupledJfnkConfig cfg)
 
 CoupledJfnkReport CoupledNewtonKrylovSolver::solve(
     const Mesh& mesh, const IdealGas& gas, EquationSystem& eq,
-    StateField& states, ScalarTransport* transport, TurbField* turb) {
+    StateField& states, ScalarTransport* transport, TurbField* turb,
+    const DualTimeState* dual_time) {
   const int nv = cfg_.n_vars;
   const int n_turb = nv - 5;
   if (n_turb > 0 && (transport == nullptr || turb == nullptr ||
@@ -162,7 +163,31 @@ CoupledJfnkReport CoupledNewtonKrylovSolver::solve(
   prim_.resize(nc);
   mu_mol_buf_.assign(nc, 0.0);
 
-  // 統一残差評価器: u -> R(u) (長さ n_cells * NV)。
+  // Dual-Time Stepping (BDF1/BDF2) 履歴ソース項 S_hist = (V/dt)*(a1*q^n + a2*q^{n-1}) を事前構築。
+  const bool dts_active = (dual_time != nullptr && dual_time->coeffs.active());
+  const double dts_diag = dts_active ? dual_time->coeffs.diag_coeff() : 0.0;
+  const bool dts_turb_rho = dts_active && dual_time->turb_density_weighted;
+  std::vector<double> dts_hist_src;
+  if (dts_active) {
+    if (dual_time->u_n == nullptr || dual_time->u_n->size() != nc ||
+        (dual_time->coeffs.alpha2 != 0.0 &&
+         (dual_time->u_nm1 == nullptr || dual_time->u_nm1->size() != nc))) {
+      throw SolverError(ErrCode::CountMismatch, "DualTimeState mean history size mismatch");
+    }
+    if (n_turb > 0 && (dual_time->turb_n == nullptr ||
+                       (dual_time->coeffs.alpha2 != 0.0 && dual_time->turb_nm1 == nullptr))) {
+      throw SolverError(ErrCode::CountMismatch, "DualTimeState turb history missing");
+    }
+    std::vector<double> u_n_pack, u_nm1_pack;
+    pack_state(nv, mesh.n_cells, *dual_time->u_n, dual_time->turb_n, u_n_pack);
+    if (dual_time->coeffs.alpha2 != 0.0) {
+      pack_state(nv, mesh.n_cells, *dual_time->u_nm1, dual_time->turb_nm1, u_nm1_pack);
+    }
+    compute_dual_time_history_aos(nv, mesh.cell_volume, dual_time->coeffs, dts_turb_rho,
+                                  u_n_pack, u_nm1_pack, dts_hist_src);
+  }
+
+  // 統一残差評価器: u -> R*(u) (長さ n_cells * NV)。
   auto eval_residual = [&](std::span<const double> u, std::vector<double>& r_out,
                            bool update_dt) {
     unpack_state(nv, mesh.n_cells, u, states, turb);
@@ -194,6 +219,10 @@ CoupledJfnkReport CoupledNewtonKrylovSolver::solve(
           r_out[c * static_cast<std::size_t>(nv) + static_cast<std::size_t>(5 + s)] = r_s[c];
         }
       }
+    }
+    if (dts_active) {
+      add_dual_time_residual_aos(nv, mesh.cell_volume, dts_diag, dts_turb_rho, u, dts_hist_src,
+                                 r_out);
     }
   };
 
@@ -483,8 +512,9 @@ CoupledJfnkReport CoupledNewtonKrylovSolver::solve(
     }
     rep.final_cfl = cfl;
 
+    const double rel_tol = (cfg_.inner_rel_tol > 0.0) ? cfg_.inner_rel_tol : cfg_.residual_tol;
     if (rep.final_residual <= cfg_.residual_tol ||
-        rep.final_residual <= cfg_.residual_tol * rep.initial_residual) {
+        rep.final_residual <= rel_tol * rep.initial_residual) {
       rep.converged = true;
       break;
     }

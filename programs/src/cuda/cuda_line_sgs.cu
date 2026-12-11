@@ -372,7 +372,7 @@ __device__ inline void interior_jac_col_d(double gamma, double R, int flux_kind,
 }
 
 __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, bool enable_visc,
-                                 double diag_mult, double ptc_diag,
+                                 double diag_mult, double ptc_diag, double phys_diag,
                                  const int* __restrict__ cf_ptr, const int* __restrict__ cf_face,
                                  const double* __restrict__ cf_sign,
                                  const int* __restrict__ f_own, const int* __restrict__ f_nb,
@@ -407,7 +407,8 @@ __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, 
 
   double D[25];
   for (int q = 0; q < 25; ++q) D[q] = 0.0;
-  const double ptc_c = ptc_diag * cell_vol[c] / fmax(dt[c], 1.0e-30);
+  const double ptc_c =
+      ptc_diag * cell_vol[c] / fmax(dt[c], 1.0e-30) + phys_diag * cell_vol[c];
   for (int i = 0; i < 5; ++i) D[i * 5 + i] = ptc_c;
 
   const int pb = cf_ptr[c], pe = cf_ptr[c + 1];
@@ -856,6 +857,7 @@ template <int NV>
 __global__ void k_build_coupled_blocks_d(
     int nc, int turb_kind, bool sa_neg, bool sa_use_ft2, bool sst_use_log_omega,
     double gamma, double R, int flux_kind, bool enable_visc, double diag_mult, double ptc_diag,
+    double phys_diag,
     const int* __restrict__ cf_ptr, const int* __restrict__ cf_face,
     const double* __restrict__ cf_sign, const int* __restrict__ f_own,
     const int* __restrict__ f_nb, const double* __restrict__ f_nx,
@@ -911,7 +913,16 @@ __global__ void k_build_coupled_blocks_d(
   double D[NN];
   for (int q = 0; q < NN; ++q) D[q] = 0.0;
   const double ptc_c = ptc_diag * cell_vol[c] / fmax(dt[c], 1.0e-30);
-  for (int i = 0; i < NV; ++i) D[i * NV + i] = ptc_c;
+  const double phys_c = phys_diag * cell_vol[c];
+  for (int i = 0; i < 5; ++i) D[i * NV + i] = ptc_c + phys_c;
+  for (int s = 0; s < NS; ++s) {
+    if (turb_kind == 2) {
+      D[(5 + s) * NV + (5 + s)] = ptc_c + phys_c * rc;
+      D[(5 + s) * NV + 0] += phys_c * phic[s];
+    } else {
+      D[(5 + s) * NV + (5 + s)] = ptc_c + phys_c;
+    }
+  }
 
   // Cell-local turbulence source Jacobian (FD over U[0..4] and phi[0..NS-1])
   {
@@ -1334,11 +1345,12 @@ void CudaLineSgsPreconditioner::release() noexcept {
 
 void CudaLineSgsPreconditioner::build(const double* d_prim, const double* d_mu_eff,
                                       const double* d_kappa_eff, const double* d_dt,
-                                      double ptc_diag, int flux_kind, bool enable_visc) {
+                                      double ptc_diag, int flux_kind, bool enable_visc,
+                                      double phys_diag) {
   ensure_nv(5);
   const int nc = dmesh_.n_cells;
   k_build_blocks_d<<<grid_for(nc), kBlock>>>(
-      nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult, ptc_diag, dmesh_.d_cf_ptr,
+      nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult, ptc_diag, phys_diag, dmesh_.d_cf_ptr,
       dmesh_.d_cf_face, dmesh_.d_cf_sign, dmesh_.d_face_owner, dmesh_.d_face_neighbour,
       dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
       dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour, dmesh_.d_cell_vol, d_prim, d_mu_eff,
@@ -1375,9 +1387,9 @@ void CudaLineSgsPreconditioner::build_coupled(
     const double* d_prim, const double* d_mu_mol, const double* d_mu_eff,
     const double* d_kappa_eff, const double* d_grad_visc, const double* d_phi,
     const double* d_turb_grad_phi, const double* d_dt, double ptc_diag, int flux_kind,
-    bool enable_visc) {
+    bool enable_visc, double phys_diag) {
   if (nv <= 5 || turb_kind == 0) {
-    build(d_prim, d_mu_eff, d_kappa_eff, d_dt, ptc_diag, flux_kind, enable_visc);
+    build(d_prim, d_mu_eff, d_kappa_eff, d_dt, ptc_diag, flux_kind, enable_visc, phys_diag);
     return;
   }
   ensure_nv(nv);
@@ -1385,7 +1397,7 @@ void CudaLineSgsPreconditioner::build_coupled(
   auto dispatch_build = [&]<int NV>() {
     k_build_coupled_blocks_d<NV><<<grid_for(nc), kBlock>>>(
         nc, turb_kind, sa_neg, sa_use_ft2, sst_use_log_omega, gamma_, R_, flux_kind, enable_visc,
-        cfg_.diag_mult, ptc_diag, dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
+        cfg_.diag_mult, ptc_diag, phys_diag, dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
         dmesh_.d_face_owner, dmesh_.d_face_neighbour, dmesh_.d_face_nx, dmesh_.d_face_ny,
         dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour,
         dmesh_.d_cell_vol, dmesh_.d_wall_dist, d_prim, d_mu_mol, d_mu_eff, d_kappa_eff,

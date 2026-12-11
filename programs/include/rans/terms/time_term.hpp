@@ -15,6 +15,7 @@
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
 #include "rans/mesh/mesh.hpp"
+#include "rans/time/dual_time.hpp"
 
 namespace rans {
 
@@ -59,6 +60,28 @@ class UniformTimeTerm final : public TimeTerm {
  private:
   double cfl_;
   double fixed_dt_;
+};
+
+class Bdf2TimeTerm final : public TimeTerm {
+ public:
+  explicit Bdf2TimeTerm(double pseudo_cfl = 10.0, DualTimeCoeffs phys = {});
+
+  bool is_local_time() const override { return true; }
+  double pseudo_cfl() const { return pseudo_cfl_; }
+  const DualTimeCoeffs& phys_coeffs() const { return phys_; }
+
+  void set_history(const DualTimeCoeffs& phys, const StateField* u_n,
+                   const StateField* u_nm1 = nullptr);
+
+  double accumulate_rhs_and_diag(
+      const Mesh& mesh, const IdealGas& gas, const StateField& states,
+      ResidualWorkspace& ws) const override;
+
+ private:
+  double pseudo_cfl_;
+  DualTimeCoeffs phys_;
+  const StateField* u_n_ = nullptr;
+  const StateField* u_nm1_ = nullptr;
 };
 
 }  // namespace rans

@@ -21,6 +21,7 @@
 #include "rans/cuda/cuda_line_sgs.hpp"
 #include "rans/cuda/cuda_residual.hpp"
 #include "rans/cuda/cuda_turb_transport.hpp"
+#include "rans/time/dual_time.hpp"
 #include "rans/turb/turb_field.hpp"
 
 namespace rans::cuda {
@@ -42,6 +43,8 @@ struct CoupledNkConfig {
   double fd_eps = 1.0e-7;
   int max_steps = 40;
   double residual_tol = 1.0e-8;
+  // Optional relative tolerance for dual-time inner iterations (<= 0 falls back to residual_tol).
+  double inner_rel_tol = 0.0;
   int max_line_search = 10;
   double ptc_nonmonotone_ratio = 2.0;
   bool allow_negative_turb0 = false;
@@ -86,14 +89,17 @@ class CudaCoupledNewtonKrylovSolver {
   // turb_res_soa_out (if non-null) receives ns * nc entries in SoA order [s * nc + c].
   void evaluate_coupled(const StateField& states, const TurbField* turb,
                         std::vector<Flux5>& mean_res_out,
-                        std::vector<double>* turb_res_soa_out = nullptr);
+                        std::vector<double>* turb_res_soa_out = nullptr,
+                        const DualTimeState* dual_time = nullptr);
 
-  // Full GPU-resident coupled JFNK solve for NV = 5 / 6 / 7.
-  CoupledNkReport solve(StateField& states, TurbField* turb = nullptr);
+  // Full GPU-resident coupled JFNK solve for NV = 5 / 6 / 7 (steady or BDF1/BDF2 dual-time).
+  CoupledNkReport solve(StateField& states, TurbField* turb = nullptr,
+                        const DualTimeState* dual_time = nullptr);
 
  private:
   void allocate();
   void release() noexcept;
+  void prepare_dual_time_on_device(const DualTimeState* dual_time);
 
   void upload_coupled_state(const StateField& states, const TurbField* turb, double* d_U) const;
   void download_coupled_state(const double* d_U, StateField& states, TurbField* turb) const;
@@ -164,6 +170,14 @@ class CudaCoupledNewtonKrylovSolver {
   double* d_cell_row_scale_ = nullptr;  // nc_ (geometric/diagonal row equilibration S_r)
   double* d_norm_work_ = nullptr;       // 7 (per-var squared norm reduction)
   int* d_admissible_ = nullptr;    // 1
+
+  // Dual-time stepping (BDF1 / BDF2) GPU-resident state (allocated lazily on first unsteady use)
+  bool dual_time_active_ = false;
+  bool dual_time_turb_density_weighted_ = false;
+  double dual_time_alpha0_over_dt_ = 0.0;
+  double* d_U_hist_n_ = nullptr;    // n_dof_
+  double* d_U_hist_nm1_ = nullptr;  // n_dof_
+  double* d_hist_src_ = nullptr;    // n_dof_
 };
 
 }  // namespace rans::cuda

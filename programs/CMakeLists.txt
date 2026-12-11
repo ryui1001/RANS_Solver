@@ -236,6 +236,11 @@ if(RANS_ENABLE_CUDA)
   add_test(NAME cuda_3d_gate COMMAND cuda_3d_gate)
   set_tests_properties(cuda_3d_gate PROPERTIES LABELS "gate;cuda")
 
+  add_executable(urans_bdf2_mms_verification tests/verification/urans_bdf2_mms_verification.cpp)
+  target_link_libraries(urans_bdf2_mms_verification PRIVATE rans_cuda_lib)
+  add_test(NAME urans_bdf2_mms_verification COMMAND urans_bdf2_mms_verification)
+  set_tests_properties(urans_bdf2_mms_verification PROPERTIES LABELS "verification;cuda")
+
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
     src/app/cgns_rans_driver.cpp)

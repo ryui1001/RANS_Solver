@@ -21,6 +21,7 @@
 #include "rans/core/workspace.hpp"
 #include "rans/mesh/mesh.hpp"
 #include "rans/solver/equation_system.hpp"
+#include "rans/time/dual_time.hpp"
 #include "rans/time/gmres_solver.hpp"
 #include "rans/time/line_sgs_preconditioner.hpp"
 #include "rans/turb/scalar_transport.hpp"
@@ -45,6 +46,7 @@ struct CoupledJfnkConfig {
   double fd_eps = 1.0e-7;        // JFNK 方向微分刻み
   int max_steps = 40;
   double residual_tol = 1.0e-8;
+  double inner_rel_tol = 0.0;    // >0 のとき initial_residual * inner_rel_tol で内部反復を終了
   int max_line_search = 10;
   bool allow_negative_turb0 = false;  // SA-neg では true, SST k では false
   bool allow_negative_turb1 = true;   // SST ln(ω) では true, 生 ω では false
@@ -68,10 +70,12 @@ class CoupledNewtonKrylovSolver {
 
   // NV=5 (層流) または NV=6/7 (SA-neg / SST k-ln(ω)) の完全連成 JFNK 求解を実行する。
   // NV > 5 のときは transport と turb が非 null かつ turb->n_scalars() == NV - 5。
+  // dual_time != nullptr かつ coeffs.active() のときは BDF1/BDF2 物理時間項を付加する。
   CoupledJfnkReport solve(const Mesh& mesh, const IdealGas& gas,
                           EquationSystem& eq, StateField& states,
                           ScalarTransport* transport = nullptr,
-                          TurbField* turb = nullptr);
+                          TurbField* turb = nullptr,
+                          const DualTimeState* dual_time = nullptr);
 
   const CoupledJfnkConfig& config() const { return cfg_; }
 
