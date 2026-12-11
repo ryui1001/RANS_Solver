@@ -128,6 +128,7 @@ class CudaCoupledNewtonKrylovSolver {
   int nv_ = 5;
   int n_dof_ = 0;
   int basis_vecs_ = 0;
+  int nnz_off_ = 0;
 
   double col_scale_[7] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
   double row_scale_[7] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
@@ -152,6 +153,8 @@ class CudaCoupledNewtonKrylovSolver {
   double* d_turb_diag_ = nullptr;  // ns_ * nc_ (Decoupled Line-SGS)
   double* d_turb_lower_ = nullptr; // ns_ * nc_
   double* d_turb_upper_ = nullptr; // ns_ * nc_
+  double* d_turb_off_ = nullptr;   // ns_ * nnz_off_
+  double* d_turb_x_ = nullptr;     // ns_ * nc_
   double* d_turb_work_ = nullptr;  // 2 * nc_ (Thomas c', d' scratch)
   double* d_full_blk_ = nullptr;   // nv_ * nv_ * nc_ (FullBlock)
   double* d_col_scale_ = nullptr;  // 7

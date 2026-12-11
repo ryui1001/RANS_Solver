@@ -161,7 +161,7 @@ __device__ inline void scalar_face_coeff(int c, int nb, int f, double sign, int 
 }
 
 __global__ void k_build_turb_line_sgs(
-    int nc, int s, bool is_sst, double ptc_scale,
+    int nc, int s, int nnz_off, bool is_sst, double ptc_scale,
     const double* __restrict__ cell_vol, const double* __restrict__ dt,
     const double* __restrict__ prim, const double* __restrict__ mu_mol,
     const double* __restrict__ phi_s, const double* __restrict__ lam,
@@ -173,7 +173,8 @@ __global__ void k_build_turb_line_sgs(
     const double* __restrict__ f_nx, const double* __restrict__ f_ny,
     const double* __restrict__ f_nz, const double* __restrict__ f_area,
     const double* __restrict__ f_do, const double* __restrict__ f_dn,
-    double* __restrict__ diag_out, double* __restrict__ lower_out, double* __restrict__ upper_out) {
+    double* __restrict__ diag_out, double* __restrict__ lower_out,
+    double* __restrict__ upper_out, double* __restrict__ off_out) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= nc) return;
   const double vol = cell_vol[c];
@@ -201,11 +202,15 @@ __global__ void k_build_turb_line_sgs(
   const int o0 = off_ptr[c], o1 = off_ptr[c + 1];
   for (int k = o0; k < o1; ++k) {
     const int nb = off_nb[k];
-    if (nb < 0) continue;
+    if (nb < 0) {
+      off_out[static_cast<std::size_t>(s) * nnz_off + k] = 0.0;
+      continue;
+    }
     double da = 0.0, ov = 0.0;
     scalar_face_coeff(c, nb, off_face[k], off_sign[k], nc, s, is_sst, f_nx, f_ny, f_nz, f_area,
                       f_do, f_dn, prim, mu_mol, phi_s, diff_cell, da, ov);
     d += da;
+    off_out[static_cast<std::size_t>(s) * nnz_off + k] = ov;
   }
   diag_out[s * nc + c] = fmax(d, 1.0e-30);
   lower_out[s * nc + c] = lo;
@@ -256,53 +261,76 @@ __global__ void k_turb_bnd_diag(int n_bf, int nc, int s, bool is_sst,
   atomicAdd(&diag_out[s * nc + c], add);
 }
 
-__global__ void k_turb_line_thomas(int n_lines, int nc, int s,
-                                   const int* __restrict__ line_ptr,
-                                   const int* __restrict__ line_cells,
-                                   const double* __restrict__ diag_s,
-                                   const double* __restrict__ lower_s,
-                                   const double* __restrict__ upper_s,
-                                   const double* __restrict__ r_hat,
-                                   const double* __restrict__ row_scale,
-                                   const double* __restrict__ col_scale,
-                                   double* __restrict__ work_cp,
-                                   double* __restrict__ work_dp,
-                                   double* __restrict__ z_hat) {
-  const int li = blockIdx.x * blockDim.x + threadIdx.x;
-  if (li >= n_lines) return;
+__global__ void k_turb_line_sgs_color(int c_beg, int c_end, int nc, int s,
+                                      const int* __restrict__ color_lines,
+                                      const int* __restrict__ line_ptr,
+                                      const int* __restrict__ line_cells,
+                                      const int* __restrict__ off_ptr,
+                                      const int* __restrict__ off_nb,
+                                      const double* __restrict__ diag_s,
+                                      const double* __restrict__ lower_s,
+                                      const double* __restrict__ upper_s,
+                                      const double* __restrict__ off_s,
+                                      const double* __restrict__ r_hat,
+                                      const double* __restrict__ row_scale,
+                                      double* __restrict__ work_cp,
+                                      double* __restrict__ work_dp,
+                                      double* __restrict__ turb_x_s) {
+  const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+  const int idx = c_beg + tid;
+  if (idx >= c_end) return;
+  const int li = color_lines[idx];
   const int p0 = line_ptr[li];
   const int p1 = line_ptr[li + 1];
   if (p0 >= p1) return;
   const int m = 5 + s;
   const double inv_rs = 1.0 / row_scale[m];
-  const double inv_cs = 1.0 / col_scale[m];
 
-  // Forward sweep along wall-normal line
+  // Forward sweep along wall-normal line with cross-line Gauss-Seidel RHS
   int c0 = line_cells[p0];
   double d0 = fmax(diag_s[c0], 1.0e-30);
   double b0 = r_hat[m * nc + c0] * inv_rs;
+  for (int k = off_ptr[c0]; k < off_ptr[c0 + 1]; ++k) {
+    const int nb = off_nb[k];
+    if (nb >= 0) b0 -= off_s[k] * turb_x_s[nb];
+  }
   work_cp[c0] = upper_s[c0] / d0;
   work_dp[c0] = b0 / d0;
 
   for (int p = p0 + 1; p < p1; ++p) {
     const int c = line_cells[p];
     const int cm = line_cells[p - 1];
+    double rhs = r_hat[m * nc + c] * inv_rs;
+    for (int k = off_ptr[c]; k < off_ptr[c + 1]; ++k) {
+      const int nb = off_nb[k];
+      if (nb >= 0) rhs -= off_s[k] * turb_x_s[nb];
+    }
     const double a = lower_s[c];
     const double denom = diag_s[c] - a * work_cp[cm];
     const double inv_den = (fabs(denom) > 1.0e-30) ? (1.0 / denom) : (1.0 / fmax(diag_s[c], 1.0e-30));
     work_cp[c] = upper_s[c] * inv_den;
-    work_dp[c] = (r_hat[m * nc + c] * inv_rs - a * work_dp[cm]) * inv_den;
+    work_dp[c] = (rhs - a * work_dp[cm]) * inv_den;
   }
 
   // Backward substitution
   int clast = line_cells[p1 - 1];
   double x_next = work_dp[clast];
-  z_hat[m * nc + clast] = x_next * inv_cs;
+  turb_x_s[clast] = x_next;
   for (int p = p1 - 2; p >= p0; --p) {
     const int c = line_cells[p];
     x_next = work_dp[c] - work_cp[c] * x_next;
-    z_hat[m * nc + c] = x_next * inv_cs;
+    turb_x_s[c] = x_next;
   }
+}
+
+__global__ void k_scale_turb_out(int nc, int s,
+                                 const double* __restrict__ turb_x_s,
+                                 const double* __restrict__ col_scale,
+                                 double* __restrict__ z_hat) {
+  const int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= nc) return;
+  const int m = 5 + s;
+  z_hat[m * nc + c] = turb_x_s[c] / col_scale[m];
 }
 
 __global__ void k_fill_full_block_col(int nc, int nv, int j, double inv_eps, double ptc_scale,
@@ -549,9 +577,17 @@ void CudaCoupledNewtonKrylovSolver::allocate() {
   d_mean_rhs_ = dev_alloc<double>(5 * nc);
   d_mean_out_ = dev_alloc<double>(5 * nc);
   if (ns_ > 0) {
+    const auto& dm = residual_.device_mesh();
+    nnz_off_ = 0;
+    if (dm.d_off_ptr != nullptr && nc_ > 0) {
+      cuda_check(cudaMemcpy(&nnz_off_, dm.d_off_ptr + nc_, sizeof(int), cudaMemcpyDeviceToHost),
+                 "read nnz_off");
+    }
     d_turb_diag_ = dev_alloc<double>(static_cast<std::size_t>(ns_) * nc);
     d_turb_lower_ = dev_alloc<double>(static_cast<std::size_t>(ns_) * nc);
     d_turb_upper_ = dev_alloc<double>(static_cast<std::size_t>(ns_) * nc);
+    d_turb_off_ = dev_alloc<double>(static_cast<std::size_t>(ns_) * std::max(nnz_off_, 1));
+    d_turb_x_ = dev_alloc<double>(static_cast<std::size_t>(ns_) * nc);
     d_turb_work_ = dev_alloc<double>(2 * nc);
   }
   if (cfg_.precond_mode == CoupledPrecondKind::FullBlock) {
@@ -580,6 +616,8 @@ void CudaCoupledNewtonKrylovSolver::release() noexcept {
   dev_free(d_turb_diag_);
   dev_free(d_turb_lower_);
   dev_free(d_turb_upper_);
+  dev_free(d_turb_off_);
+  dev_free(d_turb_x_);
   dev_free(d_turb_work_);
   dev_free(d_full_blk_);
   dev_free(d_col_scale_);
@@ -726,13 +764,14 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
       for (int s = 0; s < ns_; ++s) {
         const double* phi_s = d_U + static_cast<std::size_t>(5 + s) * nc_;
         k_build_turb_line_sgs<<<grd_c, blk>>>(
-            nc_, s, is_sst, ptc_scale, dm.d_cell_vol, residual_.d_dt(), residual_.d_prim(),
-            residual_.d_mu_mol(), phi_s, is_sst ? nullptr : turb_->d_lam(), turb_->d_diff(),
+            nc_, s, std::max(nnz_off_, 1), is_sst, ptc_scale, dm.d_cell_vol, residual_.d_dt(),
+            residual_.d_prim(), residual_.d_mu_mol(), phi_s, is_sst ? nullptr : turb_->d_lam(),
+            turb_->d_diff(),
             dm.d_y_minus_face, dm.d_y_minus_nb, dm.d_y_minus_sign,
             dm.d_y_plus_face, dm.d_y_plus_nb, dm.d_y_plus_sign,
             dm.d_off_ptr, dm.d_off_face, dm.d_off_nb, dm.d_off_sign,
             dm.d_face_nx, dm.d_face_ny, dm.d_face_nz, dm.d_face_area, dm.d_face_d_owner,
-            dm.d_face_d_neighbour, d_turb_diag_, d_turb_lower_, d_turb_upper_);
+            dm.d_face_d_neighbour, d_turb_diag_, d_turb_lower_, d_turb_upper_, d_turb_off_);
         if (is_sst) {
           const double eps_s = cfg_.fd_eps * col_scale_[5 + s];
           cuda_check(cudaMemcpy(d_U_probe_ + static_cast<std::size_t>(5) * nc_,
@@ -807,14 +846,35 @@ void CudaCoupledNewtonKrylovSolver::apply_precond_on_device(const double* d_r_ha
                                                           d_col_scale_, d_z_hat);
     if (ns_ > 0) {
       const auto& dm = residual_.device_mesh();
-      const int grd_l = (dm.n_lines + blk - 1) / blk;
+      const int n_colors = dm.n_line_colors;
+      const int grd_c = (nc_ + blk - 1) / blk;
+      cuda_check(cudaMemset(d_turb_x_, 0, static_cast<std::size_t>(ns_) * nc_ * sizeof(double)),
+                 "zero turb_x");
       for (int s = 0; s < ns_; ++s) {
         const std::size_t off = static_cast<std::size_t>(s) * nc_;
-        k_turb_line_thomas<<<grd_l, blk>>>(
-            dm.n_lines, nc_, s, dm.d_line_ptr, dm.d_line_cells,
-            d_turb_diag_ + off, d_turb_lower_ + off, d_turb_upper_ + off,
-            d_r_hat, d_row_scale_, d_col_scale_,
-            d_turb_work_, d_turb_work_ + nc_, d_z_hat);
+        const std::size_t off_nz = static_cast<std::size_t>(s) * std::max(nnz_off_, 1);
+        double* x_s = d_turb_x_ + off;
+        for (int sweep = 0; sweep < 2; ++sweep) {
+          for (int col = 0; col < n_colors; ++col) {
+            const int cb = dm.h_color_ptr[col], ce = dm.h_color_ptr[col + 1];
+            if (ce <= cb) continue;
+            k_turb_line_sgs_color<<<(ce - cb + blk - 1) / blk, blk>>>(
+                cb, ce, nc_, s, dm.d_color_lines, dm.d_line_ptr, dm.d_line_cells,
+                dm.d_off_ptr, dm.d_off_nb, d_turb_diag_ + off, d_turb_lower_ + off,
+                d_turb_upper_ + off, d_turb_off_ + off_nz, d_r_hat, d_row_scale_,
+                d_turb_work_, d_turb_work_ + nc_, x_s);
+          }
+          for (int col = n_colors - 1; col >= 0; --col) {
+            const int cb = dm.h_color_ptr[col], ce = dm.h_color_ptr[col + 1];
+            if (ce <= cb) continue;
+            k_turb_line_sgs_color<<<(ce - cb + blk - 1) / blk, blk>>>(
+                cb, ce, nc_, s, dm.d_color_lines, dm.d_line_ptr, dm.d_line_cells,
+                dm.d_off_ptr, dm.d_off_nb, d_turb_diag_ + off, d_turb_lower_ + off,
+                d_turb_upper_ + off, d_turb_off_ + off_nz, d_r_hat, d_row_scale_,
+                d_turb_work_, d_turb_work_ + nc_, x_s);
+          }
+        }
+        k_scale_turb_out<<<grd_c, blk>>>(nc_, s, x_s, d_col_scale_, d_z_hat);
       }
     }
   } else {
@@ -1044,7 +1104,24 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
   const int blk = 256;
   const int grd_dof = (n_dof_ + blk - 1) / blk;
 
+  const double inv_sqrt_nc = 1.0 / std::sqrt(static_cast<double>(nc_));
   for (int step = 0; step < cfg_.max_steps; ++step) {
+    // Refresh Chisholm-Zingg scaling if turbulence amplitude shifts by >4x (e.g. ignition)
+    if (ns_ > 0 && step > 0) {
+      bool need_rescale = false;
+      for (int m = 5; m < nv_; ++m) {
+        double nrm = 0.0;
+        cublas_check(cublasDnrm2(h, nc_, d_U_ + static_cast<std::size_t>(m) * nc_, 1, &nrm),
+                     "rescale check");
+        const double rms = std::max(nrm * inv_sqrt_nc, 1.0e-6);
+        if (rms > 4.0 * col_scale_[m] || rms < 0.25 * col_scale_[m]) {
+          need_rescale = true;
+        }
+      }
+      if (need_rescale) {
+        compute_scaling_on_device(d_U_);
+      }
+    }
     const double ptc_scale = residual_.config().cfl / std::max(cfl, 1.0e-12);
 
     build_precond_on_device(d_U_, d_R0_, cfl, rep.residual_ms, rep.precond_ms);
