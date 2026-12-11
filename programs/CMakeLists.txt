@@ -241,6 +241,11 @@ if(RANS_ENABLE_CUDA)
   add_test(NAME urans_bdf2_mms_verification COMMAND urans_bdf2_mms_verification)
   set_tests_properties(urans_bdf2_mms_verification PROPERTIES LABELS "verification;cuda")
 
+  add_executable(urans_vortex_verification tests/verification/urans_vortex_verification.cpp)
+  target_link_libraries(urans_vortex_verification PRIVATE rans_cuda_lib)
+  add_test(NAME urans_vortex_verification COMMAND urans_vortex_verification)
+  set_tests_properties(urans_vortex_verification PROPERTIES LABELS "verification;cuda")
+
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
     src/app/cgns_rans_driver.cpp
