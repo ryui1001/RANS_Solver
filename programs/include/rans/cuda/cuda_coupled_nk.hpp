@@ -50,6 +50,7 @@ struct CoupledNkConfig {
   int gmres_reorth = 2;
   double gmres_tol = 1.0e-2;
   bool use_preconditioner = true;
+  bool cell_row_scaling = true;
   bool trace = false;
 };
 
@@ -113,7 +114,7 @@ class CudaCoupledNewtonKrylovSolver {
   int solve_gmres_on_device(const double* d_U, const double* d_R0, const double* d_b_hat,
                             double* d_x_hat, double ptc_scale, double u_scaled_norm,
                             double& residual_ms_accum, double& precond_ms_accum,
-                            double& gmres_ms_accum);
+                            double& gmres_ms_accum, double& rel_res_out);
 
   bool check_admissible_on_device(const double* d_U_base, const double* d_U_cand) const;
 
@@ -159,6 +160,8 @@ class CudaCoupledNewtonKrylovSolver {
   double* d_full_blk_ = nullptr;   // nv_ * nv_ * nc_ (FullBlock)
   double* d_col_scale_ = nullptr;  // 7
   double* d_row_scale_ = nullptr;  // 7
+  double* d_cell_row_scale_ = nullptr;  // nc_ (geometric/diagonal row equilibration S_r)
+  double* d_norm_work_ = nullptr;       // 7 (per-var squared norm reduction)
   int* d_admissible_ = nullptr;    // 1
 };
 

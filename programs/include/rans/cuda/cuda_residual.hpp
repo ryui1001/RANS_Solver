@@ -46,6 +46,7 @@ struct ResidualConfig {
   double muscl_kappa = 1.0 / 3.0;
   LimiterKind limiter = LimiterKind::Venkatakrishnan;
   double vk_k = 5.0;
+  bool vk_scale_invariant = false;
   bool bnd_grad_extrap = true;
   bool enable_viscous = true;
   ViscosityKind visc_kind = ViscosityKind::Sutherland;
@@ -115,6 +116,8 @@ class CudaResidualEvaluator {
   double* d_grad_visc_ = nullptr;   // 12 * nc: (u,v,w,T) * 3 dirs * nc
   double* d_gn_buf_ = nullptr;      // 5 * n_bnd_grad_corrs
   double* d_phi_ = nullptr;         // 5 * nc
+  double* d_vk_scale2_ = nullptr;   // 5 (variable reference scale^2 for scale-invariant Venkatakrishnan)
+  double inv_total_vol_ = 1.0;      // 1 / sum(cell_vol) for dimensionless (h / L_dom)^3
   double* d_mu_mol_ = nullptr;      // nc
   double* d_mu_eff_ = nullptr;      // nc
   double* d_kappa_eff_ = nullptr;   // nc

@@ -87,9 +87,9 @@ struct Opts3d {
   double cfl0 = 10.0;
   double cfl_max = 1e8;
   int gmres_iter = 60;
-  double gmres_tol = 1e-2;
+  double gmres_tol = 5e-2;
   int sweeps = 2;
-  double venkat_k = 5.0;
+  double venkat_k = 0.3;
   bool trace = false;
   std::map<std::string, std::string> bc_overrides;
   std::vector<std::array<double, 3>> probes;
@@ -293,6 +293,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
   rcfg.limiter = (o.recon_mode == "muscl2_nolim") ? cuda::LimiterKind::None
                                                   : cuda::LimiterKind::Venkatakrishnan;
   rcfg.vk_k = o.venkat_k;
+  rcfg.vk_scale_invariant = true;
   rcfg.flux = (o.flux_mode == "slau2") ? cuda::FluxKind::Slau2 : cuda::FluxKind::Slau;
   rcfg.enable_viscous = true;
   rcfg.visc_kind = cuda::ViscosityKind::Sutherland;

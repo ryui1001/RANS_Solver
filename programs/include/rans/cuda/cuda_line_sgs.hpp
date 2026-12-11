@@ -31,9 +31,10 @@ class CudaLineSgsPreconditioner {
   CudaLineSgsPreconditioner(const CudaLineSgsPreconditioner&) = delete;
   CudaLineSgsPreconditioner& operator=(const CudaLineSgsPreconditioner&) = delete;
 
-  // Build 5x5 diagonal/off-diagonal blocks and factorize each line's Block-Thomas LU in FP32.
+  // Build 5x5 diagonal/off-diagonal blocks (exact 1st-order flux Jacobian) and factorize each
+  // line's Block-Thomas LU in FP32.
   void build(const double* d_prim, const double* d_mu_eff, const double* d_kappa_eff,
-             const double* d_dt, double ptc_diag);
+             const double* d_dt, double ptc_diag, int flux_kind = 0, bool enable_visc = true);
 
   // Solve M * z = r completely on GPU (inputs/outputs are FP64 SoA 5*nc, internal math FP32).
   void apply(const double* d_rhs_fp64, double* d_sol_fp64);
@@ -47,15 +48,14 @@ class CudaLineSgsPreconditioner {
   double R_ = 287.058;
   LineSgsConfig cfg_;
 
-  // FP32 5x5 block matrices (25 floats per cell / per off-line edge)
-  float* d_B_inv_ = nullptr;   // 25 * nc (inverted Block-Thomas pivot D_p^{-1})
-  float* d_K_ = nullptr;       // 25 * nc (L_j * D_{j-1}^{-1} multiplier along line)
-  float* d_U_ = nullptr;       // 25 * nc (upper tridiagonal block along line)
-  float* d_diag_ = nullptr;    // 25 * nc (raw diagonal block before LU)
-  float* d_L_y_ = nullptr;     // 25 * nc (lower tridiagonal block along line)
-  float* d_off_blk_ = nullptr; // 25 * nnz_off (cross-line off-diagonal blocks)
-  float* d_work_ = nullptr;    // 5 * nc (FP32 SoA solution / scratch)
-  float* d_rhs_f32_ = nullptr; // 5 * nc (FP32 SoA RHS)
+  // FP64 5x5 block matrices (25 doubles per cell / per off-line edge)
+  double* d_B_inv_ = nullptr;   // 25 * nc (inverted Block-Thomas pivot D_p^{-1})
+  double* d_K_ = nullptr;       // 25 * nc (L_j * D_{j-1}^{-1} multiplier along line)
+  double* d_U_ = nullptr;       // 25 * nc (upper tridiagonal block along line)
+  double* d_diag_ = nullptr;    // 25 * nc (raw diagonal block before LU)
+  double* d_L_y_ = nullptr;     // 25 * nc (lower tridiagonal block along line)
+  double* d_off_blk_ = nullptr; // 25 * nnz_off (cross-line off-diagonal blocks)
+  double* d_work_ = nullptr;    // 5 * nc (FP64 SoA solution / scratch)
 };
 
 }  // namespace rans::cuda

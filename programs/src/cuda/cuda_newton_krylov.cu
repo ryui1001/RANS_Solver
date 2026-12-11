@@ -405,7 +405,8 @@ NewtonKrylovReport CudaNewtonKrylovSolver::run(StateField& states) {
     if (cfg_.use_preconditioner) {
       const auto tp = std::chrono::steady_clock::now();
       precond_.build(residual_.d_prim(), residual_.d_mu_eff(), residual_.d_kappa_eff(),
-                     residual_.d_dt(), ptc_scale);
+                     residual_.d_dt(), ptc_scale, static_cast<int>(residual_.config().flux),
+                     residual_.config().enable_viscous);
       check_cuda(cudaDeviceSynchronize(), "precond build sync");
       rep.precond_ms += elapsed_ms(tp);
     }

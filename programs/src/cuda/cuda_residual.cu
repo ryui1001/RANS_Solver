@@ -383,7 +383,42 @@ __global__ void k_bnd_grad_extrap_apply(int n_corrs, int nc, const int* __restri
   }
 }
 
-__global__ void k_vk_limiter(int nc, int lim_kind, double vk_k,
+__global__ void k_vk_prim_scale2(int nc, const double* __restrict__ prim,
+                                 double* __restrict__ q_scale2) {
+  const int m = blockIdx.x;
+  if (m >= 5) return;
+  __shared__ double smin[256];
+  __shared__ double smax[256];
+  const int tid = threadIdx.x;
+  double lmin = 1.0e300;
+  double lmax = -1.0e300;
+  const double* pm = prim + static_cast<std::size_t>(m) * nc;
+  for (int c = tid; c < nc; c += blockDim.x) {
+    const double v = pm[c];
+    lmin = fmin(lmin, v);
+    lmax = fmax(lmax, v);
+  }
+  smin[tid] = lmin;
+  smax[tid] = lmax;
+  __syncthreads();
+  for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+    if (tid < stride) {
+      smin[tid] = fmin(smin[tid], smin[tid + stride]);
+      smax[tid] = fmax(smax[tid], smax[tid + stride]);
+    }
+    __syncthreads();
+  }
+  if (tid == 0) {
+    const double gmin = smin[0];
+    const double gmax = smax[0];
+    const double ref = fmax(gmax - gmin, fmax(fabs(gmax), fabs(gmin)));
+    q_scale2[m] = fmax(ref * ref, 1.0e-30);
+  }
+}
+
+__global__ void k_vk_limiter(int nc, int lim_kind, double vk_k, bool scale_inv,
+                             double inv_total_vol,
+                             const double* __restrict__ q_scale2,
                              const int* __restrict__ g_ptr, const int* __restrict__ g_nb,
                              const int* __restrict__ l_ptr,
                              const double* __restrict__ rx, const double* __restrict__ ry,
@@ -400,9 +435,11 @@ __global__ void k_vk_limiter(int nc, int lim_kind, double vk_k,
   }
   const double kh = vk_k * cbrt(cell_vol[c]);
   const double eps3 = kh * kh * kh;
+  const double eps3_dimless = eps3 * inv_total_vol;
   const int gb = g_ptr[c], ge = g_ptr[c + 1];
   const int lb = l_ptr[c], le = l_ptr[c + 1];
   for (int m = 0; m < 5; ++m) {
+    const double eps3_m = scale_inv ? (eps3_dimless * q_scale2[m]) : eps3;
     const double qc = prim[m * nc + c];
     double qmin = qc, qmax = qc;
     for (int e = gb; e < ge; ++e) {
@@ -426,7 +463,7 @@ __global__ void k_vk_limiter(int nc, int lim_kind, double vk_k,
       } else {
         if (!(r >= 0.0)) val = 0.0;
         else {
-          const double eta2 = eps3 / (df * df);
+          const double eta2 = eps3_m / (df * df);
           val = isinf(eta2) ? 1.0 : fmin(1.0, fmax(0.0, (r * r + 2.0 * r + eta2) / (r * r + r + 2.0 + eta2)));
         }
       }
@@ -885,6 +922,7 @@ void CudaResidualEvaluator::allocate() {
   d_grad_visc_ = alloc_dev<double>(12 * nc);
   d_gn_buf_ = alloc_dev<double>(5 * static_cast<std::size_t>(dmesh_.n_bnd_grad_corrs));
   d_phi_ = alloc_dev<double>(5 * nc);
+  d_vk_scale2_ = alloc_dev<double>(5);
   d_mu_mol_ = alloc_dev<double>(nc);
   d_mu_eff_ = alloc_dev<double>(nc);
   d_kappa_eff_ = alloc_dev<double>(nc);
@@ -893,6 +931,15 @@ void CudaResidualEvaluator::allocate() {
   d_face_flux_ = alloc_dev<double>(5 * nf);
   d_face_sr_ = alloc_dev<double>(nf);
   d_dt_ = alloc_dev<double>(nc);
+  if (nc > 0 && dmesh_.d_cell_vol != nullptr) {
+    std::vector<double> h_vol(nc);
+    check_cuda(cudaMemcpy(h_vol.data(), dmesh_.d_cell_vol, nc * sizeof(double),
+                          cudaMemcpyDeviceToHost),
+               "read cell_vol for total_vol");
+    double vsum = 0.0;
+    for (double v : h_vol) vsum += v;
+    inv_total_vol_ = (vsum > 1.0e-30) ? (1.0 / vsum) : 1.0;
+  }
 }
 
 void CudaResidualEvaluator::release() noexcept {
@@ -903,6 +950,7 @@ void CudaResidualEvaluator::release() noexcept {
   free_dev(d_grad_visc_);
   free_dev(d_gn_buf_);
   free_dev(d_phi_);
+  free_dev(d_vk_scale2_);
   free_dev(d_mu_mol_);
   free_dev(d_mu_eff_);
   free_dev(d_kappa_eff_);
@@ -1001,9 +1049,14 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
                                       d_gn_buf_, d_grad_muscl_);
   }
   if (need_muscl) {
+    const bool use_si = cfg_.vk_scale_invariant && cfg_.limiter == LimiterKind::Venkatakrishnan && cfg_.vk_k > 0.0 && nc > 0;
+    if (use_si) {
+      k_vk_prim_scale2<<<5, 256>>>(nc, d_prim_, d_vk_scale2_);
+    }
     k_vk_limiter<<<grid_for(nc), kBlock>>>(
-        nc, static_cast<int>(cfg_.limiter), cfg_.vk_k, dmesh_.d_lim_g_ptr, dmesh_.d_lim_g_nb,
-        dmesh_.d_lim_l_ptr, dmesh_.d_lim_rx, dmesh_.d_lim_ry, dmesh_.d_lim_rz, dmesh_.d_cell_vol,
+        nc, static_cast<int>(cfg_.limiter), cfg_.vk_k, use_si, inv_total_vol_, d_vk_scale2_,
+        dmesh_.d_lim_g_ptr, dmesh_.d_lim_g_nb, dmesh_.d_lim_l_ptr,
+        dmesh_.d_lim_rx, dmesh_.d_lim_ry, dmesh_.d_lim_rz, dmesh_.d_cell_vol,
         d_prim_, d_grad_muscl_, d_phi_);
   }
 
