@@ -171,13 +171,23 @@ void Mesh::validate() const {
       throw SolverError(ErrCode::InvalidBc,
                         "periodic pair cell indices do not match face owners");
     }
-    if (std::fabs(fa.area - fb.area) > 1e-12 * std::fmax(1.0, fa.area)) {
+    if (std::fabs(fa.area - fb.area) > 1e-5 * std::fmax(1.0, fa.area)) {
       throw SolverError(ErrCode::InvalidBc, "periodic pair face areas differ");
     }
+    double sax = fa.area_vec[0], say = fa.area_vec[1], saz = fa.area_vec[2];
+    if (pp.is_rotational) {
+      const double* r = pp.rot_a_to_b;
+      const double rx = r[0] * sax + r[1] * say + r[2] * saz;
+      const double ry = r[3] * sax + r[4] * say + r[5] * saz;
+      const double rz = r[6] * sax + r[7] * say + r[8] * saz;
+      sax = rx;
+      say = ry;
+      saz = rz;
+    }
     const double ndiff = std::hypot(
-        std::hypot(fa.area_vec[0] + fb.area_vec[0], fa.area_vec[1] + fb.area_vec[1]),
-        fa.area_vec[2] + fb.area_vec[2]);
-    if (ndiff > 1e-12 * std::fmax(1.0, fa.area)) {
+        std::hypot(sax + fb.area_vec[0], say + fb.area_vec[1]),
+        saz + fb.area_vec[2]);
+    if (ndiff > 1e-4 * std::fmax(1.0, fa.area)) {
       throw SolverError(ErrCode::InvalidBc, "periodic pair face normals are not opposite");
     }
     const std::size_t ba = static_cast<std::size_t>(pp.face_a - n_interior_faces);

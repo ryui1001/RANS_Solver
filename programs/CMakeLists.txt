@@ -55,6 +55,7 @@ add_library(rans_solver_lib STATIC
   src/mesh/cgns_reader.cpp
   src/mesh/box_generator.cpp
   src/mesh/flat_plate_generator.cpp
+  src/mesh/periodic_pairing.cpp
   src/mesh/wall_distance.cpp
   src/flux/inviscid_flux.cpp
   src/flux/rusanov_flux.cpp
@@ -246,8 +247,14 @@ if(RANS_ENABLE_CUDA)
   add_test(NAME urans_vortex_verification COMMAND urans_vortex_verification)
   set_tests_properties(urans_vortex_verification PROPERTIES LABELS "verification;cuda")
 
+  add_executable(periodic_cascade_verification tests/verification/periodic_cascade_verification.cpp)
+  target_link_libraries(periodic_cascade_verification PRIVATE rans_cuda_lib)
+  add_test(NAME periodic_cascade_verification COMMAND periodic_cascade_verification)
+  set_tests_properties(periodic_cascade_verification PROPERTIES LABELS "verification;cuda")
+
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
+    src/app/cgns_cli_opts.cpp
     src/app/cgns_rans_driver.cpp
     src/app/unsteady_driver.cpp)
   target_link_libraries(cgns_rans_main PRIVATE rans_cuda_lib)

@@ -1,12 +1,12 @@
 // ============================================================================
 // ① 役割 (Role):
-//    3D CGNS / .rmesh 格子に対する GPU (CUDA 連成 JFNK) RANS 解析ドライバ。
-//    FUN3D/TMR 境界パッチ自動判定、粗→細 3D 解補間、3D 空力力・壁面分布・
-//    3D プローブ抽出、および 3D VTU (.vtu) 可視化出力を一貫実行する。
+//    3D CGNS / .rmesh 格子に対する GPU (CUDA 連成 JFNK) RANS / URANS 解析ドライバ。
+//    外部空力（FUN3D/TMR パッチ判定）およびターボ機械翼列（全圧・全温入口、静圧出口、
+//    並進周期境界 --periodic、質量・全エンタルピ収支検証）を一貫実行する。
 // ② 主な公開クラス・関数・数式 (Public API & Equations):
 //    - rans::app::run_cgns_rans_cli(int argc, char** argv)
 // ③ 対応する設計書セクション (Design Reference):
-//    - docs/architecture_design.md §4.1, docs/cuda_backend_design.md §6
+//    - docs/architecture_design.md §4.1, docs/cuda_backend_design.md §6, docs/roadmap.md §S7
 // ============================================================================
 #include "rans/app/cgns_rans_driver.hpp"
 
@@ -17,12 +17,11 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <map>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <vector>
 
+#include "rans/app/cgns_cli_opts.hpp"
 #include "rans/app/rmesh_rans_io.hpp"
 #include "rans/app/unsteady_driver.hpp"
 #include "rans/core/ideal_gas.hpp"
@@ -35,6 +34,7 @@
 #include "rans/io/vtk_writer.hpp"
 #include "rans/mesh/cgns_reader.hpp"
 #include "rans/mesh/native_mesh_reader.hpp"
+#include "rans/mesh/periodic_pairing.hpp"
 #include "rans/mesh/spatial_index.hpp"
 #include "rans/mesh/wall_distance.hpp"
 #include "rans/turb/sa_model.hpp"
@@ -53,147 +53,93 @@ double sutherland_mu(double T) {
 }
 
 std::string classify_patch_3d(const std::string& n) {
-  if (n.rfind("4000_", 0) == 0 || n == "viscous_solid" || n == "wall" || n == "plate") return "wall";
-  if (n.rfind("7011_", 0) == 0 || n == "subsonic_inflow_pt") return "inflow_total";
+  if (n.rfind("4000_", 0) == 0 || n == "viscous_solid" || n == "wall" || n == "plate" ||
+      n == "blade" || n == "blade_wall" || n == "hub" || n == "shroud") {
+    return "wall";
+  }
+  if (n.rfind("7011_", 0) == 0 || n == "subsonic_inflow_pt" || n == "inlet" ||
+      n == "inflow_total") {
+    return "inflow_total";
+  }
   if (n == "inflow") return "inflow";
-  if (n.rfind("5051_", 0) == 0 || n == "back_pressure" || n == "outflow") return "outflow";
+  if (n.rfind("5051_", 0) == 0 || n == "back_pressure" || n == "outflow" || n == "outlet") {
+    return "outflow";
+  }
   if (n.rfind("5000_", 0) == 0 || n == "farfield_riem" || n == "farfield") return "farfield";
+  if (n.rfind("periodic", 0) == 0) return "periodic";
   return "slip";
 }
 
-struct Opts3d {
-  std::string mesh_path;
-  std::string turb_mode = "sa_neg";  // laminar | sa | sa_neg | sst
-  std::string flux_mode = "slau";    // slau | slau2
-  std::string recon_mode = "muscl2"; // muscl2 | muscl2_nolim | first
-  std::string precond_mode = "coupled";  // decoupled | coupled | fullblock
-  std::string init_solution;
-  std::string save_solution;
-  std::string out_json;
-  std::string wall_csv;
-  std::string out_vtu;
-  std::string slice_csv;
-  double slice_y = 0.0;
-  double slice_tol = 0.05;
-  double mach = 0.2;
-  double reynolds = 3.0e6;
-  double l_ref = 1.0;
-  double s_ref = 1.5;
-  double t_inf = 300.0;
-  double sa_ratio = 3.0;
-  bool sa_use_ft2 = false;
-  int lift_axis = 2;  // 2 = z (bump3d default), 1 = y
-  int max_steps = 120;
-  double tol = 1e-9;
-  double cfl0 = 10.0;
-  double cfl_max = 1e8;
-  int gmres_iter = 60;
-  double gmres_tol = 5e-2;
-  int sweeps = 2;
-  double venkat_k = 0.3;
-  double muscl_kappa = 1.0 / 3.0;
-  bool bnd_grad_extrap = true;
-  bool trace = false;
-  double aoa_deg = 0.0;
-  // Unsteady URANS options
-  bool unsteady = false;
-  std::string scheme = "bdf2";
-  double dt_phys = 1.0e-3;
-  int nt = 100;
-  int inner_steps = 20;
-  double inner_rel_tol = 1.0e-3;
-  double inner_abs_tol = 1.0e-9;
-  int stats_start = 0;
-  bool extrapolate_init = true;
-  std::string history_csv, probe_csv, mean_vtu, vtu_prefix, load_restart, save_restart;
-  int vtu_every = 0, restart_every = 0;
-  std::map<std::string, std::string> bc_overrides;
-  std::vector<std::array<double, 3>> probes;
+struct CascadeBalance {
+  bool valid = false;
+  double mdot_in = 0.0;
+  double mdot_out = 0.0;
+  double mdot_rel_err = 0.0;
+  double ht_in = 0.0;
+  double ht_out = 0.0;
+  double ht_rel_err = 0.0;
+  double pt_in_avg = 0.0;
+  double pt_out_avg = 0.0;
+  double p_out_avg = 0.0;
+  double alpha_out_deg = 0.0;
+  double omega_loss = 0.0;
 };
 
-int parse_opts_3d(int argc, char** argv, Opts3d& o) {
-  for (int i = 1; i < argc; ++i) {
-    const std::string a = argv[i];
-    auto next = [&](const char* f, std::string& dst) -> bool {
-      if (i + 1 >= argc) {
-        std::cerr << "missing arg for " << f << "\n";
-        return false;
+CascadeBalance evaluate_cascade_balance(const Mesh& mesh, const IdealGas& gas,
+                                        const StateField& states,
+                                        const std::vector<std::string>& inlet_patches,
+                                        const std::vector<std::string>& outlet_patches) {
+  CascadeBalance cb;
+  if (inlet_patches.empty() || outlet_patches.empty()) return cb;
+  const double gam = gas.gamma();
+  const double cp = gas.cp();
+  auto integrate_patch_group = [&](const std::vector<std::string>& names, double& mdot,
+                                   double& ht_flux, double& pt_flux, double& p_area,
+                                   double& area_sum, double& ux_flux, double& uy_flux) {
+    for (const std::string& pname : names) {
+      const BoundaryPatch* p = mesh.find_patch(pname);
+      if (!p) continue;
+      for (long long fi : p->face_ids) {
+        const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
+        const Primitive q = gas.to_primitive(states[static_cast<std::size_t>(f.owner)], f.owner);
+        const double un = q.u * f.normal[0] + q.v * f.normal[1] + q.w * f.normal[2];
+        const double dm = q.rho * un * f.area;
+        const double q2 = q.u * q.u + q.v * q.v + q.w * q.w;
+        const double M2 = q2 / (q.a * q.a);
+        const double fac = 1.0 + 0.5 * (gam - 1.0) * M2;
+        const double pt = q.p * std::pow(fac, gam / (gam - 1.0));
+        const double ht = cp * q.T + 0.5 * q2;
+        mdot += dm;
+        ht_flux += dm * ht;
+        pt_flux += dm * pt;
+        p_area += q.p * f.area;
+        area_sum += f.area;
+        ux_flux += dm * q.u;
+        uy_flux += dm * q.v;
       }
-      dst = argv[++i];
-      return true;
-    };
-    std::string v;
-    if (a == "--mesh") { if (!next("--mesh", o.mesh_path)) return 2; }
-    else if (a == "--turb") { if (!next("--turb", o.turb_mode)) return 2; }
-    else if (a == "--flux") { if (!next("--flux", o.flux_mode)) return 2; }
-    else if (a == "--recon") { if (!next("--recon", o.recon_mode)) return 2; }
-    else if (a == "--precond") { if (!next("--precond", o.precond_mode)) return 2; }
-    else if (a == "--init-solution") { if (!next("--init-solution", o.init_solution)) return 2; }
-    else if (a == "--save-solution") { if (!next("--save-solution", o.save_solution)) return 2; }
-    else if (a == "--out") { if (!next("--out", o.out_json)) return 2; }
-    else if (a == "--wall-csv") { if (!next("--wall-csv", o.wall_csv)) return 2; }
-    else if (a == "--vtu") { if (!next("--vtu", o.out_vtu)) return 2; }
-    else if (a == "--slice-csv") { if (!next("--slice-csv", o.slice_csv)) return 2; }
-    else if (a == "--slice-y") { if (!next("--slice-y", v)) return 2; o.slice_y = std::stod(v); }
-    else if (a == "--slice-tol") { if (!next("--slice-tol", v)) return 2; o.slice_tol = std::stod(v); }
-    else if (a == "--mach") { if (!next("--mach", v)) return 2; o.mach = std::stod(v); }
-    else if (a == "--re") { if (!next("--re", v)) return 2; o.reynolds = std::stod(v); }
-    else if (a == "--lref") { if (!next("--lref", v)) return 2; o.l_ref = std::stod(v); }
-    else if (a == "--sref") { if (!next("--sref", v)) return 2; o.s_ref = std::stod(v); }
-    else if (a == "--tinf") { if (!next("--tinf", v)) return 2; o.t_inf = std::stod(v); }
-    else if (a == "--sa-ratio") { if (!next("--sa-ratio", v)) return 2; o.sa_ratio = std::stod(v); }
-    else if (a == "--sa-ft2") { o.sa_use_ft2 = true; }
-    else if (a == "--sa-noft2") { o.sa_use_ft2 = false; }
-    else if (a == "--lift-axis") {
-      if (!next("--lift-axis", v)) return 2;
-      o.lift_axis = (v == "y" || v == "1") ? 1 : 2;
-    } else if (a == "--steps") { if (!next("--steps", v)) return 2; o.max_steps = std::stoi(v); }
-    else if (a == "--tol") { if (!next("--tol", v)) return 2; o.tol = std::stod(v); }
-    else if (a == "--cfl0") { if (!next("--cfl0", v)) return 2; o.cfl0 = std::stod(v); }
-    else if (a == "--cfl-max") { if (!next("--cfl-max", v)) return 2; o.cfl_max = std::stod(v); }
-    else if (a == "--gmres-iter") { if (!next("--gmres-iter", v)) return 2; o.gmres_iter = std::stoi(v); }
-    else if (a == "--gmres-tol") { if (!next("--gmres-tol", v)) return 2; o.gmres_tol = std::stod(v); }
-    else if (a == "--sweeps") { if (!next("--sweeps", v)) return 2; o.sweeps = std::stoi(v); }
-    else if (a == "--venkat-k") { if (!next("--venkat-k", v)) return 2; o.venkat_k = std::stod(v); }
-    else if (a == "--kappa") { if (!next("--kappa", v)) return 2; o.muscl_kappa = std::stod(v); }
-    else if (a == "--no-bnd-grad-extrap") { o.bnd_grad_extrap = false; }
-    else if (a == "--trace") { o.trace = true; }
-    else if (a == "--aoa") { if (!next("--aoa", v)) return 2; o.aoa_deg = std::stod(v); }
-    else if (a == "--unsteady") { o.unsteady = true; }
-    else if (a == "--scheme") { if (!next("--scheme", o.scheme)) return 2; }
-    else if (a == "--dt") { if (!next("--dt", v)) return 2; o.dt_phys = std::stod(v); }
-    else if (a == "--nt") { if (!next("--nt", v)) return 2; o.nt = std::stoi(v); }
-    else if (a == "--inner-steps") { if (!next("--inner-steps", v)) return 2; o.inner_steps = std::stoi(v); }
-    else if (a == "--inner-rel-tol") { if (!next("--inner-rel-tol", v)) return 2; o.inner_rel_tol = std::stod(v); }
-    else if (a == "--inner-abs-tol") { if (!next("--inner-abs-tol", v)) return 2; o.inner_abs_tol = std::stod(v); }
-    else if (a == "--stats-start") { if (!next("--stats-start", v)) return 2; o.stats_start = std::stoi(v); }
-    else if (a == "--no-extrap") { o.extrapolate_init = false; }
-    else if (a == "--history-csv") { if (!next("--history-csv", o.history_csv)) return 2; }
-    else if (a == "--probe-csv") { if (!next("--probe-csv", o.probe_csv)) return 2; }
-    else if (a == "--mean-vtu") { if (!next("--mean-vtu", o.mean_vtu)) return 2; }
-    else if (a == "--vtu-prefix") { if (!next("--vtu-prefix", o.vtu_prefix)) return 2; }
-    else if (a == "--vtu-every") { if (!next("--vtu-every", v)) return 2; o.vtu_every = std::stoi(v); }
-    else if (a == "--load-restart") { if (!next("--load-restart", o.load_restart)) return 2; }
-    else if (a == "--save-restart") { if (!next("--save-restart", o.save_restart)) return 2; }
-    else if (a == "--restart-every") { if (!next("--restart-every", v)) return 2; o.restart_every = std::stoi(v); }
-    else if (a == "--bc") {
-      if (!next("--bc", v)) return 2;
-      const auto pos = v.find(':');
-      if (pos == std::string::npos) return 2;
-      o.bc_overrides[v.substr(0, pos)] = v.substr(pos + 1);
-    } else if (a == "--probe") {
-      if (!next("--probe", v)) return 2;
-      std::array<double, 3> pt{};
-      char c1 = 0, c2 = 0;
-      std::istringstream is(v);
-      if (!(is >> pt[0] >> c1 >> pt[1] >> c2 >> pt[2])) return 2;
-      o.probes.push_back(pt);
-    } else {
-      std::cerr << "unknown option: " << a << "\n";
-      return 2;
     }
+  };
+  double m_in = 0.0, ht_in_f = 0.0, pt_in_f = 0.0, p_in_a = 0.0, a_in = 0.0, uxi = 0.0, uyi = 0.0;
+  double m_out = 0.0, ht_out_f = 0.0, pt_out_f = 0.0, p_out_a = 0.0, a_out = 0.0, uxo = 0.0, uyo = 0.0;
+  integrate_patch_group(inlet_patches, m_in, ht_in_f, pt_in_f, p_in_a, a_in, uxi, uyi);
+  integrate_patch_group(outlet_patches, m_out, ht_out_f, pt_out_f, p_out_a, a_out, uxo, uyo);
+  // Outward normal at inlet gives m_in < 0, at outlet gives m_out > 0
+  cb.mdot_in = -m_in;
+  cb.mdot_out = m_out;
+  if (std::fabs(cb.mdot_in) > 1e-30 && std::fabs(cb.mdot_out) > 1e-30 && a_out > 0.0) {
+    cb.valid = true;
+    cb.mdot_rel_err = std::fabs(cb.mdot_out - cb.mdot_in) / std::fabs(cb.mdot_in);
+    cb.ht_in = ht_in_f / m_in;
+    cb.ht_out = ht_out_f / m_out;
+    cb.ht_rel_err = std::fabs(cb.ht_out - cb.ht_in) / std::max(std::fabs(cb.ht_in), 1e-30);
+    cb.pt_in_avg = pt_in_f / m_in;
+    cb.pt_out_avg = pt_out_f / m_out;
+    cb.p_out_avg = p_out_a / a_out;
+    cb.alpha_out_deg = std::atan2(uyo / m_out, uxo / m_out) * (180.0 / 3.14159265358979323846);
+    const double denom = std::max(cb.pt_in_avg - cb.p_out_avg, 1e-30);
+    cb.omega_loss = (cb.pt_in_avg - cb.pt_out_avg) / denom;
   }
-  return 0;
+  return cb;
 }
 
 }  // namespace
@@ -203,7 +149,8 @@ int run_cgns_rans_cli(int argc, char** argv) {
   if (const int rc = parse_opts_3d(argc, argv, o); rc != 0) return rc;
   if (o.mesh_path.empty()) {
     std::cerr << "usage: cgns_rans_main --mesh file.cgns|.rmesh [--turb sa_neg|sa|sst|laminar]\n"
-              << "  [--mach 0.2] [--re 3e6] [--lref 1.0] [--sref 1.5] [--lift-axis z|y]\n"
+              << "  [--mach 0.2] [--re 3e6] [--pt-in Pa --tt-in K --p-out Pa --inlet-angle deg]\n"
+              << "  [--tu 0.01 --mut-ratio 10 --twall K --periodic pA:pB:dx,dy,dz]\n"
               << "  [--steps 120] [--tol 1e-9] [--cfl0 10] [--gmres-iter 60]\n"
               << "  [--init-solution in.rsol] [--save-solution out.rsol]\n"
               << "  [--wall-csv wall.csv] [--slice-csv slice.csv] [--vtu out.vtu] [--out out.json]\n";
@@ -213,44 +160,82 @@ int run_cgns_rans_cli(int argc, char** argv) {
   const auto t_start = std::chrono::steady_clock::now();
   const IdealGas gas(1.4, 287.05, 0.72);
   const bool is_cgns = ends_with(o.mesh_path, ".cgns");
-  const Mesh mesh = is_cgns ? CgnsMeshReader(o.mesh_path).build()
-                            : NativeMeshReader(o.mesh_path).build();
+  Mesh mesh = is_cgns ? CgnsMeshReader(o.mesh_path).build()
+                      : NativeMeshReader(o.mesh_path).build();
+  for (const PeriodicSpec& ps : o.periodics) {
+    const PeriodicPairingStats st = attach_periodic_translation(
+        mesh, ps.patch_a, ps.patch_b, ps.translation);
+    std::cerr << "cgns_rans_main: periodic " << ps.patch_a << " <-> " << ps.patch_b
+              << " pairs=" << st.n_pairs << " max_centroid_err=" << st.max_centroid_err
+              << " max_area_err=" << st.max_rel_area_err << " min_ndot=" << st.min_normal_dot << "\n";
+  }
   mesh.validate();
 
-  const double a_inf = std::sqrt(gas.gamma() * gas.R() * o.t_inf);
-  const double u_inf = o.mach * a_inf;
-  const double mu_inf = sutherland_mu(o.t_inf);
-  const double rho_inf = o.reynolds * mu_inf / (u_inf * o.l_ref);
-  const double p_inf = rho_inf * gas.R() * o.t_inf;
+  double t_inf = o.t_inf;
+  double p_inf = 0.0;
+  double a_inf = 0.0;
+  double u_inf = 0.0;
+  double rho_inf = 0.0;
+  double mu_inf = 0.0;
+  if (o.pt_in > 0.0 && o.tt_in > 0.0) {
+    // Direct turbomachinery total-pressure / total-temperature inlet specification
+    const double gam = gas.gamma();
+    const double fac = 1.0 + 0.5 * (gam - 1.0) * o.mach * o.mach;
+    t_inf = o.tt_in / fac;
+    p_inf = o.pt_in / std::pow(fac, gam / (gam - 1.0));
+    a_inf = std::sqrt(gam * gas.R() * t_inf);
+    u_inf = o.mach * a_inf;
+    rho_inf = p_inf / (gas.R() * t_inf);
+    mu_inf = sutherland_mu(t_inf);
+  } else {
+    a_inf = std::sqrt(gas.gamma() * gas.R() * t_inf);
+    u_inf = o.mach * a_inf;
+    mu_inf = sutherland_mu(t_inf);
+    rho_inf = o.reynolds * mu_inf / (u_inf * o.l_ref);
+    p_inf = rho_inf * gas.R() * t_inf;
+  }
+  const double p_back = (o.p_out > 0.0) ? o.p_out : p_inf;
   const double nu_inf = mu_inf / rho_inf;
   const double q_inf = 0.5 * rho_inf * u_inf * u_inf;
   const double aoa_rad = o.aoa_deg * (3.14159265358979323846 / 180.0);
   const double u_fs = u_inf * std::cos(aoa_rad);
   const double v_fs = u_inf * std::sin(aoa_rad);
-  const FreestreamState fs{p_inf, o.t_inf, u_fs, v_fs, 0.0};
+  const FreestreamState fs{p_inf, t_inf, u_fs, v_fs, 0.0};
 
   auto resolve_kind = [&](const std::string& name) {
     auto it = o.bc_overrides.find(name);
     return (it != o.bc_overrides.end()) ? it->second : classify_patch_3d(name);
   };
 
-  std::vector<std::string> wall_patches;
+  std::vector<std::string> wall_patches, inlet_patches, outlet_patches;
   std::vector<cuda::BoundaryPatchDesc> gpu_bcs;
   std::vector<cuda::TurbPatchDesc> gpu_tbc0, gpu_tbc1;
   const bool is_sa = (o.turb_mode == "sa" || o.turb_mode == "sa_neg");
   const bool is_sst = (o.turb_mode == "sst");
-  const double k_inf = 9.0e-9 * a_inf * a_inf;
-  const double w_inf = 1.0e-6 * rho_inf * a_inf * a_inf / mu_inf;
+  double k_inf = 9.0e-9 * a_inf * a_inf;
+  double w_inf = 1.0e-6 * rho_inf * a_inf * a_inf / mu_inf;
+  if (o.tu_in > 0.0) {
+    k_inf = std::max(SstModel::kMinK, 1.5 * (o.tu_in * u_inf) * (o.tu_in * u_inf));
+    w_inf = rho_inf * k_inf / std::max(o.mut_ratio * mu_inf, 1e-30);
+  }
 
   for (const BoundaryPatch& p : mesh.patches) {
     const std::string k = resolve_kind(p.name);
+    if (k == "periodic") continue;
     cuda::BcKind bk = cuda::BcKind::SlipWall;
+    double wall_T = t_inf;
     if (k == "wall") {
       wall_patches.push_back(p.name);
-      bk = cuda::BcKind::NoSlipAdiabatic;
+      if (o.wall_temp > 0.0) {
+        bk = cuda::BcKind::NoSlipIsothermal;
+        wall_T = o.wall_temp;
+      } else {
+        bk = cuda::BcKind::NoSlipAdiabatic;
+      }
       if (is_sa || is_sst) gpu_tbc0.push_back({p.name, cuda::TurbBcKind::WallZero, 0.0});
       if (is_sst) gpu_tbc1.push_back({p.name, cuda::TurbBcKind::WallLogOmega, SstModel::kBeta1});
     } else if (k == "inflow_total") {
+      inlet_patches.push_back(p.name);
       bk = cuda::BcKind::InflowTotal;
       if (is_sa) gpu_tbc0.push_back({p.name, cuda::TurbBcKind::InletRatio, o.sa_ratio});
       if (is_sst) {
@@ -258,6 +243,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
         gpu_tbc1.push_back({p.name, cuda::TurbBcKind::InletFixed, std::log(w_inf)});
       }
     } else if (k == "inflow") {
+      inlet_patches.push_back(p.name);
       bk = cuda::BcKind::InflowRiemann;
       if (is_sa) gpu_tbc0.push_back({p.name, cuda::TurbBcKind::InletRatio, o.sa_ratio});
       if (is_sst) {
@@ -265,6 +251,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
         gpu_tbc1.push_back({p.name, cuda::TurbBcKind::InletFixed, std::log(w_inf)});
       }
     } else if (k == "outflow") {
+      outlet_patches.push_back(p.name);
       bk = cuda::BcKind::OutflowPressure;
     } else if (k == "farfield") {
       bk = cuda::BcKind::FarfieldRiemann;
@@ -274,7 +261,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
         gpu_tbc1.push_back({p.name, cuda::TurbBcKind::InletFixed, std::log(w_inf)});
       }
     }
-    gpu_bcs.push_back({p.name, bk, fs, p_inf, o.t_inf, 0.0, 0.0, 0.0});
+    gpu_bcs.push_back({p.name, bk, fs, p_back, wall_T, 0.0, 0.0, 0.0});
   }
 
   WallDistance wd({.wall_patch_names = wall_patches, .n_candidate_faces = 12});
@@ -283,7 +270,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
 
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   StateField states = make_uniform_field(
-      mesh.n_cells, gas.to_conservative(Primitive{rho_inf, u_fs, v_fs, 0.0, p_inf, o.t_inf, a_inf}));
+      mesh.n_cells, gas.to_conservative(Primitive{rho_inf, u_fs, v_fs, 0.0, p_inf, t_inf, a_inf}));
   TurbField turb;
   if (is_sa) {
     turb.resize(nc, 1);
@@ -408,7 +395,6 @@ int run_cgns_rans_cli(int argc, char** argv) {
   const cuda::CoupledNkReport rep =
       solver.solve(states, (is_sa || is_sst) ? &turb : nullptr);
 
-  // Compute molecular & eddy viscosity on host for forces, probes, VTU
   std::vector<double> mu_mol(nc, 0.0), mu_t(nc, 0.0);
   double mut_ratio_max = 0.0;
   for (std::size_t c = 0; c < nc; ++c) {
@@ -420,9 +406,12 @@ int run_cgns_rans_cli(int argc, char** argv) {
       if (nh > 0.0) {
         const double chi = nh / std::max(nu, 1e-30);
         const double chi3 = chi * chi * chi;
-        const double fv1 = chi3 / (chi3 + 7.1 * 7.1 * 7.1);
-        mu_t[c] = q.rho * nh * fv1;
+        mu_t[c] = q.rho * nh * (chi3 / (chi3 + 7.1 * 7.1 * 7.1));
       }
+    } else if (is_sst) {
+      const double k_val = std::max(SstModel::kMinK, turb.scalar(0)[c]);
+      const double om_val = std::exp(std::clamp(turb.scalar(1)[c], -30.0, 40.0));
+      mu_t[c] = q.rho * k_val / std::max(om_val, 1e-30);
     }
     if (mu_mol[c] > 0.0) mut_ratio_max = std::max(mut_ratio_max, mu_t[c] / mu_mol[c]);
   }
@@ -430,6 +419,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
   const ForceSummary fs_out = evaluate_wall_forces(
       mesh, gas, states, std::span<const double>(mu_mol), wf, wall_patches,
       p_inf, q_inf, o.s_ref, o.lift_axis);
+  const CascadeBalance cb = evaluate_cascade_balance(mesh, gas, states, inlet_patches, outlet_patches);
 
   const double wall_s =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
@@ -442,9 +432,15 @@ int run_cgns_rans_cli(int argc, char** argv) {
             << " ratio=" << (rep.final_residual / std::max(rep.initial_residual, 1e-30))
             << " conv=" << (rep.converged ? 1 : 0)
             << " CL=" << fs_out.cl << " CD=" << fs_out.cd
-            << " CDp=" << fs_out.cd_p << " CDv=" << fs_out.cd_v
             << " y+_avg=" << fs_out.yplus_avg << " mut/mu_max=" << mut_ratio_max
             << " gpu_ms=" << rep.total_ms << " wall_s=" << wall_s << "\n";
+  if (cb.valid) {
+    std::cout << std::setprecision(7)
+              << "  cascade_balance: mdot_in=" << cb.mdot_in << " mdot_out=" << cb.mdot_out
+              << " mdot_rel_err=" << cb.mdot_rel_err << " ht_rel_err=" << cb.ht_rel_err
+              << " pt_in=" << cb.pt_in_avg << " pt_out=" << cb.pt_out_avg
+              << " omega=" << cb.omega_loss << " alpha_out_deg=" << cb.alpha_out_deg << "\n";
+  }
 
   if (!o.probes.empty()) {
     SpatialIndex3D tree;
@@ -457,8 +453,6 @@ int run_cgns_rans_cli(int argc, char** argv) {
       const double mach_c = std::sqrt(q.u * q.u + q.v * q.v + q.w * q.w) / q.a;
       std::cout << "  probe(" << pt[0] << "," << pt[1] << "," << pt[2] << ") -> cell=" << ci
                 << " dist=" << std::sqrt(nn.first)
-                << " cell_xyz=(" << mesh.cell_centroid[3 * ci] << ","
-                << mesh.cell_centroid[3 * ci + 1] << "," << mesh.cell_centroid[3 * ci + 2] << ")"
                 << " mut/mu=" << ratio << " Mach=" << mach_c
                 << " Cp=" << (q.p - p_inf) / q_inf << "\n";
     }
@@ -518,7 +512,15 @@ int run_cgns_rans_cli(int argc, char** argv) {
        << ",\"yplus_min\":" << fs_out.yplus_min << ",\"yplus_avg\":" << fs_out.yplus_avg
        << ",\"yplus_max\":" << fs_out.yplus_max
        << ",\"mut_ratio_max\":" << mut_ratio_max
-       << ",\"gpu_ms\":" << rep.total_ms << ",\"wall_s\":" << wall_s << "}\n";
+       << ",\"p_inf\":" << p_inf << ",\"q_inf\":" << q_inf;
+    if (cb.valid) {
+      os << ",\"mdot_in\":" << cb.mdot_in << ",\"mdot_out\":" << cb.mdot_out
+         << ",\"mdot_rel_err\":" << cb.mdot_rel_err << ",\"ht_rel_err\":" << cb.ht_rel_err
+         << ",\"pt_in_avg\":" << cb.pt_in_avg << ",\"pt_out_avg\":" << cb.pt_out_avg
+         << ",\"p_out_avg\":" << cb.p_out_avg << ",\"omega_loss\":" << cb.omega_loss
+         << ",\"alpha_out_deg\":" << cb.alpha_out_deg;
+    }
+    os << ",\"gpu_ms\":" << rep.total_ms << ",\"wall_s\":" << wall_s << "}\n";
   }
 
   if (!o.save_solution.empty()) {
