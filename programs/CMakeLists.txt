@@ -209,7 +209,9 @@ if(RANS_ENABLE_CUDA)
     src/cuda/device_mesh.cu
     src/cuda/cuda_residual.cu
     src/cuda/cuda_line_sgs.cu
-    src/cuda/cuda_newton_krylov.cu)
+    src/cuda/cuda_newton_krylov.cu
+    src/cuda/cuda_turb_transport.cu
+    src/cuda/cuda_coupled_nk.cu)
   target_include_directories(rans_cuda_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(rans_cuda_lib PUBLIC rans_solver_lib CUDA::cudart CUDA::cublas)
   target_compile_definitions(rans_cuda_lib PUBLIC RANS_ENABLE_CUDA)
@@ -220,6 +222,11 @@ if(RANS_ENABLE_CUDA)
   target_link_libraries(cuda_backend_gate PRIVATE rans_cuda_lib)
   add_test(NAME cuda_backend_gate COMMAND cuda_backend_gate)
   set_tests_properties(cuda_backend_gate PROPERTIES LABELS "gate;cuda")
+
+  add_executable(cuda_coupled_gate tests/gates/cuda_coupled_gate.cpp)
+  target_link_libraries(cuda_coupled_gate PRIVATE rans_cuda_lib)
+  add_test(NAME cuda_coupled_gate COMMAND cuda_coupled_gate)
+  set_tests_properties(cuda_coupled_gate PROPERTIES LABELS "gate;cuda")
 
   add_executable(cuda_perf_bench
     tests/verification/cuda_perf_bench.cpp

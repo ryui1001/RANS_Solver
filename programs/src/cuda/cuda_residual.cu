@@ -212,6 +212,7 @@ __global__ void k_to_primitive_and_visc(int nc, double gamma, double R, double P
                                         const double* __restrict__ mu_t,
                                         const double* __restrict__ kappa_t,
                                         double* __restrict__ prim,
+                                        double* __restrict__ mu_mol,
                                         double* __restrict__ mu_eff,
                                         double* __restrict__ kappa_eff) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -239,8 +240,22 @@ __global__ void k_to_primitive_and_visc(int nc, double gamma, double R, double P
     mu = s_mu * tr * sqrt(tr) * (s_T + s_S) / (T + s_S);
   }
   const double cp = gamma * R / (gamma - 1.0);
+  mu_mol[c] = mu;
   mu_eff[c] = mu + mu_t[c];
   kappa_eff[c] = mu * cp / Pr + kappa_t[c];
+}
+
+__global__ void k_update_eff_visc(int nc, double cp_over_pr,
+                                  const double* __restrict__ mu_mol,
+                                  const double* __restrict__ mu_t,
+                                  const double* __restrict__ kappa_t,
+                                  double* __restrict__ mu_eff,
+                                  double* __restrict__ kappa_eff) {
+  const int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= nc) return;
+  const double mu = mu_mol[c];
+  mu_eff[c] = mu + mu_t[c];
+  kappa_eff[c] = mu * cp_over_pr + kappa_t[c];
 }
 
 __global__ void k_compute_gradients(int nc, const int* __restrict__ ls_ptr,
@@ -846,6 +861,7 @@ void CudaResidualEvaluator::allocate() {
   d_grad_visc_ = alloc_dev<double>(12 * nc);
   d_gn_buf_ = alloc_dev<double>(5 * static_cast<std::size_t>(dmesh_.n_bnd_grad_corrs));
   d_phi_ = alloc_dev<double>(5 * nc);
+  d_mu_mol_ = alloc_dev<double>(nc);
   d_mu_eff_ = alloc_dev<double>(nc);
   d_kappa_eff_ = alloc_dev<double>(nc);
   d_mu_t_ = alloc_dev<double>(nc);
@@ -863,6 +879,7 @@ void CudaResidualEvaluator::release() noexcept {
   free_dev(d_grad_visc_);
   free_dev(d_gn_buf_);
   free_dev(d_phi_);
+  free_dev(d_mu_mol_);
   free_dev(d_mu_eff_);
   free_dev(d_kappa_eff_);
   free_dev(d_mu_t_);
@@ -920,24 +937,37 @@ void CudaResidualEvaluator::upload_eddy_viscosity(const std::vector<double>& mu_
              "upload kappa_t");
 }
 
-void CudaResidualEvaluator::evaluate_on_device(const double* d_U_soa, double* d_R_soa,
-                                               bool compute_dt) {
+void CudaResidualEvaluator::prepare_primitives_and_gradients(const double* d_U_soa,
+                                                             bool force_visc_grad) {
+  const int nc = dmesh_.n_cells;
+  k_to_primitive_and_visc<<<grid_for(nc), kBlock>>>(
+      nc, cfg_.gamma, cfg_.R, cfg_.Pr, static_cast<int>(cfg_.visc_kind), cfg_.mu_const,
+      cfg_.suth_mu_ref, cfg_.suth_T_ref, cfg_.suth_S, d_U_soa, d_mu_t_, d_kappa_t_, d_prim_,
+      d_mu_mol_, d_mu_eff_, d_kappa_eff_);
+
+  const bool need_muscl = !cfg_.first_order;
+  const bool need_visc = cfg_.enable_viscous || force_visc_grad;
+  if (need_muscl || need_visc) {
+    k_compute_gradients<<<grid_for(nc), kBlock>>>(
+        nc, dmesh_.d_ls_ptr, dmesh_.d_ls_nb, dmesh_.d_ls_wdx, dmesh_.d_ls_w, dmesh_.d_ls_inv,
+        dmesh_.d_ls_rank, d_prim_, d_grad_muscl_, d_grad_visc_, need_muscl, need_visc);
+  }
+}
+
+void CudaResidualEvaluator::update_effective_viscosity() {
+  const int nc = dmesh_.n_cells;
+  const double cp_over_pr = (cfg_.gamma * cfg_.R / (cfg_.gamma - 1.0)) / cfg_.Pr;
+  k_update_eff_visc<<<grid_for(nc), kBlock>>>(nc, cp_over_pr, d_mu_mol_, d_mu_t_, d_kappa_t_,
+                                              d_mu_eff_, d_kappa_eff_);
+}
+
+void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool compute_dt) {
   const int nc = dmesh_.n_cells;
   const int nf_int = dmesh_.n_interior_faces;
   const int nf_tot = dmesh_.n_faces;
   const double cv = cfg_.R / (cfg_.gamma - 1.0);
-
-  k_to_primitive_and_visc<<<grid_for(nc), kBlock>>>(
-      nc, cfg_.gamma, cfg_.R, cfg_.Pr, static_cast<int>(cfg_.visc_kind), cfg_.mu_const,
-      cfg_.suth_mu_ref, cfg_.suth_T_ref, cfg_.suth_S, d_U_soa, d_mu_t_, d_kappa_t_, d_prim_,
-      d_mu_eff_, d_kappa_eff_);
-
   const bool need_muscl = !cfg_.first_order;
-  if (need_muscl || cfg_.enable_viscous) {
-    k_compute_gradients<<<grid_for(nc), kBlock>>>(
-        nc, dmesh_.d_ls_ptr, dmesh_.d_ls_nb, dmesh_.d_ls_wdx, dmesh_.d_ls_w, dmesh_.d_ls_inv,
-        dmesh_.d_ls_rank, d_prim_, d_grad_muscl_, d_grad_visc_, need_muscl, cfg_.enable_viscous);
-  }
+
   if (need_muscl && cfg_.bnd_grad_extrap && dmesh_.n_bnd_grad_corrs > 0) {
     k_bnd_grad_extrap_read<<<grid_for(dmesh_.n_bnd_grad_corrs), kBlock>>>(
         dmesh_.n_bnd_grad_corrs, nc, dmesh_.d_bgc_c1, dmesh_.d_bgc_c2, dmesh_.d_bgc_nx,
@@ -985,6 +1015,12 @@ void CudaResidualEvaluator::evaluate_on_device(const double* d_U_soa, double* d_
   k_gather_cell_residual<<<grid_for(nc), kBlock>>>(
       nc, nf_tot, cfg_.cfl, compute_dt, dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
       dmesh_.d_cell_vol, d_face_flux_, d_face_sr_, d_R_soa, d_dt_);
+}
+
+void CudaResidualEvaluator::evaluate_on_device(const double* d_U_soa, double* d_R_soa,
+                                               bool compute_dt) {
+  prepare_primitives_and_gradients(d_U_soa, false);
+  finish_residual_on_device(d_R_soa, compute_dt);
 }
 
 void CudaResidualEvaluator::evaluate(const StateField& states, std::vector<Flux5>& residual_out) {

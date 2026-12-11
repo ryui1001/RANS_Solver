@@ -168,6 +168,13 @@ void DeviceMesh::release() noexcept {
   free_dev(d_bf_u);
   free_dev(d_bf_v);
   free_dev(d_bf_w);
+  free_dev(d_wall_dist);
+  free_dev(d_bf_turb0_kind);
+  free_dev(d_bf_turb0_param);
+  free_dev(d_bf_turb0_has_bc);
+  free_dev(d_bf_turb1_kind);
+  free_dev(d_bf_turb1_param);
+  free_dev(d_bf_turb1_has_bc);
   free_dev(d_line_ptr);
   free_dev(d_line_cells);
   free_dev(d_color_lines);
@@ -188,7 +195,10 @@ void DeviceMesh::release() noexcept {
 }
 
 DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchDesc>& patches,
-                              bool build_bnd_grad_extrap) {
+                              bool build_bnd_grad_extrap,
+                              const WallDistanceField* wall_dist,
+                              const std::vector<TurbPatchDesc>& turb_bc0,
+                              const std::vector<TurbPatchDesc>& turb_bc1) {
   mesh.validate();
   const MeshTopology& topo = mesh.topology();
   const LsStencilCsr ls = build_ls_stencils_csr(mesh);
@@ -483,6 +493,43 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
   dm.d_bf_u = upload_vec(bf_u);
   dm.d_bf_v = upload_vec(bf_v);
   dm.d_bf_w = upload_vec(bf_w);
+
+  // 8b. Wall distance & turbulence scalar BCs (aligned with d_bf_face)
+  if (wall_dist != nullptr) {
+    if (wall_dist->n_cells != mesh.n_cells) {
+      throw SolverError(ErrCode::CountMismatch, "DeviceMesh::upload: wall_dist cell count mismatch");
+    }
+    dm.d_wall_dist = upload_vec(wall_dist->distance);
+  }
+  auto upload_turb_bc = [&](const std::vector<TurbPatchDesc>& tdescs,
+                            int*& d_kind, double*& d_param, int*& d_has_bc) {
+    std::unordered_map<std::string, TurbPatchDesc> tmap;
+    for (const TurbPatchDesc& td : tdescs) tmap[td.patch_name] = td;
+    std::vector<int> tk;
+    std::vector<double> tp;
+    std::vector<int> th;
+    tk.reserve(bf_face.size());
+    tp.reserve(bf_face.size());
+    th.reserve(bf_face.size());
+    for (const BoundaryPatchDesc& desc : patches) {
+      const BoundaryPatch* patch = mesh.find_patch(desc.patch_name);
+      if (!patch) continue;
+      auto it = tmap.find(desc.patch_name);
+      const int k_val = (it != tmap.end()) ? static_cast<int>(it->second.kind) : 0;
+      const double p_val = (it != tmap.end()) ? it->second.param : 0.0;
+      const int has = (it != tmap.end() && it->second.kind != TurbBcKind::Preserve) ? 1 : 0;
+      for (std::size_t idx = 0; idx < patch->face_ids.size(); ++idx) {
+        tk.push_back(k_val);
+        tp.push_back(p_val);
+        th.push_back(has);
+      }
+    }
+    d_kind = upload_vec(tk);
+    d_param = upload_vec(tp);
+    d_has_bc = upload_vec(th);
+  };
+  upload_turb_bc(turb_bc0, dm.d_bf_turb0_kind, dm.d_bf_turb0_param, dm.d_bf_turb0_has_bc);
+  upload_turb_bc(turb_bc1, dm.d_bf_turb1_kind, dm.d_bf_turb1_param, dm.d_bf_turb1_has_bc);
 
   // 9. Color-sorted LineTopology CSR (descending line length within each color for warp efficiency)
   const LineTopology lt = LineTopology::build(mesh);

@@ -70,8 +70,16 @@ class CudaResidualEvaluator {
   void upload_eddy_viscosity(const std::vector<double>& mu_t, const std::vector<double>& kappa_t);
 
   // Completely GPU-resident residual evaluation: d_U_soa (5*nc) -> d_R_soa (5*nc).
-  // Also updates internal d_prim_, d_mu_eff_, d_kappa_eff_, d_spec_rad_, d_dt_.
+  // Also updates internal d_prim_, d_mu_mol_, d_mu_eff_, d_kappa_eff_, d_dt_.
   void evaluate_on_device(const double* d_U_soa, double* d_R_soa, bool compute_dt = false);
+
+  // Two-stage hooks for strongly coupled turbulence (NV=6/7):
+  // Stage 1: compute d_prim_, d_mu_mol_, d_grad_muscl_, d_grad_visc_ (force_visc_grad=true for SST/SA).
+  void prepare_primitives_and_gradients(const double* d_U_soa, bool force_visc_grad = false);
+  // Stage 2: combine d_mu_mol_ + d_mu_t_ -> d_mu_eff_ and d_kappa_eff_.
+  void update_effective_viscosity();
+  // Stage 3: finish face fluxes and cell residual gather into d_R_soa.
+  void finish_residual_on_device(double* d_R_soa, bool compute_dt = false);
 
   // Convenience host wrapper for verification & benchmarking
   void evaluate(const StateField& states, std::vector<Flux5>& residual_out);
@@ -80,11 +88,15 @@ class CudaResidualEvaluator {
   const DeviceMesh& device_mesh() const { return dmesh_; }
   const ResidualConfig& config() const { return cfg_; }
 
-  // Internal GPU-resident buffers exposed to CudaLineSgsPreconditioner / CudaNewtonKrylovSolver
+  // Internal GPU-resident buffers exposed to CudaLineSgsPreconditioner / CudaTurbTransport / NK
   const double* d_prim() const { return d_prim_; }           // 7 * nc (rho,u,v,w,p,T,a)
+  const double* d_grad_visc() const { return d_grad_visc_; } // 12 * nc (grad u,v,w,T)
+  const double* d_mu_mol() const { return d_mu_mol_; }       // nc
   const double* d_mu_eff() const { return d_mu_eff_; }       // nc
   const double* d_kappa_eff() const { return d_kappa_eff_; } // nc
   const double* d_dt() const { return d_dt_; }               // nc
+  double* d_mu_t_mut() { return d_mu_t_; }                   // nc
+  double* d_kappa_t_mut() { return d_kappa_t_; }             // nc
   double* d_state_buf() { return d_U_internal_; }            // 5 * nc
   double* d_residual_buf() { return d_R_internal_; }         // 5 * nc
 
@@ -103,6 +115,7 @@ class CudaResidualEvaluator {
   double* d_grad_visc_ = nullptr;   // 12 * nc: (u,v,w,T) * 3 dirs * nc
   double* d_gn_buf_ = nullptr;      // 5 * n_bnd_grad_corrs
   double* d_phi_ = nullptr;         // 5 * nc
+  double* d_mu_mol_ = nullptr;      // nc
   double* d_mu_eff_ = nullptr;      // nc
   double* d_kappa_eff_ = nullptr;   // nc
   double* d_mu_t_ = nullptr;        // nc (optional turbulence viscosity, default 0)

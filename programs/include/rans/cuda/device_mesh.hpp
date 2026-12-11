@@ -18,8 +18,24 @@
 #include "rans/bc/farfield_bc.hpp"
 #include "rans/mesh/line_topology.hpp"
 #include "rans/mesh/mesh.hpp"
+#include "rans/mesh/wall_distance.hpp"
 
 namespace rans::cuda {
+
+enum class TurbBcKind : int {
+  Preserve = 0,
+  WallZero = 1,
+  InletRatio = 2,
+  InletFixed = 3,
+  WallOmega = 4,
+  WallLogOmega = 5,
+};
+
+struct TurbPatchDesc {
+  std::string patch_name;
+  TurbBcKind kind = TurbBcKind::Preserve;
+  double param = 0.0;  // ratio / fixed value / beta1
+};
 
 enum class BcKind : int {
   NoSlipAdiabatic = 0,
@@ -125,6 +141,15 @@ struct DeviceMesh {
   double* d_bf_v = nullptr;
   double* d_bf_w = nullptr;
 
+  // Optional wall distance & turbulence scalar BCs (aligned with d_bf_face)
+  double* d_wall_dist = nullptr;       // n_cells (nullptr if laminar)
+  int* d_bf_turb0_kind = nullptr;      // n_bnd_faces_desc (TurbBcKind)
+  double* d_bf_turb0_param = nullptr;  // n_bnd_faces_desc
+  int* d_bf_turb0_has_bc = nullptr;    // n_bnd_faces_desc (0=Preserve, 1=explicit BC)
+  int* d_bf_turb1_kind = nullptr;      // n_bnd_faces_desc (TurbBcKind)
+  double* d_bf_turb1_param = nullptr;  // n_bnd_faces_desc
+  int* d_bf_turb1_has_bc = nullptr;    // n_bnd_faces_desc
+
   // Color-sorted LineTopology CSR for GPU FP32 Multicolor Line-SGS
   int n_lines = 0;
   int max_line_len = 0;
@@ -153,7 +178,10 @@ struct DeviceMesh {
   DeviceMesh& operator=(DeviceMesh&& other) noexcept;
 
   static DeviceMesh upload(const Mesh& mesh, const std::vector<BoundaryPatchDesc>& patches,
-                           bool build_bnd_grad_extrap = true);
+                           bool build_bnd_grad_extrap = true,
+                           const WallDistanceField* wall_dist = nullptr,
+                           const std::vector<TurbPatchDesc>& turb_bc0 = {},
+                           const std::vector<TurbPatchDesc>& turb_bc1 = {});
   void release() noexcept;
 };
 

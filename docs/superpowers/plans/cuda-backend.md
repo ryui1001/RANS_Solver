@@ -38,3 +38,11 @@
 - [x] `programs/tests/verification/cuda_perf_bench.cpp`:
   - 20.9 万セル（`544 × 384`）および 5.2 万セル（`272 × 192`）での CPU（6T）vs GPU（RTX A6000）残差評価・Newton–Krylov 速度比較ベンチマーク（20.9 万セルで残差 **9.18x**、NK **11.17x**）
 - [x] `ctest` 全テスト PASS（CPU ビルド・CUDA ビルド双方）および `python3 scripts/audit_architecture.py --strict` 0 findings を確認し、`main` へコミット。
+
+
+## Phase 6: 強連成乱流輸送（SA / SA-neg `NV = 6`, SST `NV = 7`）GPU 移植
+- [x] `DeviceMesh` へ壁距離 `d_wall_dist` および境界面別乱流 BC 記述子（`TurbPatchDesc`）を追加。
+- [x] `CudaResidualEvaluator` へ 2 段階強連成フック（`prepare_primitives_and_gradients`, `update_effective_viscosity`, `finish_residual_on_device`）を追加。
+- [x] `CudaTurbTransport`（FP64 SoA SA / SA-neg・SST `k-ω` / `k-ln(ω)` 渦粘性クロージャおよびスカラー輸送残差）を実装。
+- [x] `CudaCoupledNewtonKrylovSolver`（統一 `NV = 5 / 6 / 7` Chisholm–Zingg スケーリング・cuBLAS 右前処理 GMRES(m)・`Decoupled` / `FullBlock` 前処理・Constrained PTC）を実装。
+- [x] `cuda_coupled_gate`（SA / SST 残差一致 `< 1e-12` ＋ 強連成 JFNK 収束検証）および `cuda_perf_bench --model sa|sst` で 52k / 209k セル精度・速度を実測（209k セルで 1 matvec あたり **10.06× / 10.37×**、総時間 **30.55× / 35.42×**）。

@@ -96,3 +96,40 @@ GPU 側 Newton–Krylov（`544 × 384`、98 matvecs、計 `2,149.5 ms`）の時�
 - その他（PTC・ラインサーチ等）: `58.8 ms`（2.7%）
 
 2D `544 × 384` ではカラーあたりライン数が 272 本（RTX A6000 の 84 SM に対して約 3.2 スレッド/SM）にとどまるため前処理比率が 44% となっているが、3D 格子（$(i,k)$ 方向に数千〜数万ライン）では全 SM が飽和し、さらなる高速化が見込める。
+
+
+## 6. 強連成乱流輸送（SA / SA-neg `NV = 6`, SST `k-ω` / `k-ln(ω)` `NV = 7`）GPU 拡張
+
+### 6.1 モジュール構成
+
+- `DeviceMesh` 拡張: 壁距離 `d_wall_dist` と境界面別乱流 BC 記述子（`TurbBcKind`: `Preserve`, `WallZero`, `InletRatio`, `InletFixed`, `WallOmega`, `WallLogOmega`）を GPU 常駐化。
+- `CudaResidualEvaluator` 2 段階フック:
+  1. `prepare_primitives_and_gradients()`（原始量・分子粘性 `d_mu_mol_`・粘性速度勾配 `d_grad_visc_`）
+  2. `CudaTurbTransport::compute_eddy_viscosity()` → `update_effective_viscosity()`（`μ_eff = μ_mol + μ_t`, `κ_eff = κ_mol + κ_t`）
+  3. `finish_residual_on_device()`（平均流 5 変数残差）＋ `CudaTurbTransport::evaluate_residual_on_device()`（乱流 1〜2 変数残差）
+- `CudaTurbTransport` (`cuda_turb_transport.hpp/.cu`):
+  - SA / SA-neg（`use_ft2`, `sa_neg` 両対応）および SST `k-ω` / `k-ln(ω)` の渦粘性クロージャ・WLSQ 勾配・生成／破壊源項・1 次風上対流＋拡散流束・セル固定順集約をすべて FP64 SoA で GPU 上実行。
+- `CudaCoupledNewtonKrylovSolver` (`cuda_coupled_nk.hpp/.cu`):
+  - `NV = 5 / 6 / 7` 統一 SoA ベクトル上で Chisholm–Zingg スケーリング・cuBLAS 右前処理 GMRES(m)・`Decoupled`（FP32 5×5 Line-SGS ＋ GPU FD 乱流対角）および `FullBlock`（バッチ列摂動によるセル別 `NV × NV` 密ブロック求解）・Ceze–Fidkowski Constrained PTC ラインサーチを完全 GPU 常駐実行。
+
+### 6.2 精度・性能実測結果（RTX A6000 vs EPYC 7402P `RANS_THREADS=6`）
+
+#### CPU vs GPU 残差一致精度（`cuda_coupled_gate` および `cuda_perf_bench`）
+
+| モデル | 格子 | `mean_rel_L2` | `turb0_rel_L2` | `turb1_rel_L2` |
+| --- | --- | --- | --- | --- |
+| SA-neg (`NV = 6`, `ft2=0`, 負値セル含) | `28 × 20` | `1.77e-14` | `6.09e-18` | — |
+| SA (`NV = 6`, `ft2=1`) | `28 × 20` | `1.77e-14` | `5.36e-17` | — |
+| SST `k-ln(ω)` (`NV = 7`) | `28 × 20` | `1.72e-14` | `2.36e-15` | `4.41e-15` |
+| SST `k-ω` (`NV = 7`) | `28 × 20` | `1.72e-14` | `2.36e-15` | `1.19e-16` |
+| SA-neg (`NV = 6`) | `544 × 384` (209k) | `2.48e-14` | `1.85e-15` | — |
+| SST `k-ln(ω)` (`NV = 7`) | `544 × 384` (209k) | `2.45e-14` | `2.68e-15` | `6.38e-16` |
+
+#### 強連成 JFNK 速度比較（`Decoupled` 前処理、`gmres_max=40`）
+
+| モデル | 格子（セル数） | CPU (`RANS_THREADS=6`) | GPU (RTX A6000) | 1 matvec あたり倍率 | 総時間倍率 |
+| --- | --- | --- | --- | --- | --- |
+| SA-neg (`NV = 6`) | `272 × 192` (52k, 3 steps) | 5,934.2 ms (48.25 ms/mv) | 471.6 ms (8.73 ms/mv) | **5.52×** | **12.58×** |
+| SST `k-ln(ω)` (`NV = 7`) | `272 × 192` (52k, 3 steps) | 6,918.1 ms (56.25 ms/mv) | 438.9 ms (8.78 ms/mv) | **6.41×** | **15.76×** |
+| SA-neg (`NV = 6`) | `544 × 384` (209k, 2 steps) | 17,536.8 ms (213.86 ms/mv) | 574.0 ms (21.26 ms/mv) | **10.06×** | **30.55×** |
+| SST `k-ln(ω)` (`NV = 7`) | `544 × 384` (209k, 2 steps) | 19,042.0 ms (232.22 ms/mv) | 537.7 ms (22.40 ms/mv) | **10.37×** | **35.42×** |
