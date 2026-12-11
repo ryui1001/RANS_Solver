@@ -191,3 +191,38 @@ set_tests_properties(blasius_verification_quick PROPERTIES LABELS "verification"
 add_test(NAME perf_bench_smoke
   COMMAND perf_bench --mode residual --nx 16 --ny 12 --steps 3 --repeats 1)
 set_tests_properties(perf_bench_smoke PROPERTIES LABELS "perf")
+
+# ---------------------------------------------------------------------------
+# Optional CUDA Backend (-DRANS_ENABLE_CUDA=ON)
+# ---------------------------------------------------------------------------
+option(RANS_ENABLE_CUDA "Enable GPU-resident CUDA backend (SoA FP64 residual + FP32 Line-SGS + cuBLAS GMRES)" OFF)
+if(RANS_ENABLE_CUDA)
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  set(CMAKE_CUDA_STANDARD 20)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 86)
+  endif()
+
+  add_library(rans_cuda_lib STATIC
+    src/cuda/device_mesh.cu
+    src/cuda/cuda_residual.cu
+    src/cuda/cuda_line_sgs.cu
+    src/cuda/cuda_newton_krylov.cu)
+  target_include_directories(rans_cuda_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(rans_cuda_lib PUBLIC rans_solver_lib CUDA::cudart CUDA::cublas)
+  target_compile_definitions(rans_cuda_lib PUBLIC RANS_ENABLE_CUDA)
+  target_compile_options(rans_cuda_lib PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr -O3>)
+
+  add_executable(cuda_backend_gate tests/gates/cuda_backend_gate.cpp)
+  target_link_libraries(cuda_backend_gate PRIVATE rans_cuda_lib)
+  add_test(NAME cuda_backend_gate COMMAND cuda_backend_gate)
+  set_tests_properties(cuda_backend_gate PROPERTIES LABELS "gate;cuda")
+
+  add_executable(cuda_perf_bench
+    tests/verification/cuda_perf_bench.cpp
+    tests/verification/blasius_report.cpp)
+  target_link_libraries(cuda_perf_bench PRIVATE rans_cuda_lib)
+endif()
