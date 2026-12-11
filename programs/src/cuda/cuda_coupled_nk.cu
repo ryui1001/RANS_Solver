@@ -404,6 +404,26 @@ __global__ void k_unscale_mean_rhs(int nc, const double* __restrict__ r_hat,
   mean_rhs[idx] = r_hat[idx] / (row_scale[m] * cell_row_scale[c]);
 }
 
+__global__ void k_unscale_coupled_rhs(int nc, int nv, const double* __restrict__ r_hat,
+                                      const double* __restrict__ row_scale,
+                                      const double* __restrict__ cell_row_scale,
+                                      double* __restrict__ rhs_phys) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= nv * nc) return;
+  const int m = idx / nc;
+  const int c = idx - m * nc;
+  rhs_phys[idx] = r_hat[idx] / (row_scale[m] * cell_row_scale[c]);
+}
+
+__global__ void k_scale_coupled_out(int nc, int nv, const double* __restrict__ sol_phys,
+                                    const double* __restrict__ col_scale,
+                                    double* __restrict__ z_hat) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= nv * nc) return;
+  const int m = idx / nc;
+  z_hat[idx] = sol_phys[idx] / col_scale[m];
+}
+
 __global__ void k_scale_decoupled_out(int nc, int ns,
                                       const double* __restrict__ mean_out,
                                       const double* __restrict__ r_hat,
@@ -623,8 +643,8 @@ void CudaCoupledNewtonKrylovSolver::allocate() {
   d_w_hat_ = dev_alloc<double>(nd);
   d_V_ = dev_alloc<double>(static_cast<std::size_t>(basis_vecs_) * nd);
 
-  d_mean_rhs_ = dev_alloc<double>(5 * nc);
-  d_mean_out_ = dev_alloc<double>(5 * nc);
+  d_mean_rhs_ = dev_alloc<double>(nd);
+  d_mean_out_ = dev_alloc<double>(nd);
   if (ns_ > 0) {
     const auto& dm = residual_.device_mesh();
     nnz_off_ = 0;
@@ -870,6 +890,19 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
       }
     }
     precond_ms_accum += elapsed_ms(t0);
+  } else if (cfg_.precond_mode == CoupledPrecondKind::CoupledLineSgs) {
+    const int turb_kind = (turb_ != nullptr) ? static_cast<int>(turb_->config().model) : 0;
+    const bool sa_neg = (turb_ != nullptr) ? turb_->config().sa_neg : false;
+    const bool sa_ft2 = (turb_ != nullptr) ? turb_->config().sa_use_ft2 : false;
+    const bool sst_log = (turb_ != nullptr) ? turb_->config().sst_use_log_omega : true;
+    const double* d_phi = (ns_ > 0) ? (d_U + static_cast<std::size_t>(5) * nc_) : nullptr;
+    const double* d_tg = (turb_ != nullptr && ns_ > 0) ? turb_->d_grad_phi() : nullptr;
+    mean_precond_.build_coupled(
+        nv_, turb_kind, sa_neg, sa_ft2, sst_log, residual_.d_prim(), residual_.d_mu_mol(),
+        residual_.d_mu_eff(), residual_.d_kappa_eff(), residual_.d_grad_visc(), d_phi, d_tg,
+        residual_.d_dt(), ptc_scale, static_cast<int>(residual_.config().flux),
+        residual_.config().enable_viscous);
+    precond_ms_accum += elapsed_ms(t0);
   } else {
     // FullBlock: NV batched column perturbations on GPU
     for (int j = 0; j < nv_; ++j) {
@@ -945,6 +978,12 @@ void CudaCoupledNewtonKrylovSolver::apply_precond_on_device(const double* d_r_ha
         k_scale_turb_out<<<grd_c, blk>>>(nc_, s, x_s, d_col_scale_, d_z_hat);
       }
     }
+  } else if (cfg_.precond_mode == CoupledPrecondKind::CoupledLineSgs) {
+    k_unscale_coupled_rhs<<<(n_dof_ + blk - 1) / blk, blk>>>(nc_, nv_, d_r_hat, d_row_scale_,
+                                                             d_cell_row_scale_, d_mean_rhs_);
+    mean_precond_.apply(d_mean_rhs_, d_mean_out_);
+    k_scale_coupled_out<<<(n_dof_ + blk - 1) / blk, blk>>>(nc_, nv_, d_mean_out_, d_col_scale_,
+                                                           d_z_hat);
   } else {
     k_apply_full_block<<<(nc_ + blk - 1) / blk, blk>>>(nc_, nv_, d_full_blk_, d_r_hat,
                                                        d_row_scale_, d_cell_row_scale_,
@@ -1230,6 +1269,11 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
     double cand_norm = cur_norm;
     if (gmres_rel <= 0.25) {
       for (int ls = 0; ls < cfg_.max_line_search; ++ls) {
+        // In PTC, do not backtrack to tiny alpha (< 0.25) chasing negligible strict decrease
+        // when the full step (alpha=1) was already admissible within a mild bounded increase.
+        if (has_ptc_adm && ptc_alpha >= 0.999 && ptc_norm <= 1.15 * cur_norm && alpha < 0.25) {
+          break;
+        }
         k_trial_update<<<grd_dof, blk>>>(n_dof_, alpha, d_U_, d_du_, d_U_cand_);
         if (check_admissible_on_device(d_U_, d_U_cand_)) {
           eval_coupled_on_device(d_U_cand_, d_R_cand_, /*compute_dt=*/true, rep.residual_ms);
@@ -1279,9 +1323,9 @@ CoupledNkReport CudaCoupledNewtonKrylovSolver::solve(StateField& states, TurbFie
           mv <= (cfg_.gmres_max_iter * 2) / 3) {
         cfl = std::min(cfl * cfg_.cfl_growth, cfg_.cfl_max);
       } else if (!strict_decrease && alpha >= 0.999 && gmres_conv &&
-                 cfl < cfg_.cfl0 && mv <= 4 && cand_norm <= 1.02 * cur_norm) {
-        // Recover CFL up to cfl0 during easy bounded PTC transients so tiny CFL cannot deadlock
-        cfl = std::min(cfl * 1.5, cfg_.cfl0);
+                 mv <= std::max(4, cfg_.gmres_max_iter / 4) && cand_norm <= 1.05 * cur_norm) {
+        // Advance CFL during easy bounded PTC transients (e.g., wake/turbulence front marching)
+        cfl = std::min(cfl * cfg_.cfl_growth, cfg_.cfl_max);
       } else if (alpha < 0.25 || !gmres_conv) {
         cfl = std::max(cfl * cfg_.cfl_shrink, cfg_.cfl_min);
       }

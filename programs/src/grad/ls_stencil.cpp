@@ -297,45 +297,84 @@ LsStencilCsr build_ls_stencils_csr(const Mesh& mesh) {
   csr.weights.assign(3 * nnz, 0.0);
   csr.inv.resize(9 * nc);
   csr.rank.resize(nc);
-  std::vector<double> w_buf;
+  std::vector<double> w_visc_buf;
+  std::vector<double> w_muscl_buf;
   for (std::size_t c = 0; c < nc; ++c) {
     const std::size_t b = csr.row_ptr[c];
     const std::size_t e = csr.row_ptr[c + 1];
     const std::size_t m = e - b;
-    w_buf.resize(m);
-    double ata[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    w_visc_buf.resize(m);
+    w_muscl_buf.resize(m);
+    // Viscous/turbulence gradients use w = 1/r (w^2 = 1/r^2) for O(1) directional
+    // conditioning on high-aspect-ratio curved boundary layers.
+    // Inviscid MUSCL gradients use w = 1/sqrt(r) (w^2 = 1/r) via Householder QR:
+    // on a 1D stretched grid this yields the exact central difference
+    // (q_{i+1} - q_{i-1}) / (dx_- + dx_+), eliminating the stretched-grid sawtooth
+    // instability of w = 1/r while avoiding normal-equation condition-number squaring.
     for (std::size_t k = 0; k < m; ++k) {
       const std::size_t p = b + k;
       const double* d = &csr.dx[3 * p];
       const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-      const double w = (r2 > 1e-300) ? (1.0 / std::sqrt(r2)) : 0.0;
-      const double w2 = w * w;
-      w_buf[k] = w;
-      csr.wdx[3 * p + 0] = w2 * d[0];
-      csr.wdx[3 * p + 1] = w2 * d[1];
-      csr.wdx[3 * p + 2] = w2 * d[2];
-      for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) ata[i][j] += w2 * d[i] * d[j];
+      if (r2 > 1e-300) {
+        const double r = std::sqrt(r2);
+        w_visc_buf[k] = 1.0 / r;
+        w_muscl_buf[k] = 1.0 / std::sqrt(r);
+      } else {
+        w_visc_buf[k] = 0.0;
+        w_muscl_buf[k] = 0.0;
+      }
     }
-    double inv[3][3];
-    const int sym_rank = sym3_pseudoinverse(ata, inv);
-    for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j)
-        csr.inv[9 * c + static_cast<std::size_t>(3 * i + j)] = inv[i][j];
 
-    const int qr_rank = (m > 0) ? compute_cell_qr_weights(&csr.dx[3 * b], w_buf.data(), m,
-                                                          &csr.weights[3 * b])
-                                : 0;
+    const int muscl_qr_rank =
+        (m > 0) ? compute_cell_qr_weights(&csr.dx[3 * b], w_muscl_buf.data(), m, &csr.wdx[3 * b])
+                : 0;
+    if (muscl_qr_rank >= 0) {
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          csr.inv[9 * c + static_cast<std::size_t>(3 * i + j)] = (i == j) ? 1.0 : 0.0;
+    } else {
+      double ata_m[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+      for (std::size_t k = 0; k < m; ++k) {
+        const std::size_t p = b + k;
+        const double* d = &csr.dx[3 * p];
+        const double w2 = w_muscl_buf[k] * w_muscl_buf[k];
+        csr.wdx[3 * p + 0] = w2 * d[0];
+        csr.wdx[3 * p + 1] = w2 * d[1];
+        csr.wdx[3 * p + 2] = w2 * d[2];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) ata_m[i][j] += w2 * d[i] * d[j];
+      }
+      double inv_m[3][3];
+      sym3_pseudoinverse(ata_m, inv_m);
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          csr.inv[9 * c + static_cast<std::size_t>(3 * i + j)] = inv_m[i][j];
+    }
+
+    const int qr_rank =
+        (m > 0) ? compute_cell_qr_weights(&csr.dx[3 * b], w_visc_buf.data(), m, &csr.weights[3 * b])
+                : 0;
     if (qr_rank >= 0) {
       csr.rank[c] = qr_rank;
     } else {
-      csr.rank[c] = sym_rank;
+      double ata_v[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
       for (std::size_t k = 0; k < m; ++k) {
         const std::size_t p = b + k;
-        const double* wd = &csr.wdx[3 * p];
+        const double* d = &csr.dx[3 * p];
+        const double w2 = w_visc_buf[k] * w_visc_buf[k];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) ata_v[i][j] += w2 * d[i] * d[j];
+      }
+      double inv_v[3][3];
+      csr.rank[c] = sym3_pseudoinverse(ata_v, inv_v);
+      for (std::size_t k = 0; k < m; ++k) {
+        const std::size_t p = b + k;
+        const double* d = &csr.dx[3 * p];
+        const double w2 = w_visc_buf[k] * w_visc_buf[k];
+        const double wd[3] = {w2 * d[0], w2 * d[1], w2 * d[2]};
         for (int i = 0; i < 3; ++i) {
           csr.weights[3 * p + static_cast<std::size_t>(i)] =
-              inv[i][0] * wd[0] + inv[i][1] * wd[1] + inv[i][2] * wd[2];
+              inv_v[i][0] * wd[0] + inv_v[i][1] * wd[1] + inv_v[i][2] * wd[2];
         }
       }
     }

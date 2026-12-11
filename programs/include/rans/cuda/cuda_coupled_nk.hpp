@@ -28,6 +28,7 @@ namespace rans::cuda {
 enum class CoupledPrecondKind : int {
   Decoupled = 0,
   FullBlock = 1,
+  CoupledLineSgs = 2,
 };
 
 struct CoupledNkConfig {

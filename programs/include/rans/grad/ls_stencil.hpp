@@ -35,9 +35,9 @@ struct LsStencilCsr {
   std::vector<std::size_t> row_ptr;  // size n_cells + 1
   std::vector<long long> neighbours; // size nnz
   std::vector<double> dx;            // size 3 * nnz, packed [dx, dy, dz]
-  std::vector<double> wdx;           // size 3 * nnz, inverse-distance-squared weighted dx / |dx|^2
-  std::vector<double> weights;       // size 3 * nnz, direct Householder-QR WLSQ weights c_{ik}
-  std::vector<double> inv;           // size 9 * n_cells, pseudoinverse of sum (dx/|dx|)(dx/|dx|)^T
+  std::vector<double> wdx;           // size 3 * nnz, MUSCL Householder-QR WLSQ weights (w = 1/sqrt(|dx|)) or fallback w^2*dx
+  std::vector<double> weights;       // size 3 * nnz, viscous/turb Householder-QR WLSQ weights (w = 1/|dx|)
+  std::vector<double> inv;           // size 9 * n_cells, identity when MUSCL QR succeeds, else pseudoinverse fallback
   std::vector<int> rank;             // size n_cells
 };
 

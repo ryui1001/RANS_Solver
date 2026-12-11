@@ -26,20 +26,30 @@ struct LineSgsConfig {
 
 class CudaLineSgsPreconditioner {
  public:
-  CudaLineSgsPreconditioner(const DeviceMesh& dmesh, double gamma, double R, LineSgsConfig cfg = {});
+  CudaLineSgsPreconditioner(const DeviceMesh& dmesh, double gamma, double R, LineSgsConfig cfg = {},
+                            int nv = 5);
   ~CudaLineSgsPreconditioner();
   CudaLineSgsPreconditioner(const CudaLineSgsPreconditioner&) = delete;
   CudaLineSgsPreconditioner& operator=(const CudaLineSgsPreconditioner&) = delete;
 
   // Build 5x5 diagonal/off-diagonal blocks (exact 1st-order flux Jacobian) and factorize each
-  // line's Block-Thomas LU in FP32.
+  // line's Block-Thomas LU in FP64.
   void build(const double* d_prim, const double* d_mu_eff, const double* d_kappa_eff,
              const double* d_dt, double ptc_diag, int flux_kind = 0, bool enable_visc = true);
 
-  // Solve M * z = r completely on GPU (inputs/outputs are FP64 SoA 5*nc, internal math FP32).
+  // Build coupled NVxNV (NV=5,6,7) blocks including mean-flow <-> turbulence coupling and
+  // factorize each line's Block-Thomas LU in FP64.
+  void build_coupled(int nv, int turb_kind, bool sa_neg, bool sa_use_ft2, bool sst_use_log_omega,
+                     const double* d_prim, const double* d_mu_mol, const double* d_mu_eff,
+                     const double* d_kappa_eff, const double* d_grad_visc, const double* d_phi,
+                     const double* d_turb_grad_phi, const double* d_dt, double ptc_diag,
+                     int flux_kind = 0, bool enable_visc = true);
+
+  // Solve M * z = r completely on GPU (inputs/outputs are FP64 SoA nv*nc).
   void apply(const double* d_rhs_fp64, double* d_sol_fp64);
 
  private:
+  void ensure_nv(int nv);
   void allocate();
   void release() noexcept;
 
@@ -47,15 +57,17 @@ class CudaLineSgsPreconditioner {
   double gamma_ = 1.4;
   double R_ = 287.058;
   LineSgsConfig cfg_;
+  int nv_ = 5;
+  int nnz_off_ = 0;
 
-  // FP64 5x5 block matrices (25 doubles per cell / per off-line edge)
-  double* d_B_inv_ = nullptr;   // 25 * nc (inverted Block-Thomas pivot D_p^{-1})
-  double* d_K_ = nullptr;       // 25 * nc (L_j * D_{j-1}^{-1} multiplier along line)
-  double* d_U_ = nullptr;       // 25 * nc (upper tridiagonal block along line)
-  double* d_diag_ = nullptr;    // 25 * nc (raw diagonal block before LU)
-  double* d_L_y_ = nullptr;     // 25 * nc (lower tridiagonal block along line)
-  double* d_off_blk_ = nullptr; // 25 * nnz_off (cross-line off-diagonal blocks)
-  double* d_work_ = nullptr;    // 5 * nc (FP64 SoA solution / scratch)
+  // FP64 NVxNV block matrices (NV*NV doubles per cell / per off-line edge)
+  double* d_B_inv_ = nullptr;    // nv*nv * nc (inverted Block-Thomas pivot D_p^{-1})
+  double* d_K_ = nullptr;        // nv*nv * nc (L_j * D_{j-1}^{-1} multiplier along line)
+  double* d_U_ = nullptr;        // nv*nv * nc (upper tridiagonal block along line)
+  double* d_diag_ = nullptr;     // nv*nv * nc (raw diagonal block before LU)
+  double* d_L_y_ = nullptr;      // nv*nv * nc (lower tridiagonal block along line)
+  double* d_off_blk_ = nullptr;  // nv*nv * nnz_off (cross-line off-diagonal blocks)
+  double* d_work_ = nullptr;     // nv * nc (FP64 SoA solution / scratch)
 };
 
 }  // namespace rans::cuda

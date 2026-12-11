@@ -276,18 +276,19 @@ __device__ inline void bnd_flux_1st_j(double gamma, double R, int flux_kind, boo
   }
 }
 
-__device__ inline bool invert_5x5_d(const double in[25], double out[25]) {
-  double a[5][10];
-  for (int i = 0; i < 5; ++i) {
-    for (int j = 0; j < 5; ++j) {
-      a[i][j] = in[i * 5 + j];
-      a[i][5 + j] = (i == j) ? 1.0 : 0.0;
+template <int NV>
+__device__ inline bool invert_nv_d(const double in[NV * NV], double out[NV * NV]) {
+  double a[NV][2 * NV];
+  for (int i = 0; i < NV; ++i) {
+    for (int j = 0; j < NV; ++j) {
+      a[i][j] = in[i * NV + j];
+      a[i][NV + j] = (i == j) ? 1.0 : 0.0;
     }
   }
-  for (int col = 0; col < 5; ++col) {
+  for (int col = 0; col < NV; ++col) {
     int piv = col;
     double best = fabs(a[col][col]);
-    for (int r = col + 1; r < 5; ++r) {
+    for (int r = col + 1; r < NV; ++r) {
       const double v = fabs(a[r][col]);
       if (v > best) {
         best = v;
@@ -296,40 +297,44 @@ __device__ inline bool invert_5x5_d(const double in[25], double out[25]) {
     }
     if (best < 1.0e-30 || !isfinite(best)) return false;
     if (piv != col) {
-      for (int j = col; j < 10; ++j) {
+      for (int j = col; j < 2 * NV; ++j) {
         const double tmp = a[col][j];
         a[col][j] = a[piv][j];
         a[piv][j] = tmp;
       }
     }
     const double inv_p = 1.0 / a[col][col];
-    for (int j = col; j < 10; ++j) a[col][j] *= inv_p;
-    for (int r = 0; r < 5; ++r) {
+    for (int j = col; j < 2 * NV; ++j) a[col][j] *= inv_p;
+    for (int r = 0; r < NV; ++r) {
       if (r == col) continue;
       const double f = a[r][col];
-      for (int j = col; j < 10; ++j) a[r][j] -= f * a[col][j];
+      for (int j = col; j < 2 * NV; ++j) a[r][j] -= f * a[col][j];
     }
   }
-  for (int i = 0; i < 5; ++i) {
-    for (int j = 0; j < 5; ++j) out[i * 5 + j] = a[i][5 + j];
+  for (int i = 0; i < NV; ++i) {
+    for (int j = 0; j < NV; ++j) out[i * NV + j] = a[i][NV + j];
   }
   return true;
 }
 
-__device__ inline void mat5_mul_d(const double A[25], const double B[25], double C[25]) {
-  for (int i = 0; i < 5; ++i) {
-    for (int j = 0; j < 5; ++j) {
+template <int NV>
+__device__ inline void mat_nv_mul_d(const double A[NV * NV], const double B[NV * NV],
+                                    double C[NV * NV]) {
+  for (int i = 0; i < NV; ++i) {
+    for (int j = 0; j < NV; ++j) {
       double s = 0.0;
-      for (int k = 0; k < 5; ++k) s += A[i * 5 + k] * B[k * 5 + j];
-      C[i * 5 + j] = s;
+      for (int k = 0; k < NV; ++k) s += A[i * NV + k] * B[k * NV + j];
+      C[i * NV + j] = s;
     }
   }
 }
 
-__device__ inline void mat5_vec_d(const double A[25], const double x[5], double y[5]) {
-  for (int i = 0; i < 5; ++i) {
-    y[i] = A[i * 5 + 0] * x[0] + A[i * 5 + 1] * x[1] + A[i * 5 + 2] * x[2] +
-           A[i * 5 + 3] * x[3] + A[i * 5 + 4] * x[4];
+template <int NV>
+__device__ inline void mat_nv_vec_d(const double A[NV * NV], const double x[NV], double y[NV]) {
+  for (int i = 0; i < NV; ++i) {
+    double s = 0.0;
+    for (int k = 0; k < NV; ++k) s += A[i * NV + k] * x[k];
+    y[i] = s;
   }
 }
 
@@ -552,6 +557,7 @@ __global__ void k_add_periodic_diag_d(int n_per, int nc, double gamma, double R,
   }
 }
 
+template <int NV>
 __global__ void k_factorize_lines_d(int n_lines, const int* __restrict__ line_ptr,
                                     const int* __restrict__ line_cells,
                                     const double* __restrict__ d_diag,
@@ -564,45 +570,47 @@ __global__ void k_factorize_lines_d(int n_lines, const int* __restrict__ line_pt
   const int beg = line_ptr[l];
   const int end = line_ptr[l + 1];
   if (beg >= end) return;
+  constexpr int NN = NV * NV;
 
-  double prev_inv[25];
+  double prev_inv[NN];
   {
     const int c0 = line_cells[beg];
-    double D0[25];
-    for (int q = 0; q < 25; ++q) D0[q] = d_diag[25 * c0 + q];
-    if (!invert_5x5_d(D0, prev_inv)) {
-      for (int q = 0; q < 25; ++q) prev_inv[q] = 0.0;
-      for (int i = 0; i < 5; ++i) prev_inv[i * 5 + i] = 1.0 / fmax(fabs(D0[i * 5 + i]), 1.0e-12);
+    double D0[NN];
+    for (int q = 0; q < NN; ++q) D0[q] = d_diag[NN * c0 + q];
+    if (!invert_nv_d<NV>(D0, prev_inv)) {
+      for (int q = 0; q < NN; ++q) prev_inv[q] = 0.0;
+      for (int i = 0; i < NV; ++i) prev_inv[i * NV + i] = 1.0 / fmax(fabs(D0[i * NV + i]), 1.0e-12);
     }
-    for (int q = 0; q < 25; ++q) {
-      d_B_inv[25 * c0 + q] = prev_inv[q];
-      d_K[25 * c0 + q] = 0.0;
+    for (int q = 0; q < NN; ++q) {
+      d_B_inv[NN * c0 + q] = prev_inv[q];
+      d_K[NN * c0 + q] = 0.0;
     }
   }
   for (int p = beg + 1; p < end; ++p) {
     const int c = line_cells[p];
     const int c_prev = line_cells[p - 1];
-    double L[25], U_prev[25], K[25], KU[25], Bp[25], cur_inv[25];
-    for (int q = 0; q < 25; ++q) {
-      L[q] = d_Ly[25 * c + q];
-      U_prev[q] = d_Uy[25 * c_prev + q];
-      Bp[q] = d_diag[25 * c + q];
+    double L[NN], U_prev[NN], K[NN], KU[NN], Bp[NN], cur_inv[NN];
+    for (int q = 0; q < NN; ++q) {
+      L[q] = d_Ly[NN * c + q];
+      U_prev[q] = d_Uy[NN * c_prev + q];
+      Bp[q] = d_diag[NN * c + q];
     }
-    mat5_mul_d(L, prev_inv, K);
-    mat5_mul_d(K, U_prev, KU);
-    for (int q = 0; q < 25; ++q) Bp[q] -= KU[q];
-    if (!invert_5x5_d(Bp, cur_inv)) {
-      for (int q = 0; q < 25; ++q) cur_inv[q] = 0.0;
-      for (int i = 0; i < 5; ++i) cur_inv[i * 5 + i] = 1.0 / fmax(fabs(Bp[i * 5 + i]), 1.0e-12);
+    mat_nv_mul_d<NV>(L, prev_inv, K);
+    mat_nv_mul_d<NV>(K, U_prev, KU);
+    for (int q = 0; q < NN; ++q) Bp[q] -= KU[q];
+    if (!invert_nv_d<NV>(Bp, cur_inv)) {
+      for (int q = 0; q < NN; ++q) cur_inv[q] = 0.0;
+      for (int i = 0; i < NV; ++i) cur_inv[i * NV + i] = 1.0 / fmax(fabs(Bp[i * NV + i]), 1.0e-12);
     }
-    for (int q = 0; q < 25; ++q) {
-      d_K[25 * c + q] = K[q];
-      d_B_inv[25 * c + q] = cur_inv[q];
+    for (int q = 0; q < NN; ++q) {
+      d_K[NN * c + q] = K[q];
+      d_B_inv[NN * c + q] = cur_inv[q];
       prev_inv[q] = cur_inv[q];
     }
   }
 }
 
+template <int NV>
 __global__ void k_solve_color_lines_d(int nc, int col_beg, int col_count,
                                       const int* __restrict__ color_lines,
                                       const int* __restrict__ line_ptr,
@@ -621,45 +629,661 @@ __global__ void k_solve_color_lines_d(int nc, int col_beg, int col_count,
   const int beg = line_ptr[l];
   const int end = line_ptr[l + 1];
   if (beg >= end) return;
+  constexpr int NN = NV * NV;
 
-  double prev_y[5] = {0, 0, 0, 0, 0};
+  double prev_y[NV];
+  for (int m = 0; m < NV; ++m) prev_y[m] = 0.0;
   for (int p = beg; p < end; ++p) {
     const int c = line_cells[p];
-    double b[5];
-    for (int m = 0; m < 5; ++m) b[m] = rhs[m * nc + c];
+    double b[NV];
+    for (int m = 0; m < NV; ++m) b[m] = rhs[m * nc + c];
     for (int e = off_ptr[c]; e < off_ptr[c + 1]; ++e) {
       const int nb = off_nb[e];
-      double xnb[5], prod[5];
-      for (int m = 0; m < 5; ++m) xnb[m] = sol[m * nc + nb];
-      mat5_vec_d(&d_off_blk[25 * e], xnb, prod);
-      for (int m = 0; m < 5; ++m) b[m] -= 0.5 * prod[m];
+      double xnb[NV], prod[NV];
+      for (int m = 0; m < NV; ++m) xnb[m] = sol[m * nc + nb];
+      mat_nv_vec_d<NV>(&d_off_blk[NN * e], xnb, prod);
+      for (int m = 0; m < NV; ++m) b[m] -= 0.5 * prod[m];
     }
     if (p > beg) {
-      double Kprev[5];
-      mat5_vec_d(&d_K[25 * c], prev_y, Kprev);
-      for (int m = 0; m < 5; ++m) b[m] -= Kprev[m];
+      double Kprev[NV];
+      mat_nv_vec_d<NV>(&d_K[NN * c], prev_y, Kprev);
+      for (int m = 0; m < NV; ++m) b[m] -= Kprev[m];
     }
-    for (int m = 0; m < 5; ++m) {
+    for (int m = 0; m < NV; ++m) {
       prev_y[m] = b[m];
       sol[m * nc + c] = b[m];
     }
   }
 
-  double next_x[5] = {0, 0, 0, 0, 0};
+  double next_x[NV];
+  for (int m = 0; m < NV; ++m) next_x[m] = 0.0;
   for (int p = end - 1; p >= beg; --p) {
     const int c = line_cells[p];
-    double y[5];
-    for (int m = 0; m < 5; ++m) y[m] = sol[m * nc + c];
+    double y[NV];
+    for (int m = 0; m < NV; ++m) y[m] = sol[m * nc + c];
     if (p + 1 < end) {
-      double Ux[5];
-      mat5_vec_d(&d_Uy[25 * c], next_x, Ux);
-      for (int m = 0; m < 5; ++m) y[m] -= Ux[m];
+      double Ux[NV];
+      mat_nv_vec_d<NV>(&d_Uy[NN * c], next_x, Ux);
+      for (int m = 0; m < NV; ++m) y[m] -= Ux[m];
     }
-    double x[5];
-    mat5_vec_d(&d_B_inv[25 * c], y, x);
-    for (int m = 0; m < 5; ++m) {
+    double x[NV];
+    mat_nv_vec_d<NV>(&d_B_inv[NN * c], y, x);
+    for (int m = 0; m < NV; ++m) {
       next_x[m] = x[m];
       sol[m * nc + c] = x[m];
+    }
+  }
+}
+
+// ============================================================================
+// Coupled NV=6/7 (SA-neg / SST) turbulence & coupling Jacobian helpers
+// ============================================================================
+__device__ inline double sst_mut_j(bool use_log_omega, double rho, double nu, double d,
+                                   double k_val, double phi1, double vort) {
+  const double k = fmax(k_val, 0.0);
+  const double tw = use_log_omega ? fmin(50.0, fmax(-30.0, phi1)) : 0.0;
+  const double w = use_log_omega ? exp(tw) : fmax(phi1, 1.0e-10);
+  const double arg2 = fmax(2.0 * sqrt(k) / (0.09 * w * d), 500.0 * nu / (d * d * w));
+  const double f2 = tanh(arg2 * arg2);
+  const double denom = fmax(0.31 * w, vort * f2);
+  return rho * 0.31 * k / fmax(denom, 1.0e-30);
+}
+
+__device__ inline void compute_dmut_dphi_j(int turb_kind, bool sst_use_log_omega,
+                                           double gamma, double R, double cp_over_prt,
+                                           double rho, double mu_mol, double d_wall,
+                                           double vort, const double phi[2],
+                                           double dmut_dphi[2], double dkap_dphi[2]) {
+  dmut_dphi[0] = 0.0;
+  dmut_dphi[1] = 0.0;
+  dkap_dphi[0] = 0.0;
+  dkap_dphi[1] = 0.0;
+  const double nu = mu_mol / fmax(rho, 1.0e-15);
+  if (turb_kind == 1) {
+    const double nh = phi[0];
+    if (nh > 0.0) {
+      const double chi = nh / fmax(nu, 1.0e-30);
+      const double c3 = chi * chi * chi;
+      const double denom = c3 + 357.911;
+      const double fv1 = c3 / denom;
+      const double dmut = rho * fv1 * (1.0 + 3.0 * 357.911 / denom);
+      dmut_dphi[0] = dmut;
+      dkap_dphi[0] = dmut * cp_over_prt;
+    }
+  } else if (turb_kind == 2) {
+    const double m0 = sst_mut_j(sst_use_log_omega, rho, nu, d_wall, phi[0], phi[1], vort);
+    const double h0 = 1.0e-7 * fmax(fabs(phi[0]), 1.0e-6);
+    const double m_k = sst_mut_j(sst_use_log_omega, rho, nu, d_wall, phi[0] + h0, phi[1], vort);
+    dmut_dphi[0] = (m_k - m0) / h0;
+    dkap_dphi[0] = dmut_dphi[0] * cp_over_prt;
+    const double h1 = 1.0e-7 * fmax(fabs(phi[1]), 1.0);
+    const double m_w = sst_mut_j(sst_use_log_omega, rho, nu, d_wall, phi[0], phi[1] + h1, vort);
+    dmut_dphi[1] = (m_w - m0) / h1;
+    dkap_dphi[1] = dmut_dphi[1] * cp_over_prt;
+  }
+}
+
+__device__ inline void turb_face_flux_j(int turb_kind, bool sa_neg, bool sst_use_log_omega,
+                                        double gamma, double R,
+                                        const double UL[5], const double UR[5],
+                                        const double phiL[2], const double phiR[2],
+                                        double muL, double muR, double d_wall_L, double d_wall_R,
+                                        double vortL, double vortR,
+                                        double nx, double ny, double nz, double area, double inv_d,
+                                        double f_out[2]) {
+  double rL, uL, vL, wL, pL, TL, aL;
+  double rR, uR, vR, wR, pR, TR, aR;
+  cons_to_prim_j(UL, gamma, R, rL, uL, vL, wL, pL, TL, aL);
+  cons_to_prim_j(UR, gamma, R, rR, uR, vR, wR, pR, TR, aR);
+  const double uf = 0.5 * (uL + uR), vf = 0.5 * (vL + vR), wf = 0.5 * (wL + wR);
+  const double vn = uf * nx + vf * ny + wf * nz;
+  if (turb_kind == 1) {
+    const double mdot = vn * area;
+    const double nuL = muL / fmax(rL, 1.0e-15);
+    const double nuR = muR / fmax(rR, 1.0e-15);
+    const double nu_f = 0.5 * (nuL + nuR);
+    const double nh_f = 0.5 * (phiL[0] + phiR[0]);
+    double fn_f = 1.0;
+    if (sa_neg && nh_f < 0.0) {
+      const double chi_f = nh_f / fmax(nu_f, 1.0e-30);
+      const double c3 = chi_f * chi_f * chi_f;
+      fn_f = (16.0 + c3) / (16.0 - c3);
+    }
+    const double diff = ((nu_f + fn_f * nh_f) / (2.0 / 3.0)) * (area * inv_d);
+    f_out[0] = (fmax(mdot, 0.0) + diff) * phiL[0] + (fmin(mdot, 0.0) - diff) * phiR[0];
+    f_out[1] = 0.0;
+  } else {
+    const double mdot = 0.5 * (rL + rR) * vn * area;
+    const double nuL = muL / fmax(rL, 1.0e-15);
+    const double nuR = muR / fmax(rR, 1.0e-15);
+    const double mtL = sst_mut_j(sst_use_log_omega, rL, nuL, d_wall_L, phiL[0], phiL[1], vortL);
+    const double mtR = sst_mut_j(sst_use_log_omega, rR, nuR, d_wall_R, phiR[0], phiR[1], vortR);
+    // Approximate blended sigma_k ~ 0.925, sigma_w ~ 0.678 for 1st-order face Jacobian
+    const double diff0 = 0.5 * ((muL + 0.925 * mtL) + (muR + 0.925 * mtR)) * (area * inv_d);
+    const double diff1 = 0.5 * ((muL + 0.678 * mtL) + (muR + 0.678 * mtR)) * (area * inv_d);
+    f_out[0] = (fmax(mdot, 0.0) + diff0) * phiL[0] + (fmin(mdot, 0.0) - diff0) * phiR[0];
+    f_out[1] = (fmax(mdot, 0.0) + diff1) * phiL[1] + (fmin(mdot, 0.0) - diff1) * phiR[1];
+  }
+}
+
+__device__ inline void turb_cell_source_j(int turb_kind, bool sa_neg, bool sa_use_ft2,
+                                          bool sst_use_log_omega, double gamma, double R,
+                                          double vol, double mu_mol, double d_wall,
+                                          double vort, double strain_inv, const double U[5],
+                                          const double phi[2], const double g0[3],
+                                          const double g1[3], double r_src[2]) {
+  double rho, u, v, w, p, T, a;
+  cons_to_prim_j(U, gamma, R, rho, u, v, w, p, T, a);
+  const double nu = mu_mol / fmax(rho, 1.0e-15);
+  const double d = fmax(d_wall, 1.0e-30);
+  if (turb_kind == 1) {
+    const double nh = phi[0];
+    const double gsq = g0[0] * g0[0] + g0[1] * g0[1] + g0[2] * g0[2];
+    const double kSaSigma = 2.0 / 3.0;
+    const double kSaCb1 = 0.1355;
+    const double kSaCb2 = 0.622;
+    const double kSaKappa = 0.41;
+    const double kSaCw1 = kSaCb1 / (kSaKappa * kSaKappa) + (1.0 + kSaCb2) / kSaSigma;
+    if (sa_neg && nh < 0.0) {
+      const double cb1_eff = sa_use_ft2 ? kSaCb1 * (1.0 - 1.2) : kSaCb1;
+      const double src = cb1_eff * vort * nh + (kSaCb2 / kSaSigma) * gsq;
+      const double lam = -kSaCw1 * nh / (d * d);
+      r_src[0] = vol * (lam * nh - src);
+      r_src[1] = 0.0;
+      return;
+    }
+    const double nh_p = sa_neg ? nh : fmax(nh, 0.0);
+    const double chi = nh_p / fmax(nu, 1.0e-30);
+    const double c3 = chi * chi * chi;
+    const double fv1 = c3 / (c3 + 357.911);
+    const double fv2 = 1.0 - chi / (1.0 + chi * fv1);
+    const double ft2 = sa_use_ft2 ? 1.2 * exp(-0.5 * chi * chi) : 0.0;
+    const double k2d2 = kSaKappa * kSaKappa * d * d;
+    const double s_raw = vort + nh_p * fv2 / k2d2;
+    const double s_hat = sa_use_ft2 ? s_raw : fmax(s_raw, 0.3 * vort);
+    const double r = fmin(10.0, nh_p / (fmax(s_hat, 1.0e-30) * k2d2));
+    const double r3 = r * r * r;
+    const double g = r + 0.3 * (r3 * r3 - r);
+    const double g3 = g * g * g;
+    const double fw = g * pow(65.0 / (g3 * g3 + 64.0), 1.0 / 6.0);
+    const double src = kSaCb1 * (1.0 - ft2) * s_hat * nh_p +
+                       (kSaCb1 / (kSaKappa * kSaKappa)) * ft2 * (nh_p / d) * (nh_p / d) +
+                       (kSaCb2 / kSaSigma) * gsq;
+    const double lam = kSaCw1 * fw * nh_p / (d * d);
+    r_src[0] = vol * (lam * nh_p - src);
+    r_src[1] = 0.0;
+  } else {
+    const double k = fmax(phi[0], 0.0);
+    const double tw = sst_use_log_omega ? fmin(50.0, fmax(-30.0, phi[1])) : 0.0;
+    const double w = sst_use_log_omega ? exp(tw) : fmax(phi[1], 1.0e-10);
+    const double g0_dot_g1 = g0[0] * g1[0] + g0[1] * g1[1] + g0[2] * g1[2];
+    const double g1_sq = g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2];
+    const double gk_gw = sst_use_log_omega ? (w * g0_dot_g1) : g0_dot_g1;
+    const double cd_k = fmax(2.0 * rho * 0.856 * gk_gw / w, 1.0e-20);
+    const double a1 = sqrt(k) / (0.09 * w * d);
+    const double a2 = 500.0 * nu / (d * d * w);
+    const double a3 = 4.0 * rho * 0.856 * k / (cd_k * d * d);
+    const double arg1 = fmin(fmax(a1, a2), a3);
+    const double f1 = tanh(arg1 * arg1 * arg1 * arg1);
+    const double arg2 = fmax(2.0 * a1, a2);
+    const double f2 = tanh(arg2 * arg2);
+    const double mt = rho * 0.31 * k / fmax(fmax(0.31 * w, vort * f2), 1.0e-30);
+    const double sig_w = f1 * 0.5 + (1.0 - f1) * 0.856;
+    const double beta = f1 * 0.075 + (1.0 - f1) * 0.0828;
+    const double gam_1 = 0.075 / 0.09 - 0.5 * 0.41 * 0.41 / 0.3;
+    const double gam_2 = 0.0828 / 0.09 - 0.856 * 0.41 * 0.41 / 0.3;
+    const double gam = f1 * gam_1 + (1.0 - f1) * gam_2;
+    const double p_cap = 20.0 * 0.09 * rho * w * k;
+    const double p_lim = fmin(mt * strain_inv, p_cap);
+    r_src[0] = vol * (0.09 * rho * w * k - p_lim);
+    const double p_om = gam * rho * fmin(strain_inv, p_cap / fmax(mt, 1.0e-30));
+    if (sst_use_log_omega) {
+      const double diff_w = mu_mol + sig_w * mt;
+      const double cd_t = 2.0 * (1.0 - f1) * rho * 0.856 * g0_dot_g1 / w;
+      const double b_rw = beta * rho * w;
+      const double src1 = diff_w * g1_sq + p_om / w + cd_t + b_rw * (tw - 1.0);
+      r_src[1] = vol * (b_rw * phi[1] - src1);
+    } else {
+      const double cd = 2.0 * (1.0 - f1) * rho * 0.856 * g0_dot_g1 / w;
+      const double src1 = p_om + fmax(cd, 0.0);
+      const double lam1 = beta * rho * w + (-fmin(cd, 0.0)) / w;
+      r_src[1] = vol * (lam1 * phi[1] - src1);
+    }
+  }
+}
+
+template <int NV>
+__global__ void k_build_coupled_blocks_d(
+    int nc, int turb_kind, bool sa_neg, bool sa_use_ft2, bool sst_use_log_omega,
+    double gamma, double R, int flux_kind, bool enable_visc, double diag_mult, double ptc_diag,
+    const int* __restrict__ cf_ptr, const int* __restrict__ cf_face,
+    const double* __restrict__ cf_sign, const int* __restrict__ f_own,
+    const int* __restrict__ f_nb, const double* __restrict__ f_nx,
+    const double* __restrict__ f_ny, const double* __restrict__ f_nz,
+    const double* __restrict__ f_area, const double* __restrict__ f_do,
+    const double* __restrict__ f_dn, const double* __restrict__ cell_vol,
+    const double* __restrict__ wall_dist, const double* __restrict__ prim,
+    const double* __restrict__ mu_mol, const double* __restrict__ mu_eff,
+    const double* __restrict__ kappa_eff, const double* __restrict__ grad_visc,
+    const double* __restrict__ phi, const double* __restrict__ turb_grad_phi,
+    const double* __restrict__ dt,
+    const int* __restrict__ ym_f, const int* __restrict__ ym_nb, const double* __restrict__ ym_s,
+    const int* __restrict__ yp_f, const int* __restrict__ yp_nb, const double* __restrict__ yp_s,
+    const int* __restrict__ off_ptr, const int* __restrict__ off_f,
+    const int* __restrict__ off_nb, const double* __restrict__ off_s,
+    double* __restrict__ d_diag, double* __restrict__ d_Ly,
+    double* __restrict__ d_Uy, double* __restrict__ d_off_blk) {
+  const int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= nc) return;
+  constexpr int NS = NV - 5;
+  constexpr int NN = NV * NV;
+  const double cp_over_prt = (gamma * R / (gamma - 1.0)) / 0.90;
+
+  const double rc = prim[0 * nc + c];
+  const double uc = prim[1 * nc + c];
+  const double vc = prim[2 * nc + c];
+  const double wc = prim[3 * nc + c];
+  const double pc = prim[4 * nc + c];
+  const double Tc = prim[5 * nc + c];
+  const double ac = prim[6 * nc + c];
+  const double muc_mol = mu_mol[c];
+  const double muc = mu_eff[c];
+  const double kac = kappa_eff[c];
+  const double dc = fmax(wall_dist[c], 1.0e-30);
+  double Uc[5];
+  prim_to_cons_j(rc, uc, vc, wc, pc, gamma, Uc);
+  double phic[2] = {0.0, 0.0};
+  for (int s = 0; s < NS; ++s) phic[s] = phi[s * nc + c];
+
+  const double gu[3] = {grad_visc[0 * nc + c], grad_visc[1 * nc + c], grad_visc[2 * nc + c]};
+  const double gv[3] = {grad_visc[3 * nc + c], grad_visc[4 * nc + c], grad_visc[5 * nc + c]};
+  const double gw[3] = {grad_visc[6 * nc + c], grad_visc[7 * nc + c], grad_visc[8 * nc + c]};
+  const double wx = gw[1] - gv[2], wy = gu[2] - gw[0], wz = gv[0] - gu[1];
+  const double vort_c = sqrt(wx * wx + wy * wy + wz * wz);
+  const double div = gu[0] + gv[1] + gw[2];
+  const double sxy = gu[1] + gv[0], sxz = gu[2] + gw[0], syz = gv[2] + gw[1];
+  const double strain_c = fmax(0.0, 2.0 * (gu[0] * gu[0] + gv[1] * gv[1] + gw[2] * gw[2]) +
+                                        sxy * sxy + sxz * sxz + syz * syz - (2.0 / 3.0) * div * div);
+  double dmut_c[2], dkap_c[2];
+  compute_dmut_dphi_j(turb_kind, sst_use_log_omega, gamma, R, cp_over_prt, rc, muc_mol, dc,
+                      vort_c, phic, dmut_c, dkap_c);
+
+  double D[NN];
+  for (int q = 0; q < NN; ++q) D[q] = 0.0;
+  const double ptc_c = ptc_diag * cell_vol[c] / fmax(dt[c], 1.0e-30);
+  for (int i = 0; i < NV; ++i) D[i * NV + i] = ptc_c;
+
+  // Cell-local turbulence source Jacobian (FD over U[0..4] and phi[0..NS-1])
+  {
+    double g0[3] = {turb_grad_phi[0 * nc + c], turb_grad_phi[1 * nc + c], turb_grad_phi[2 * nc + c]};
+    double g1[3] = {0.0, 0.0, 0.0};
+    if (NS > 1) {
+      g1[0] = turb_grad_phi[3 * nc + c];
+      g1[1] = turb_grad_phi[4 * nc + c];
+      g1[2] = turb_grad_phi[5 * nc + c];
+    }
+    double r0_s[2];
+    turb_cell_source_j(turb_kind, sa_neg, sa_use_ft2, sst_use_log_omega, gamma, R, cell_vol[c],
+                       muc_mol, dc, vort_c, strain_c, Uc, phic, g0, g1, r0_s);
+    for (int j = 0; j < 5; ++j) {
+      const double h = fd_step_j(j, Uc, rc, ac, pc);
+      double Up[5];
+      for (int m = 0; m < 5; ++m) Up[m] = Uc[m];
+      Up[j] += h;
+      double rp_s[2];
+      turb_cell_source_j(turb_kind, sa_neg, sa_use_ft2, sst_use_log_omega, gamma, R, cell_vol[c],
+                         muc_mol, dc, vort_c, strain_c, Up, phic, g0, g1, rp_s);
+      for (int s = 0; s < NS; ++s) {
+        D[(5 + s) * NV + j] += diag_mult * (rp_s[s] - r0_s[s]) / h;
+      }
+    }
+    for (int js = 0; js < NS; ++js) {
+      const double h = 1.0e-7 * fmax(fabs(phic[js]), 1.0e-6);
+      double pp[2] = {phic[0], phic[1]};
+      pp[js] += h;
+      double rp_s[2];
+      turb_cell_source_j(turb_kind, sa_neg, sa_use_ft2, sst_use_log_omega, gamma, R, cell_vol[c],
+                         muc_mol, dc, vort_c, strain_c, Uc, pp, g0, g1, rp_s);
+      for (int s = 0; s < NS; ++s) {
+        const double val = (rp_s[s] - r0_s[s]) / h;
+        if (s == js) {
+          D[(5 + s) * NV + (5 + js)] += diag_mult * fmax(val, 0.0);
+        } else {
+          D[(5 + s) * NV + (5 + js)] += diag_mult * val;
+        }
+      }
+    }
+  }
+
+  // Interior face contributions to diagonal block D
+  const int pb = cf_ptr[c], pe = cf_ptr[c + 1];
+  for (int p = pb; p < pe; ++p) {
+    const int fi = cf_face[p];
+    const int a = f_own[fi], b = f_nb[fi];
+    if (b < 0) continue;
+    const int other = (a == c) ? b : a;
+    const double sgn = cf_sign[p];
+    const double nx = sgn * f_nx[fi], ny = sgn * f_ny[fi], nz = sgn * f_nz[fi];
+    const double area = f_area[fi];
+    const double inv_d = 1.0 / fmax(f_do[fi] + f_dn[fi], 1.0e-30);
+    const double muf = 0.5 * (muc + mu_eff[other]);
+    const double kaf = 0.5 * (kac + kappa_eff[other]);
+    const double rb = prim[0 * nc + other], ub_v = prim[1 * nc + other],
+                 vb_v = prim[2 * nc + other], wb_v = prim[3 * nc + other],
+                 pb_v = prim[4 * nc + other], Tb_v = prim[5 * nc + other];
+    double Ub[5];
+    prim_to_cons_j(rb, ub_v, vb_v, wb_v, pb_v, gamma, Ub);
+    double D5[25];
+    interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Uc, Ub, rc, ac, pc, nx, ny, nz,
+                       area, inv_d, muf, kaf, diag_mult, D5, false);
+    for (int i = 0; i < 5; ++i) {
+      for (int j = 0; j < 5; ++j) D[i * NV + j] += D5[i * 5 + j];
+    }
+    if (enable_visc) {
+      const double du = (ub_v - uc) * inv_d, dv = (vb_v - vc) * inv_d, dw = (wb_v - wc) * inv_d,
+                   dT = (Tb_v - Tc) * inv_d;
+      const double uf = 0.5 * (uc + ub_v), vf = 0.5 * (vc + vb_v), wf = 0.5 * (wc + wb_v);
+      for (int s = 0; s < NS; ++s) {
+        if (dmut_c[s] == 0.0 && dkap_c[s] == 0.0) continue;
+        double df[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+        thin_layer_visc_sub_j(nx, ny, nz, area, du, dv, dw, dT, uf, vf, wf, 0.5 * dmut_c[s],
+                              0.5 * dkap_c[s], df);
+        for (int i = 0; i < 5; ++i) D[i * NV + (5 + s)] += diag_mult * df[i];
+      }
+    }
+    // Turbulence face flux wrt cell c (U[0..4] and phi[0..NS-1])
+    double phib[2] = {0.0, 0.0};
+    for (int s = 0; s < NS; ++s) phib[s] = phi[s * nc + other];
+    const double db_w = fmax(wall_dist[other], 1.0e-30);
+    double vort_b = 0.0;
+    if (turb_kind == 2) {
+      const double gub[3] = {grad_visc[0 * nc + other], grad_visc[1 * nc + other],
+                             grad_visc[2 * nc + other]};
+      const double gvb[3] = {grad_visc[3 * nc + other], grad_visc[4 * nc + other],
+                             grad_visc[5 * nc + other]};
+      const double gwb[3] = {grad_visc[6 * nc + other], grad_visc[7 * nc + other],
+                             grad_visc[8 * nc + other]};
+      const double wxb = gwb[1] - gvb[2], wyb = gub[2] - gwb[0], wzb = gvb[0] - gub[1];
+      vort_b = sqrt(wxb * wxb + wyb * wyb + wzb * wzb);
+    }
+    double f0_t[2];
+    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Uc, Ub, phic, phib, muc_mol,
+                     mu_mol[other], dc, db_w, vort_c, vort_b, nx, ny, nz, area, inv_d, f0_t);
+    for (int j = 0; j < 5; ++j) {
+      const double h = fd_step_j(j, Uc, rc, ac, pc);
+      double Up[5];
+      for (int m = 0; m < 5; ++m) Up[m] = Uc[m];
+      Up[j] += h;
+      double fp_t[2];
+      turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Up, Ub, phic, phib, muc_mol,
+                       mu_mol[other], dc, db_w, vort_c, vort_b, nx, ny, nz, area, inv_d, fp_t);
+      for (int s = 0; s < NS; ++s) {
+        D[(5 + s) * NV + j] += diag_mult * (fp_t[s] - f0_t[s]) / h;
+      }
+    }
+    for (int js = 0; js < NS; ++js) {
+      const double h = 1.0e-7 * fmax(fabs(phic[js]), 1.0e-6);
+      double pp[2] = {phic[0], phic[1]};
+      pp[js] += h;
+      double fp_t[2];
+      turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Uc, Ub, pp, phib, muc_mol,
+                       mu_mol[other], dc, db_w, vort_c, vort_b, nx, ny, nz, area, inv_d, fp_t);
+      for (int s = 0; s < NS; ++s) {
+        D[(5 + s) * NV + (5 + js)] += diag_mult * (fp_t[s] - f0_t[s]) / h;
+      }
+    }
+  }
+  for (int q = 0; q < NN; ++q) d_diag[NN * c + q] = D[q];
+
+  auto build_edge_blk = [&](int fi, int nb, double sgn, double out_blk[NN]) {
+    for (int q = 0; q < NN; ++q) out_blk[q] = 0.0;
+    if (fi < 0 || nb < 0) return;
+    const double nx = sgn * f_nx[fi], ny = sgn * f_ny[fi], nz = sgn * f_nz[fi];
+    const double area = f_area[fi];
+    const double d_tot = (f_nb[fi] >= 0) ? (f_do[fi] + f_dn[fi]) : (2.0 * f_do[fi]);
+    const double inv_d = 1.0 / fmax(d_tot, 1.0e-30);
+    const double muf = 0.5 * (muc + mu_eff[nb]);
+    const double kaf = 0.5 * (kac + kappa_eff[nb]);
+    const double rb = prim[0 * nc + nb], ub_v = prim[1 * nc + nb], vb_v = prim[2 * nc + nb],
+                 wb_v = prim[3 * nc + nb], pb_v = prim[4 * nc + nb], Tb_v = prim[5 * nc + nb],
+                 ab_v = prim[6 * nc + nb];
+    double Ub[5];
+    prim_to_cons_j(rb, ub_v, vb_v, wb_v, pb_v, gamma, Ub);
+    double T5[25];
+    interior_jac_col_d(gamma, R, flux_kind, enable_visc, true, Uc, Ub, rb, ab_v, pb_v, nx, ny, nz,
+                       area, inv_d, muf, kaf, 1.0, T5, false);
+    for (int i = 0; i < 5; ++i) {
+      for (int j = 0; j < 5; ++j) out_blk[i * NV + j] = T5[i * 5 + j];
+    }
+    const double db_w = fmax(wall_dist[nb], 1.0e-30);
+    double phib[2] = {0.0, 0.0};
+    for (int s = 0; s < NS; ++s) phib[s] = phi[s * nc + nb];
+    double vort_b = 0.0;
+    if (turb_kind == 2) {
+      const double gub[3] = {grad_visc[0 * nc + nb], grad_visc[1 * nc + nb], grad_visc[2 * nc + nb]};
+      const double gvb[3] = {grad_visc[3 * nc + nb], grad_visc[4 * nc + nb], grad_visc[5 * nc + nb]};
+      const double gwb[3] = {grad_visc[6 * nc + nb], grad_visc[7 * nc + nb], grad_visc[8 * nc + nb]};
+      const double wxb = gwb[1] - gvb[2], wyb = gub[2] - gwb[0], wzb = gvb[0] - gub[1];
+      vort_b = sqrt(wxb * wxb + wyb * wyb + wzb * wzb);
+    }
+    if (enable_visc) {
+      double dmut_b[2], dkap_b[2];
+      compute_dmut_dphi_j(turb_kind, sst_use_log_omega, gamma, R, cp_over_prt, rb, mu_mol[nb], db_w,
+                          vort_b, phib, dmut_b, dkap_b);
+      const double du = (ub_v - uc) * inv_d, dv = (vb_v - vc) * inv_d, dw = (wb_v - wc) * inv_d,
+                   dT = (Tb_v - Tc) * inv_d;
+      const double uf = 0.5 * (uc + ub_v), vf = 0.5 * (vc + vb_v), wf = 0.5 * (wc + wb_v);
+      for (int s = 0; s < NS; ++s) {
+        if (dmut_b[s] == 0.0 && dkap_b[s] == 0.0) continue;
+        double df[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+        thin_layer_visc_sub_j(nx, ny, nz, area, du, dv, dw, dT, uf, vf, wf, 0.5 * dmut_b[s],
+                              0.5 * dkap_b[s], df);
+        for (int i = 0; i < 5; ++i) out_blk[i * NV + (5 + s)] = df[i];
+      }
+    }
+    double f0_t[2];
+    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Uc, Ub, phic, phib, muc_mol,
+                     mu_mol[nb], dc, db_w, vort_c, vort_b, nx, ny, nz, area, inv_d, f0_t);
+    for (int j = 0; j < 5; ++j) {
+      const double h = fd_step_j(j, Ub, rb, ab_v, pb_v);
+      double Up[5];
+      for (int m = 0; m < 5; ++m) Up[m] = Ub[m];
+      Up[j] += h;
+      double fp_t[2];
+      turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Uc, Up, phic, phib, muc_mol,
+                       mu_mol[nb], dc, db_w, vort_c, vort_b, nx, ny, nz, area, inv_d, fp_t);
+      for (int s = 0; s < NS; ++s) out_blk[(5 + s) * NV + j] = (fp_t[s] - f0_t[s]) / h;
+    }
+    for (int js = 0; js < NS; ++js) {
+      const double h = 1.0e-7 * fmax(fabs(phib[js]), 1.0e-6);
+      double pp[2] = {phib[0], phib[1]};
+      pp[js] += h;
+      double fp_t[2];
+      turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Uc, Ub, phic, pp, muc_mol,
+                       mu_mol[nb], dc, db_w, vort_c, vort_b, nx, ny, nz, area, inv_d, fp_t);
+      for (int s = 0; s < NS; ++s) out_blk[(5 + s) * NV + (5 + js)] = (fp_t[s] - f0_t[s]) / h;
+    }
+  };
+
+  double Ly[NN], Uy[NN];
+  build_edge_blk(ym_f[c], ym_nb[c], ym_s[c], Ly);
+  build_edge_blk(yp_f[c], yp_nb[c], yp_s[c], Uy);
+  for (int q = 0; q < NN; ++q) {
+    d_Ly[NN * c + q] = Ly[q];
+    d_Uy[NN * c + q] = Uy[q];
+  }
+  for (int p = off_ptr[c]; p < off_ptr[c + 1]; ++p) {
+    double T[NN];
+    build_edge_blk(off_f[p], off_nb[p], off_s[p], T);
+    for (int q = 0; q < NN; ++q) d_off_blk[NN * p + q] = T[q];
+  }
+}
+
+template <int NV>
+__global__ void k_add_coupled_bnd_d(
+    int n_bf, int nc, int turb_kind, bool sa_neg, bool sst_use_log_omega,
+    double gamma, double R, int flux_kind, bool enable_visc, double diag_mult,
+    const int* __restrict__ bf_face, const int* __restrict__ bf_kind,
+    const double* __restrict__ bf_p, const double* __restrict__ bf_T,
+    const double* __restrict__ bf_u, const double* __restrict__ bf_v,
+    const double* __restrict__ bf_w,
+    const int* __restrict__ bf_t0_kind, const double* __restrict__ bf_t0_param,
+    const int* __restrict__ bf_t0_has_bc,
+    const int* __restrict__ bf_t1_kind, const double* __restrict__ bf_t1_param,
+    const int* __restrict__ bf_t1_has_bc,
+    const int* __restrict__ f_own, const double* __restrict__ f_nx,
+    const double* __restrict__ f_ny, const double* __restrict__ f_nz,
+    const double* __restrict__ f_area, const double* __restrict__ f_do,
+    const double* __restrict__ wall_dist, const double* __restrict__ prim,
+    const double* __restrict__ mu_mol, const double* __restrict__ mu_eff,
+    const double* __restrict__ kappa_eff, const double* __restrict__ grad_visc,
+    const double* __restrict__ phi, double* __restrict__ d_diag) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= n_bf) return;
+  constexpr int NS = NV - 5;
+  constexpr int NN = NV * NV;
+  const double cp_over_prt = (gamma * R / (gamma - 1.0)) / 0.90;
+  const int fi = bf_face[k];
+  const int own = f_own[fi];
+  const int kind = bf_kind[k];
+  const double rho = prim[0 * nc + own], u = prim[1 * nc + own], v = prim[2 * nc + own],
+               w = prim[3 * nc + own], p = prim[4 * nc + own], T = prim[5 * nc + own],
+               a = prim[6 * nc + own];
+  const double mu = mu_eff[own], ka = kappa_eff[own], muc_mol = mu_mol[own];
+  const double nx = f_nx[fi], ny = f_ny[fi], nz = f_nz[fi], area = f_area[fi], d1 = f_do[fi];
+  const double inv_d1 = 1.0 / fmax(d1, 1.0e-30);
+  double U[5];
+  prim_to_cons_j(rho, u, v, w, p, gamma, U);
+
+  double f0[5];
+  bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, U, nx, ny, nz, area, d1, mu, ka,
+                 bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], f0);
+  for (int j = 0; j < 5; ++j) {
+    const double h = fd_step_j(j, U, rho, a, p);
+    const double inv_h = diag_mult / h;
+    double Up[5];
+    for (int m = 0; m < 5; ++m) Up[m] = U[m];
+    Up[j] += h;
+    double fp[5];
+    bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Up, nx, ny, nz, area, d1, mu, ka,
+                   bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], fp);
+    for (int i = 0; i < 5; ++i) {
+      atomicAdd(&d_diag[NN * own + i * NV + j], (fp[i] - f0[i]) * inv_h);
+    }
+  }
+
+  double phic[2] = {0.0, 0.0};
+  for (int s = 0; s < NS; ++s) phic[s] = phi[s * nc + own];
+  const double dc = fmax(wall_dist[own], 1.0e-30);
+  double vort_c = 0.0;
+  if (turb_kind == 2) {
+    const double gu[3] = {grad_visc[0 * nc + own], grad_visc[1 * nc + own], grad_visc[2 * nc + own]};
+    const double gv[3] = {grad_visc[3 * nc + own], grad_visc[4 * nc + own], grad_visc[5 * nc + own]};
+    const double gw[3] = {grad_visc[6 * nc + own], grad_visc[7 * nc + own], grad_visc[8 * nc + own]};
+    const double wx = gw[1] - gv[2], wy = gu[2] - gw[0], wz = gv[0] - gu[1];
+    vort_c = sqrt(wx * wx + wy * wy + wz * wz);
+  }
+  if (enable_visc && (kind == 0 || kind == 1)) {
+    double dmut[2], dkap[2];
+    compute_dmut_dphi_j(turb_kind, sst_use_log_omega, gamma, R, cp_over_prt, rho, muc_mol, dc,
+                        vort_c, phic, dmut, dkap);
+    const double du = (bf_u[k] - u) * inv_d1, dv = (bf_v[k] - v) * inv_d1,
+                 dw = (bf_w[k] - w) * inv_d1, dT = (kind == 1) ? ((bf_T[k] - T) * inv_d1) : 0.0;
+    for (int s = 0; s < NS; ++s) {
+      if (dmut[s] == 0.0 && dkap[s] == 0.0) continue;
+      double df[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+      thin_layer_visc_sub_j(nx, ny, nz, area, du, dv, dw, dT, bf_u[k], bf_v[k], bf_w[k],
+                            dmut[s], dkap[s], df);
+      for (int i = 0; i < 5; ++i) {
+        atomicAdd(&d_diag[NN * own + i * NV + (5 + s)], diag_mult * df[i]);
+      }
+    }
+  }
+
+  // Turbulence boundary Jacobian diagonal contributions
+  const double un = u * nx + v * ny + w * nz;
+  const double mdot_sa = un * area;
+  const double nu_o = muc_mol / fmax(rho, 1.0e-15);
+  for (int s = 0; s < NS; ++s) {
+    const int has_bc = (s == 0) ? bf_t0_has_bc[k] : bf_t1_has_bc[k];
+    if (!has_bc) continue;
+    double add = 0.0;
+    if (turb_kind == 1) {
+      const double nh = fmax(phic[0], 0.0);
+      add = (fmax(mdot_sa, 0.0) + ((nu_o + nh) / (2.0 / 3.0)) * (area * inv_d1));
+    } else {
+      const double mt = sst_mut_j(sst_use_log_omega, rho, nu_o, dc, phic[0], phic[1], vort_c);
+      const double diff_s = muc_mol + ((s == 0) ? 0.925 : 0.678) * mt;
+      add = fmax(rho * mdot_sa, 0.0) + diff_s * (area * inv_d1);
+    }
+    atomicAdd(&d_diag[NN * own + (5 + s) * NV + (5 + s)], diag_mult * add);
+  }
+}
+
+template <int NV>
+__global__ void k_add_coupled_periodic_d(
+    int n_per, int nc, int turb_kind, bool sa_neg, bool sst_use_log_omega,
+    double gamma, double R, int flux_kind, bool enable_visc, double diag_mult,
+    const int* __restrict__ per_fa, const int* __restrict__ per_fb,
+    const int* __restrict__ per_ca, const int* __restrict__ per_cb,
+    const double* __restrict__ f_nx, const double* __restrict__ f_ny,
+    const double* __restrict__ f_nz, const double* __restrict__ f_area,
+    const double* __restrict__ f_do, const double* __restrict__ wall_dist,
+    const double* __restrict__ prim, const double* __restrict__ mu_mol,
+    const double* __restrict__ mu_eff, const double* __restrict__ kappa_eff,
+    const double* __restrict__ grad_visc, const double* __restrict__ phi,
+    double* __restrict__ d_diag) {
+  const int p = blockIdx.x * blockDim.x + threadIdx.x;
+  if (p >= n_per) return;
+  constexpr int NS = NV - 5;
+  constexpr int NN = NV * NV;
+  const int fa = per_fa[p], fb = per_fb[p];
+  const int ca = per_ca[p], cb = per_cb[p];
+  const double ra = prim[0 * nc + ca], pa = prim[4 * nc + ca], aa = prim[6 * nc + ca];
+  const double rb = prim[0 * nc + cb], pb = prim[4 * nc + cb], ab = prim[6 * nc + cb];
+  double Ua[5], Ub[5];
+  prim_to_cons_j(ra, prim[1 * nc + ca], prim[2 * nc + ca], prim[3 * nc + ca], pa, gamma, Ua);
+  prim_to_cons_j(rb, prim[1 * nc + cb], prim[2 * nc + cb], prim[3 * nc + cb], pb, gamma, Ub);
+  const double nx = f_nx[fa], ny = f_ny[fa], nz = f_nz[fa], area = f_area[fa];
+  const double inv_d = 1.0 / fmax(f_do[fa] + f_do[fb], 1.0e-30);
+  const double muf = 0.5 * (mu_eff[ca] + mu_eff[cb]);
+  const double kaf = 0.5 * (kappa_eff[ca] + kappa_eff[cb]);
+  double Da[25], Db[25];
+  interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ua, Ub, ra, aa, pa, nx, ny, nz,
+                     area, inv_d, muf, kaf, diag_mult, Da, false);
+  interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ub, Ua, rb, ab, pb, -nx, -ny, -nz,
+                     area, inv_d, muf, kaf, diag_mult, Db, false);
+  for (int i = 0; i < 5; ++i) {
+    for (int j = 0; j < 5; ++j) {
+      atomicAdd(&d_diag[NN * ca + i * NV + j], Da[i * 5 + j]);
+      atomicAdd(&d_diag[NN * cb + i * NV + j], Db[i * 5 + j]);
+    }
+  }
+  double phia[2] = {0.0, 0.0}, phib[2] = {0.0, 0.0};
+  for (int s = 0; s < NS; ++s) {
+    phia[s] = phi[s * nc + ca];
+    phib[s] = phi[s * nc + cb];
+  }
+  const double da_w = fmax(wall_dist[ca], 1.0e-30), db_w = fmax(wall_dist[cb], 1.0e-30);
+  double fa0[2], fb0[2];
+  turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ua, Ub, phia, phib, mu_mol[ca],
+                   mu_mol[cb], da_w, db_w, 0.0, 0.0, nx, ny, nz, area, inv_d, fa0);
+  turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ub, Ua, phib, phia, mu_mol[cb],
+                   mu_mol[ca], db_w, da_w, 0.0, 0.0, -nx, -ny, -nz, area, inv_d, fb0);
+  for (int js = 0; js < NS; ++js) {
+    const double ha = 1.0e-7 * fmax(fabs(phia[js]), 1.0e-6);
+    const double hb = 1.0e-7 * fmax(fabs(phib[js]), 1.0e-6);
+    double ppa[2] = {phia[0], phia[1]}, ppb[2] = {phib[0], phib[1]};
+    ppa[js] += ha;
+    ppb[js] += hb;
+    double fap[2], fbp[2];
+    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ua, Ub, ppa, phib, mu_mol[ca],
+                     mu_mol[cb], da_w, db_w, 0.0, 0.0, nx, ny, nz, area, inv_d, fap);
+    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ub, Ua, ppb, phia, mu_mol[cb],
+                     mu_mol[ca], db_w, da_w, 0.0, 0.0, -nx, -ny, -nz, area, inv_d, fbp);
+    for (int s = 0; s < NS; ++s) {
+      atomicAdd(&d_diag[NN * ca + (5 + s) * NV + (5 + js)], diag_mult * (fap[s] - fa0[s]) / ha);
+      atomicAdd(&d_diag[NN * cb + (5 + s) * NV + (5 + js)], diag_mult * (fbp[s] - fb0[s]) / hb);
     }
   }
 }
@@ -667,27 +1291,35 @@ __global__ void k_solve_color_lines_d(int nc, int col_beg, int col_count,
 }  // namespace
 
 CudaLineSgsPreconditioner::CudaLineSgsPreconditioner(const DeviceMesh& dmesh, double gamma,
-                                                     double R, LineSgsConfig cfg)
-    : dmesh_(dmesh), gamma_(gamma), R_(R), cfg_(cfg) {
+                                                     double R, LineSgsConfig cfg, int nv)
+    : dmesh_(dmesh), gamma_(gamma), R_(R), cfg_(cfg), nv_(nv) {
   allocate();
 }
 
 CudaLineSgsPreconditioner::~CudaLineSgsPreconditioner() { release(); }
 
+void CudaLineSgsPreconditioner::ensure_nv(int nv) {
+  if (nv == nv_) return;
+  release();
+  nv_ = nv;
+  allocate();
+}
+
 void CudaLineSgsPreconditioner::allocate() {
   const std::size_t nc = static_cast<std::size_t>(dmesh_.n_cells);
-  d_B_inv_ = alloc_dev<double>(25 * nc);
-  d_K_ = alloc_dev<double>(25 * nc);
-  d_U_ = alloc_dev<double>(25 * nc);
-  d_diag_ = alloc_dev<double>(25 * nc);
-  d_L_y_ = alloc_dev<double>(25 * nc);
-  int nnz_off = 0;
+  const std::size_t nn = static_cast<std::size_t>(nv_ * nv_);
+  d_B_inv_ = alloc_dev<double>(nn * nc);
+  d_K_ = alloc_dev<double>(nn * nc);
+  d_U_ = alloc_dev<double>(nn * nc);
+  d_diag_ = alloc_dev<double>(nn * nc);
+  d_L_y_ = alloc_dev<double>(nn * nc);
+  nnz_off_ = 0;
   if (dmesh_.d_off_ptr != nullptr && nc > 0) {
-    check_cuda(cudaMemcpy(&nnz_off, dmesh_.d_off_ptr + nc, sizeof(int), cudaMemcpyDeviceToHost),
+    check_cuda(cudaMemcpy(&nnz_off_, dmesh_.d_off_ptr + nc, sizeof(int), cudaMemcpyDeviceToHost),
                "read nnz_off");
   }
-  d_off_blk_ = alloc_dev<double>(25 * static_cast<std::size_t>(nnz_off));
-  d_work_ = alloc_dev<double>(5 * nc);
+  d_off_blk_ = alloc_dev<double>(nn * static_cast<std::size_t>(std::max(nnz_off_, 1)));
+  d_work_ = alloc_dev<double>(static_cast<std::size_t>(nv_) * nc);
 }
 
 void CudaLineSgsPreconditioner::release() noexcept {
@@ -703,6 +1335,7 @@ void CudaLineSgsPreconditioner::release() noexcept {
 void CudaLineSgsPreconditioner::build(const double* d_prim, const double* d_mu_eff,
                                       const double* d_kappa_eff, const double* d_dt,
                                       double ptc_diag, int flux_kind, bool enable_visc) {
+  ensure_nv(5);
   const int nc = dmesh_.n_cells;
   k_build_blocks_d<<<grid_for(nc), kBlock>>>(
       nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult, ptc_diag, dmesh_.d_cf_ptr,
@@ -731,40 +1364,96 @@ void CudaLineSgsPreconditioner::build(const double* d_prim, const double* d_mu_e
   }
 
   if (dmesh_.n_lines > 0) {
-    k_factorize_lines_d<<<grid_for(dmesh_.n_lines), kBlock>>>(
+    k_factorize_lines_d<5><<<grid_for(dmesh_.n_lines), kBlock>>>(
         dmesh_.n_lines, dmesh_.d_line_ptr, dmesh_.d_line_cells, d_diag_, d_L_y_, d_U_, d_B_inv_,
         d_K_);
   }
 }
 
+void CudaLineSgsPreconditioner::build_coupled(
+    int nv, int turb_kind, bool sa_neg, bool sa_use_ft2, bool sst_use_log_omega,
+    const double* d_prim, const double* d_mu_mol, const double* d_mu_eff,
+    const double* d_kappa_eff, const double* d_grad_visc, const double* d_phi,
+    const double* d_turb_grad_phi, const double* d_dt, double ptc_diag, int flux_kind,
+    bool enable_visc) {
+  if (nv <= 5 || turb_kind == 0) {
+    build(d_prim, d_mu_eff, d_kappa_eff, d_dt, ptc_diag, flux_kind, enable_visc);
+    return;
+  }
+  ensure_nv(nv);
+  const int nc = dmesh_.n_cells;
+  auto dispatch_build = [&]<int NV>() {
+    k_build_coupled_blocks_d<NV><<<grid_for(nc), kBlock>>>(
+        nc, turb_kind, sa_neg, sa_use_ft2, sst_use_log_omega, gamma_, R_, flux_kind, enable_visc,
+        cfg_.diag_mult, ptc_diag, dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
+        dmesh_.d_face_owner, dmesh_.d_face_neighbour, dmesh_.d_face_nx, dmesh_.d_face_ny,
+        dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour,
+        dmesh_.d_cell_vol, dmesh_.d_wall_dist, d_prim, d_mu_mol, d_mu_eff, d_kappa_eff,
+        d_grad_visc, d_phi, d_turb_grad_phi, d_dt, dmesh_.d_y_minus_face, dmesh_.d_y_minus_nb,
+        dmesh_.d_y_minus_sign, dmesh_.d_y_plus_face, dmesh_.d_y_plus_nb, dmesh_.d_y_plus_sign,
+        dmesh_.d_off_ptr, dmesh_.d_off_face, dmesh_.d_off_nb, dmesh_.d_off_sign, d_diag_, d_L_y_,
+        d_U_, d_off_blk_);
+    if (dmesh_.n_bnd_faces_desc > 0) {
+      k_add_coupled_bnd_d<NV><<<grid_for(dmesh_.n_bnd_faces_desc), kBlock>>>(
+          dmesh_.n_bnd_faces_desc, nc, turb_kind, sa_neg, sst_use_log_omega, gamma_, R_, flux_kind,
+          enable_visc, cfg_.diag_mult, dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_p,
+          dmesh_.d_bf_T, dmesh_.d_bf_u, dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_bf_turb0_kind,
+          dmesh_.d_bf_turb0_param, dmesh_.d_bf_turb0_has_bc, dmesh_.d_bf_turb1_kind,
+          dmesh_.d_bf_turb1_param, dmesh_.d_bf_turb1_has_bc, dmesh_.d_face_owner, dmesh_.d_face_nx,
+          dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner,
+          dmesh_.d_wall_dist, d_prim, d_mu_mol, d_mu_eff, d_kappa_eff, d_grad_visc, d_phi, d_diag_);
+    }
+    if (dmesh_.n_periodic_pairs > 0) {
+      k_add_coupled_periodic_d<NV><<<grid_for(dmesh_.n_periodic_pairs), kBlock>>>(
+          dmesh_.n_periodic_pairs, nc, turb_kind, sa_neg, sst_use_log_omega, gamma_, R_, flux_kind,
+          enable_visc, cfg_.diag_mult, dmesh_.d_per_face_a, dmesh_.d_per_face_b,
+          dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_face_nx, dmesh_.d_face_ny,
+          dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, dmesh_.d_wall_dist, d_prim,
+          d_mu_mol, d_mu_eff, d_kappa_eff, d_grad_visc, d_phi, d_diag_);
+    }
+    if (dmesh_.n_lines > 0) {
+      k_factorize_lines_d<NV><<<grid_for(dmesh_.n_lines), kBlock>>>(
+          dmesh_.n_lines, dmesh_.d_line_ptr, dmesh_.d_line_cells, d_diag_, d_L_y_, d_U_, d_B_inv_,
+          d_K_);
+    }
+  };
+  if (nv == 6) dispatch_build.template operator()<6>();
+  else dispatch_build.template operator()<7>();
+}
+
 void CudaLineSgsPreconditioner::apply(const double* d_rhs_fp64, double* d_sol_fp64) {
   const int nc = dmesh_.n_cells;
-  const int n5 = 5 * nc;
-  check_cuda(cudaMemset(d_work_, 0, static_cast<std::size_t>(n5) * sizeof(double)),
-             "zero line_sgs work");
+  const std::size_t n_tot = static_cast<std::size_t>(nv_) * static_cast<std::size_t>(nc);
+  check_cuda(cudaMemset(d_work_, 0, n_tot * sizeof(double)), "zero line_sgs work");
 
-  const int sweeps = cfg_.nsweeps > 0 ? cfg_.nsweeps : 1;
-  for (int s = 0; s < sweeps; ++s) {
-    for (int c = 0; c < dmesh_.n_line_colors; ++c) {
-      const int beg = dmesh_.h_color_ptr[static_cast<std::size_t>(c)];
-      const int cnt = dmesh_.h_color_ptr[static_cast<std::size_t>(c + 1)] - beg;
-      if (cnt <= 0) continue;
-      k_solve_color_lines_d<<<grid_for(cnt), kBlock>>>(
-          nc, beg, cnt, dmesh_.d_color_lines, dmesh_.d_line_ptr, dmesh_.d_line_cells,
-          dmesh_.d_off_ptr, dmesh_.d_off_nb, d_off_blk_, d_B_inv_, d_K_, d_U_, d_rhs_fp64, d_work_);
+  auto dispatch_apply = [&]<int NV>() {
+    const int sweeps = cfg_.nsweeps > 0 ? cfg_.nsweeps : 1;
+    for (int s = 0; s < sweeps; ++s) {
+      for (int c = 0; c < dmesh_.n_line_colors; ++c) {
+        const int beg = dmesh_.h_color_ptr[static_cast<std::size_t>(c)];
+        const int cnt = dmesh_.h_color_ptr[static_cast<std::size_t>(c + 1)] - beg;
+        if (cnt <= 0) continue;
+        k_solve_color_lines_d<NV><<<grid_for(cnt), kBlock>>>(
+            nc, beg, cnt, dmesh_.d_color_lines, dmesh_.d_line_ptr, dmesh_.d_line_cells,
+            dmesh_.d_off_ptr, dmesh_.d_off_nb, d_off_blk_, d_B_inv_, d_K_, d_U_, d_rhs_fp64,
+            d_work_);
+      }
+      for (int c = dmesh_.n_line_colors - 1; c >= 0; --c) {
+        const int beg = dmesh_.h_color_ptr[static_cast<std::size_t>(c)];
+        const int cnt = dmesh_.h_color_ptr[static_cast<std::size_t>(c + 1)] - beg;
+        if (cnt <= 0) continue;
+        k_solve_color_lines_d<NV><<<grid_for(cnt), kBlock>>>(
+            nc, beg, cnt, dmesh_.d_color_lines, dmesh_.d_line_ptr, dmesh_.d_line_cells,
+            dmesh_.d_off_ptr, dmesh_.d_off_nb, d_off_blk_, d_B_inv_, d_K_, d_U_, d_rhs_fp64,
+            d_work_);
+      }
     }
-    for (int c = dmesh_.n_line_colors - 1; c >= 0; --c) {
-      const int beg = dmesh_.h_color_ptr[static_cast<std::size_t>(c)];
-      const int cnt = dmesh_.h_color_ptr[static_cast<std::size_t>(c + 1)] - beg;
-      if (cnt <= 0) continue;
-      k_solve_color_lines_d<<<grid_for(cnt), kBlock>>>(
-          nc, beg, cnt, dmesh_.d_color_lines, dmesh_.d_line_ptr, dmesh_.d_line_cells,
-          dmesh_.d_off_ptr, dmesh_.d_off_nb, d_off_blk_, d_B_inv_, d_K_, d_U_, d_rhs_fp64, d_work_);
-    }
-  }
+  };
+  if (nv_ == 5) dispatch_apply.template operator()<5>();
+  else if (nv_ == 6) dispatch_apply.template operator()<6>();
+  else dispatch_apply.template operator()<7>();
 
-  check_cuda(cudaMemcpy(d_sol_fp64, d_work_, static_cast<std::size_t>(n5) * sizeof(double),
-                        cudaMemcpyDeviceToDevice),
+  check_cuda(cudaMemcpy(d_sol_fp64, d_work_, n_tot * sizeof(double), cudaMemcpyDeviceToDevice),
              "copy line_sgs sol");
 }
 

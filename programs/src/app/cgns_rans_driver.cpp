@@ -65,7 +65,7 @@ struct Opts3d {
   std::string turb_mode = "sa_neg";  // laminar | sa | sa_neg | sst
   std::string flux_mode = "slau";    // slau | slau2
   std::string recon_mode = "muscl2"; // muscl2 | muscl2_nolim | first
-  std::string precond_mode = "decoupled";  // decoupled | fullblock
+  std::string precond_mode = "coupled";  // decoupled | coupled | fullblock
   std::string init_solution;
   std::string save_solution;
   std::string out_json;
@@ -90,6 +90,8 @@ struct Opts3d {
   double gmres_tol = 5e-2;
   int sweeps = 2;
   double venkat_k = 0.3;
+  double muscl_kappa = 1.0 / 3.0;
+  bool bnd_grad_extrap = true;
   bool trace = false;
   std::map<std::string, std::string> bc_overrides;
   std::vector<std::array<double, 3>> probes;
@@ -139,6 +141,8 @@ int parse_opts_3d(int argc, char** argv, Opts3d& o) {
     else if (a == "--gmres-tol") { if (!next("--gmres-tol", v)) return 2; o.gmres_tol = std::stod(v); }
     else if (a == "--sweeps") { if (!next("--sweeps", v)) return 2; o.sweeps = std::stoi(v); }
     else if (a == "--venkat-k") { if (!next("--venkat-k", v)) return 2; o.venkat_k = std::stod(v); }
+    else if (a == "--kappa") { if (!next("--kappa", v)) return 2; o.muscl_kappa = std::stod(v); }
+    else if (a == "--no-bnd-grad-extrap") { o.bnd_grad_extrap = false; }
     else if (a == "--trace") { o.trace = true; }
     else if (a == "--bc") {
       if (!next("--bc", v)) return 2;
@@ -293,7 +297,9 @@ int run_cgns_rans_cli(int argc, char** argv) {
   rcfg.limiter = (o.recon_mode == "muscl2_nolim") ? cuda::LimiterKind::None
                                                   : cuda::LimiterKind::Venkatakrishnan;
   rcfg.vk_k = o.venkat_k;
+  rcfg.muscl_kappa = o.muscl_kappa;
   rcfg.vk_scale_invariant = true;
+  rcfg.bnd_grad_extrap = o.bnd_grad_extrap;
   rcfg.flux = (o.flux_mode == "slau2") ? cuda::FluxKind::Slau2 : cuda::FluxKind::Slau;
   rcfg.enable_viscous = true;
   rcfg.visc_kind = cuda::ViscosityKind::Sutherland;
@@ -324,7 +330,9 @@ int run_cgns_rans_cli(int argc, char** argv) {
   nk_cfg.gmres_tol = o.gmres_tol;
   nk_cfg.precond_mode = (o.precond_mode == "fullblock")
                             ? cuda::CoupledPrecondKind::FullBlock
-                            : cuda::CoupledPrecondKind::Decoupled;
+                            : (o.precond_mode == "coupled")
+                                  ? cuda::CoupledPrecondKind::CoupledLineSgs
+                                  : cuda::CoupledPrecondKind::Decoupled;
   nk_cfg.allow_negative_turb0 = (o.turb_mode == "sa_neg");
   nk_cfg.trace = o.trace;
 
