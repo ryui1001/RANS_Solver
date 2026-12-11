@@ -243,7 +243,8 @@ if(RANS_ENABLE_CUDA)
 
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
-    src/app/cgns_rans_driver.cpp)
+    src/app/cgns_rans_driver.cpp
+    src/app/unsteady_driver.cpp)
   target_link_libraries(cgns_rans_main PRIVATE rans_cuda_lib)
 
   add_executable(cuda_perf_bench

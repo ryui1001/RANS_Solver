@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "rans/app/rmesh_rans_io.hpp"
+#include "rans/app/unsteady_driver.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/state.hpp"
 #include "rans/cuda/cuda_coupled_nk.hpp"
@@ -93,6 +94,19 @@ struct Opts3d {
   double muscl_kappa = 1.0 / 3.0;
   bool bnd_grad_extrap = true;
   bool trace = false;
+  double aoa_deg = 0.0;
+  // Unsteady URANS options
+  bool unsteady = false;
+  std::string scheme = "bdf2";
+  double dt_phys = 1.0e-3;
+  int nt = 100;
+  int inner_steps = 20;
+  double inner_rel_tol = 1.0e-3;
+  double inner_abs_tol = 1.0e-9;
+  int stats_start = 0;
+  bool extrapolate_init = true;
+  std::string history_csv, probe_csv, mean_vtu, vtu_prefix, load_restart, save_restart;
+  int vtu_every = 0, restart_every = 0;
   std::map<std::string, std::string> bc_overrides;
   std::vector<std::array<double, 3>> probes;
 };
@@ -144,6 +158,24 @@ int parse_opts_3d(int argc, char** argv, Opts3d& o) {
     else if (a == "--kappa") { if (!next("--kappa", v)) return 2; o.muscl_kappa = std::stod(v); }
     else if (a == "--no-bnd-grad-extrap") { o.bnd_grad_extrap = false; }
     else if (a == "--trace") { o.trace = true; }
+    else if (a == "--aoa") { if (!next("--aoa", v)) return 2; o.aoa_deg = std::stod(v); }
+    else if (a == "--unsteady") { o.unsteady = true; }
+    else if (a == "--scheme") { if (!next("--scheme", o.scheme)) return 2; }
+    else if (a == "--dt") { if (!next("--dt", v)) return 2; o.dt_phys = std::stod(v); }
+    else if (a == "--nt") { if (!next("--nt", v)) return 2; o.nt = std::stoi(v); }
+    else if (a == "--inner-steps") { if (!next("--inner-steps", v)) return 2; o.inner_steps = std::stoi(v); }
+    else if (a == "--inner-rel-tol") { if (!next("--inner-rel-tol", v)) return 2; o.inner_rel_tol = std::stod(v); }
+    else if (a == "--inner-abs-tol") { if (!next("--inner-abs-tol", v)) return 2; o.inner_abs_tol = std::stod(v); }
+    else if (a == "--stats-start") { if (!next("--stats-start", v)) return 2; o.stats_start = std::stoi(v); }
+    else if (a == "--no-extrap") { o.extrapolate_init = false; }
+    else if (a == "--history-csv") { if (!next("--history-csv", o.history_csv)) return 2; }
+    else if (a == "--probe-csv") { if (!next("--probe-csv", o.probe_csv)) return 2; }
+    else if (a == "--mean-vtu") { if (!next("--mean-vtu", o.mean_vtu)) return 2; }
+    else if (a == "--vtu-prefix") { if (!next("--vtu-prefix", o.vtu_prefix)) return 2; }
+    else if (a == "--vtu-every") { if (!next("--vtu-every", v)) return 2; o.vtu_every = std::stoi(v); }
+    else if (a == "--load-restart") { if (!next("--load-restart", o.load_restart)) return 2; }
+    else if (a == "--save-restart") { if (!next("--save-restart", o.save_restart)) return 2; }
+    else if (a == "--restart-every") { if (!next("--restart-every", v)) return 2; o.restart_every = std::stoi(v); }
     else if (a == "--bc") {
       if (!next("--bc", v)) return 2;
       const auto pos = v.find(':');
@@ -192,7 +224,10 @@ int run_cgns_rans_cli(int argc, char** argv) {
   const double p_inf = rho_inf * gas.R() * o.t_inf;
   const double nu_inf = mu_inf / rho_inf;
   const double q_inf = 0.5 * rho_inf * u_inf * u_inf;
-  const FreestreamState fs{p_inf, o.t_inf, u_inf, 0.0, 0.0};
+  const double aoa_rad = o.aoa_deg * (3.14159265358979323846 / 180.0);
+  const double u_fs = u_inf * std::cos(aoa_rad);
+  const double v_fs = u_inf * std::sin(aoa_rad);
+  const FreestreamState fs{p_inf, o.t_inf, u_fs, v_fs, 0.0};
 
   auto resolve_kind = [&](const std::string& name) {
     auto it = o.bc_overrides.find(name);
@@ -248,7 +283,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
 
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   StateField states = make_uniform_field(
-      mesh.n_cells, gas.to_conservative(Primitive{rho_inf, u_inf, 0.0, 0.0, p_inf, o.t_inf, a_inf}));
+      mesh.n_cells, gas.to_conservative(Primitive{rho_inf, u_fs, v_fs, 0.0, p_inf, o.t_inf, a_inf}));
   TurbField turb;
   if (is_sa) {
     turb.resize(nc, 1);
@@ -335,8 +370,41 @@ int run_cgns_rans_cli(int argc, char** argv) {
                                   : cuda::CoupledPrecondKind::Decoupled;
   nk_cfg.allow_negative_turb0 = (o.turb_mode == "sa_neg");
   nk_cfg.trace = o.trace;
+  if (o.unsteady) {
+    nk_cfg.max_steps = o.inner_steps;
+    nk_cfg.residual_tol = o.inner_abs_tol;
+    nk_cfg.inner_rel_tol = o.inner_rel_tol;
+  }
 
   cuda::CudaCoupledNewtonKrylovSolver solver(eval, precond, gturb.get(), nk_cfg);
+  if (o.unsteady) {
+    UnsteadyDriverOpts uo;
+    uo.scheme = (o.scheme == "bdf1") ? UnsteadyScheme::Bdf1 : UnsteadyScheme::Bdf2;
+    uo.dt_phys = o.dt_phys;
+    uo.nt = o.nt;
+    uo.stats_start = o.stats_start;
+    uo.extrapolate_init = o.extrapolate_init;
+    uo.aoa_deg = o.aoa_deg;
+    uo.lift_axis = o.lift_axis;
+    uo.p_inf = p_inf;
+    uo.q_inf = q_inf;
+    uo.s_ref = o.s_ref;
+    uo.mesh_path = o.mesh_path;
+    uo.is_cgns = is_cgns;
+    uo.turb_mode = o.turb_mode;
+    uo.history_csv = o.history_csv;
+    uo.probe_csv = o.probe_csv;
+    uo.mean_vtu = o.mean_vtu;
+    uo.vtu_prefix = o.vtu_prefix;
+    uo.vtu_every = o.vtu_every;
+    uo.load_restart = o.load_restart;
+    uo.save_restart = o.save_restart;
+    uo.restart_every = o.restart_every;
+    uo.out_json = o.out_json;
+    uo.save_solution = o.save_solution;
+    uo.probes = o.probes;
+    return run_gpu_unsteady(mesh, gas, wf, wall_patches, solver, states, turb, uo);
+  }
   const cuda::CoupledNkReport rep =
       solver.solve(states, (is_sa || is_sst) ? &turb : nullptr);
 
