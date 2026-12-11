@@ -952,7 +952,7 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
     // 1. Mean 5x5 FP64 Multicolor Line-SGS (exact 1st-order flux Jacobian + physical time diag)
     mean_precond_.build(residual_.d_prim(), residual_.d_mu_eff(), residual_.d_kappa_eff(),
                         residual_.d_dt(), ptc_scale, static_cast<int>(residual_.config().flux),
-                        residual_.config().enable_viscous, phys_diag);
+                        residual_.config().enable_viscous, phys_diag, residual_.config().mrf);
     // 2. Turbulence scalar wall-normal Line-SGS tridiagonal Jacobian (exact M-matrix)
     if (turb_ != nullptr && ns_ > 0) {
       const bool is_sst = (turb_->config().model == TurbModelKind::Sst);
@@ -1017,7 +1017,7 @@ void CudaCoupledNewtonKrylovSolver::build_precond_on_device(const double* d_U, c
         nv_, turb_kind, sa_neg, sa_ft2, sst_log, residual_.d_prim(), residual_.d_mu_mol(),
         residual_.d_mu_eff(), residual_.d_kappa_eff(), residual_.d_grad_visc(), d_phi, d_tg,
         residual_.d_dt(), ptc_scale, static_cast<int>(residual_.config().flux),
-        residual_.config().enable_viscous, phys_diag);
+        residual_.config().enable_viscous, phys_diag, residual_.config().mrf);
     precond_ms_accum += elapsed_ms(t0);
   } else {
     // FullBlock: NV batched column perturbations on GPU

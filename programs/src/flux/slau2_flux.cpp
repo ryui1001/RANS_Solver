@@ -24,15 +24,20 @@ inline double beta_minus(double m) {
 
 inline Flux5 slau2_kernel(const IdealGas& gas, const Primitive& wL,
                           const Primitive& wR, const double normal[3],
-                          double area, double* spec_rad_out) {
+                          double area, const double vg[3], double* spec_rad_out) {
   validate_primitive(wL);
   validate_primitive(wR);
 
   const double gamma = gas.gamma();
-  const double vnL = wL.u * normal[0] + wL.v * normal[1] + wL.w * normal[2];
-  const double vnR = wR.u * normal[0] + wR.v * normal[1] + wR.w * normal[2];
+  const double vgn = vg[0] * normal[0] + vg[1] * normal[1] + vg[2] * normal[2];
+  const double wnL = (wL.u * normal[0] + wL.v * normal[1] + wL.w * normal[2]) - vgn;
+  const double wnR = (wR.u * normal[0] + wR.v * normal[1] + wR.w * normal[2]) - vgn;
   const double v2L = wL.u * wL.u + wL.v * wL.v + wL.w * wL.w;
   const double v2R = wR.u * wR.u + wR.v * wR.v + wR.w * wR.w;
+  const double wLx = wL.u - vg[0], wLy = wL.v - vg[1], wLz = wL.w - vg[2];
+  const double wRx = wR.u - vg[0], wRy = wR.v - vg[1], wRz = wR.w - vg[2];
+  const double wr2L = wLx * wLx + wLy * wLy + wLz * wLz;
+  const double wr2R = wRx * wRx + wRy * wRy + wRz * wRz;
   const double HL = 0.5 * v2L + gamma / ((gamma - 1.0) * wL.rho) * wL.p;
   const double HR = 0.5 * v2R + gamma / ((gamma - 1.0) * wR.rho) * wR.p;
 
@@ -42,20 +47,20 @@ inline Flux5 slau2_kernel(const IdealGas& gas, const Primitive& wL,
   if (!(aF > 0.0) || !std::isfinite(aF)) {
     throw SolverError(ErrCode::NonPositiveState, "SLAU2: non-positive interface sound speed");
   }
-  const double mL = vnL / aF;
-  const double mR = vnR / aF;
-  const double qbar = std::sqrt(0.5 * (v2L + v2R));
+  const double mL = wnL / aF;
+  const double mR = wnR / aF;
+  const double qbar = std::sqrt(0.5 * (wr2L + wr2R));
   const double Mo = std::min(1.0, qbar / aF);
   const double chi = (1.0 - Mo) * (1.0 - Mo);
 
   const double f_rho =
       -std::max(std::min(mL, 0.0), -1.0) * std::min(std::max(mR, 0.0), 1.0);
   const double VnMag =
-      (wL.rho * std::fabs(vnL) + wR.rho * std::fabs(vnR)) / (wL.rho + wR.rho);
-  const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnL);
-  const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnR);
+      (wL.rho * std::fabs(wnL) + wR.rho * std::fabs(wnR)) / (wL.rho + wR.rho);
+  const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(wnL);
+  const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(wnR);
 
-  const double mdot = 0.5 * (wL.rho * (vnL + VnL_h) + wR.rho * (vnR - VnR_h)) -
+  const double mdot = 0.5 * (wL.rho * (wnL + VnL_h) + wR.rho * (wnR - VnR_h)) -
                       0.5 * (chi / aF) * (wR.p - wL.p);
 
   const double betaL = beta_plus(mL);
@@ -73,8 +78,8 @@ inline Flux5 slau2_kernel(const IdealGas& gas, const Primitive& wL,
   const double H_up = (mdot > 0.0) ? HL : HR;
 
   Flux5 f{mass, mass * u_up + p_face * ax, mass * v_up + p_face * ay,
-          mass * w_up + p_face * az, mass * H_up};
-  if (spec_rad_out) *spec_rad_out = face_convective_spec_rad(wL, wR, normal, area);
+          mass * w_up + p_face * az, mass * H_up + p_face * vgn * area};
+  if (spec_rad_out) *spec_rad_out = face_convective_spec_rad_mrf(wL, wR, normal, area, vg);
   check_finite_flux(f);
   return f;
 }
@@ -97,6 +102,7 @@ void Slau2Flux::compute_faces(const Mesh& mesh, const IdealGas& gas,
   (void)qL;
   (void)qR;
 
+  const bool use_mrf = frame_.enabled();
   std::atomic_flag failed = ATOMIC_FLAG_INIT;
   std::exception_ptr eptr;
   parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
@@ -104,7 +110,9 @@ void Slau2Flux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     const FaceGeom& face = mesh.faces[idx];
     try {
       double sr = 0.0;
-      ws.face_flux[idx] = slau2_kernel(gas, wL[idx], wR[idx], face.normal, face.area, &sr);
+      double vg[3] = {0.0, 0.0, 0.0};
+      if (use_mrf) frame_.frame_velocity(face.centroid, vg);
+      ws.face_flux[idx] = slau2_kernel(gas, wL[idx], wR[idx], face.normal, face.area, vg, &sr);
       ws.face_spec_rad[idx] = sr;
     } catch (...) {
       if (!failed.test_and_set()) eptr = std::current_exception();
@@ -119,7 +127,9 @@ void Slau2Flux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     const FaceGeom& fa = mesh.faces[ia];
     try {
       double sr = 0.0;
-      ws.face_flux[ia] = slau2_kernel(gas, wL[ia], wR[ia], fa.normal, fa.area, &sr);
+      double vg[3] = {0.0, 0.0, 0.0};
+      if (use_mrf) frame_.frame_velocity(fa.centroid, vg);
+      ws.face_flux[ia] = slau2_kernel(gas, wL[ia], wR[ia], fa.normal, fa.area, vg, &sr);
       ws.face_spec_rad[ia] = sr;
       ws.face_spec_rad[ib] = sr;
     } catch (...) {
@@ -134,7 +144,17 @@ void Slau2Flux::compute_faces(const Mesh& mesh, const IdealGas& gas,
 Flux5 Slau2Flux::evaluate_single(const IdealGas& gas, const Conservative& L,
                                  const Conservative& R, const double normal[3],
                                  double area, double* spec_rad_out) const {
-  return slau2_kernel(gas, gas.to_primitive(L), gas.to_primitive(R), normal, area, spec_rad_out);
+  const double zero_vg[3] = {0.0, 0.0, 0.0};
+  return slau2_kernel(gas, gas.to_primitive(L), gas.to_primitive(R), normal, area, zero_vg,
+                      spec_rad_out);
+}
+
+Flux5 Slau2Flux::evaluate_single_mrf(const IdealGas& gas, const Conservative& L,
+                                     const Conservative& R, const double normal[3],
+                                     double area, const double vg[3],
+                                     double* spec_rad_out) const {
+  return slau2_kernel(gas, gas.to_primitive(L), gas.to_primitive(R), normal, area, vg,
+                      spec_rad_out);
 }
 
 }  // namespace rans

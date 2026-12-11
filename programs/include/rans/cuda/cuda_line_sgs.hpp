@@ -36,7 +36,7 @@ class CudaLineSgsPreconditioner {
   // line's Block-Thomas LU in FP64.
   void build(const double* d_prim, const double* d_mu_eff, const double* d_kappa_eff,
              const double* d_dt, double ptc_diag, int flux_kind = 0, bool enable_visc = true,
-             double phys_diag = 0.0);
+             double phys_diag = 0.0, RotatingFrame mrf = {});
 
   // Build coupled NVxNV (NV=5,6,7) blocks including mean-flow <-> turbulence coupling and
   // factorize each line's Block-Thomas LU in FP64.
@@ -44,7 +44,8 @@ class CudaLineSgsPreconditioner {
                      const double* d_prim, const double* d_mu_mol, const double* d_mu_eff,
                      const double* d_kappa_eff, const double* d_grad_visc, const double* d_phi,
                      const double* d_turb_grad_phi, const double* d_dt, double ptc_diag,
-                     int flux_kind = 0, bool enable_visc = true, double phys_diag = 0.0);
+                     int flux_kind = 0, bool enable_visc = true, double phys_diag = 0.0,
+                     RotatingFrame mrf = {});
 
   // Solve M * z = r completely on GPU (inputs/outputs are FP64 SoA nv*nc).
   void apply(const double* d_rhs_fp64, double* d_sol_fp64);

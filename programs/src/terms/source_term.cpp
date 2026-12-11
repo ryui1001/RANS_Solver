@@ -35,4 +35,41 @@ void AnalyticSourceTerm::accumulate(const Mesh& mesh, const IdealGas&,
   }
 }
 
+RotatingFrameSourceTerm::RotatingFrameSourceTerm(const RotatingFrame& frame) : frame_(frame) {
+  frame_.validate();
+}
+
+void RotatingFrameSourceTerm::accumulate(const Mesh& mesh, const IdealGas&,
+                                         const StateField& states,
+                                         ResidualWorkspace& ws) const {
+  if (!frame_.enabled()) return;
+  if (static_cast<long long>(states.size()) != mesh.n_cells ||
+      static_cast<long long>(ws.residual.size()) != mesh.n_cells) {
+    throw SolverError(ErrCode::CountMismatch, "RotatingFrameSourceTerm size mismatch");
+  }
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    const std::size_t idx = static_cast<std::size_t>(c);
+    const double vol = mesh.cell_volume[idx];
+    const Flux5 s = frame_.momentum_source(states[idx]);
+    const Flux5 vs{0.0, vol * s.mx, vol * s.my, vol * s.mz, 0.0};
+    check_finite_flux(vs, c);
+    ws.residual[idx] -= vs;
+  }
+}
+
+void CompositeSourceTerm::add(const SourceTerm* term) {
+  if (!term) {
+    throw SolverError(ErrCode::InvalidParameter, "CompositeSourceTerm received null term");
+  }
+  terms_.push_back(term);
+}
+
+void CompositeSourceTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
+                                     const StateField& states,
+                                     ResidualWorkspace& ws) const {
+  for (const SourceTerm* term : terms_) {
+    term->accumulate(mesh, gas, states, ws);
+  }
+}
+
 }  // namespace rans

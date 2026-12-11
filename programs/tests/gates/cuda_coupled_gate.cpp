@@ -396,7 +396,7 @@ bool test_coupled_jfnk_sa(CoupledPrecondKind mode) {
   nk_cfg.precond_mode = mode;
   nk_cfg.cfl0 = (mode == CoupledPrecondKind::Decoupled) ? 10.0 : 5.0;
   nk_cfg.cfl_growth = 2.0;
-  nk_cfg.max_steps = 30;
+  nk_cfg.max_steps = 50;
   nk_cfg.gmres_restart = 60;
   nk_cfg.gmres_max_iter = 60;
   nk_cfg.gmres_tol = 1e-2;

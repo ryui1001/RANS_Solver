@@ -87,6 +87,17 @@ int parse_opts_3d(int argc, char** argv, Opts3d& o) {
         return 2;
       }
       o.periodics.push_back(ps);
+    } else if (a == "--mrf-omega" || a == "--mrf-origin") {
+      if (!next(a.c_str(), v)) return 2;
+      std::array<double, 3> vec{0.0, 0.0, 0.0};
+      std::istringstream ss(v);
+      char c1 = 0, c2 = 0;
+      if (!(ss >> vec[0] >> c1 >> vec[1] >> c2 >> vec[2])) {
+        std::cerr << "bad " << a << " (want x,y,z): " << v << "\n";
+        return 2;
+      }
+      if (a == "--mrf-omega") o.mrf_omega = vec;
+      else o.mrf_origin = vec;
     } else if (a == "--unsteady") { o.unsteady = true; }
     else if (a == "--scheme") { if (!next("--scheme", o.scheme)) return 2; }
     else if (a == "--dt") { if (!next("--dt", v)) return 2; o.dt_phys = std::stod(v); }

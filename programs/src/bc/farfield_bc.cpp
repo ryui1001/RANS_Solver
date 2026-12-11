@@ -197,6 +197,8 @@ void apply_char_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
                          std::span<const Primitive> prim, const StateField& states,
                          const FreestreamState& fs, double p_back,
                          ResidualWorkspace& ws) {
+  const RotatingFrame& rf = flux.rotating_frame();
+  const bool use_mrf = rf.enabled();
   for (long long fi : patch.face_ids) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
@@ -204,7 +206,14 @@ void apply_char_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
     const Primitive face_w = char_face_state<Kind>(prim[own], gas, fs, p_back, f.normal);
     const Conservative face_u = gas.to_conservative(face_w);
     double spec = 0.0;
-    const Flux5 fl = flux.evaluate_single(gas, states[own], face_u, f.normal, f.area, &spec);
+    Flux5 fl{};
+    if (use_mrf) {
+      double vg[3];
+      rf.frame_velocity(f.centroid, vg);
+      fl = flux.evaluate_single_mrf(gas, states[own], face_u, f.normal, f.area, vg, &spec);
+    } else {
+      fl = flux.evaluate_single(gas, states[own], face_u, f.normal, f.area, &spec);
+    }
     ws.face_spec_rad[idx] = spec;
     ws.residual[own] += fl;
     ws.boundary_flux += fl;

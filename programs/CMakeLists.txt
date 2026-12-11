@@ -252,6 +252,11 @@ if(RANS_ENABLE_CUDA)
   add_test(NAME periodic_cascade_verification COMMAND periodic_cascade_verification)
   set_tests_properties(periodic_cascade_verification PROPERTIES LABELS "verification;cuda")
 
+  add_executable(mrf_rotating_frame_verification tests/verification/mrf_rotating_frame_verification.cpp)
+  target_link_libraries(mrf_rotating_frame_verification PRIVATE rans_cuda_lib)
+  add_test(NAME mrf_rotating_frame_verification COMMAND mrf_rotating_frame_verification)
+  set_tests_properties(mrf_rotating_frame_verification PROPERTIES LABELS "verification;cuda")
+
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
     src/app/cgns_cli_opts.cpp

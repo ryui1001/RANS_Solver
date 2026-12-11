@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "rans/core/ideal_gas.hpp"
+#include "rans/core/rotating_frame.hpp"
 #include "rans/core/state.hpp"
 #include "rans/cuda/device_mesh.hpp"
 
@@ -55,6 +56,7 @@ struct ResidualConfig {
   double suth_T_ref = 273.15;
   double suth_S = 110.4;
   double cfl = 8.0;
+  RotatingFrame mrf{};
 };
 
 class CudaResidualEvaluator {

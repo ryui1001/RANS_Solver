@@ -86,15 +86,37 @@ __device__ inline void prim_to_cons_j(double rho, double u, double v, double w, 
   U[4] = p / (gamma - 1.0) + 0.5 * rho * (u * u + v * v + w * w);
 }
 
+__device__ inline void mrf_vel_j(bool mrf_on, double ox, double oy, double oz,
+                                 double r0x, double r0y, double r0z,
+                                 double fx, double fy, double fz,
+                                 double& vgx, double& vgy, double& vgz) {
+  if (!mrf_on) {
+    vgx = 0.0;
+    vgy = 0.0;
+    vgz = 0.0;
+    return;
+  }
+  const double rx = fx - r0x, ry = fy - r0y, rz = fz - r0z;
+  vgx = oy * rz - oz * ry;
+  vgy = oz * rx - ox * rz;
+  vgz = ox * ry - oy * rx;
+}
+
 __device__ inline void slau_flux_j(double gamma, int flux_kind,
                                    double rL, double uL, double vL, double wL, double pL,
                                    double rR, double uR, double vR, double wR, double pR,
                                    double nx, double ny, double nz, double area,
+                                   double vgx, double vgy, double vgz,
                                    double f_out[5]) {
-  const double vnL = uL * nx + vL * ny + wL * nz;
-  const double vnR = uR * nx + vR * ny + wR * nz;
+  const double vgn = vgx * nx + vgy * ny + vgz * nz;
+  const double vnL = (uL * nx + vL * ny + wL * nz) - vgn;
+  const double vnR = (uR * nx + vR * ny + wR * nz) - vgn;
   const double v2L = uL * uL + vL * vL + wL * wL;
   const double v2R = uR * uR + vR * vR + wR * wR;
+  const double wLx = uL - vgx, wLy = vL - vgy, wLz = wL - vgz;
+  const double wRx = uR - vgx, wRy = vR - vgy, wRz = wR - vgz;
+  const double wr2L = wLx * wLx + wLy * wLy + wLz * wLz;
+  const double wr2R = wRx * wRx + wRy * wRy + wRz * wRz;
   const double HL = 0.5 * v2L + gamma / ((gamma - 1.0) * rL) * pL;
   const double HR = 0.5 * v2R + gamma / ((gamma - 1.0) * rR) * pR;
   const double cL = sqrt(gamma * pL / rL);
@@ -102,7 +124,8 @@ __device__ inline void slau_flux_j(double gamma, int flux_kind,
   const double aF = 0.5 * (cL + cR);
   const double mL = vnL / aF;
   const double mR = vnR / aF;
-  const double Mo = fmin(1.0, sqrt(0.5 * (v2L + v2R)) / aF);
+  const double qbar = sqrt(0.5 * (wr2L + wr2R));
+  const double Mo = fmin(1.0, qbar / aF);
   const double chi = (1.0 - Mo) * (1.0 - Mo);
   const double f_rho = -fmax(fmin(mL, 0.0), -1.0) * fmin(fmax(mR, 0.0), 1.0);
   const double VnMag = (rL * fabs(vnL) + rR * fabs(vnR)) / (rL + rR);
@@ -115,7 +138,7 @@ __device__ inline void slau_flux_j(double gamma, int flux_kind,
   double p_face = 0.5 * (pL + pR) + 0.5 * (bL - bR) * (pL - pR);
   if (flux_kind == 1) {
     const double rho_avg = 0.5 * (rL + rR);
-    p_face += sqrt(0.5 * (v2L + v2R)) * (bL + bR - 1.0) * rho_avg * aF;
+    p_face += qbar * (bL + bR - 1.0) * rho_avg * aF;
   } else {
     p_face += (1.0 - chi) * (bL + bR - 1.0) * 0.5 * (pL + pR);
   }
@@ -128,7 +151,7 @@ __device__ inline void slau_flux_j(double gamma, int flux_kind,
   f_out[1] = mass * u_up + p_face * nx * area;
   f_out[2] = mass * v_up + p_face * ny * area;
   f_out[3] = mass * w_up + p_face * nz * area;
-  f_out[4] = mass * H_up;
+  f_out[4] = mass * H_up + p_face * vgn * area;
 }
 
 __device__ inline void thin_layer_visc_sub_j(double nx, double ny, double nz, double area,
@@ -150,12 +173,14 @@ __device__ inline void thin_layer_visc_sub_j(double nx, double ny, double nz, do
 __device__ inline void interior_flux_1st_j(double gamma, double R, int flux_kind, bool enable_visc,
                                            const double UL[5], const double UR[5],
                                            double nx, double ny, double nz, double area,
+                                           double vgx, double vgy, double vgz,
                                            double inv_d, double muf, double kaf, double f_out[5]) {
   double rL, uL, vL, wL, pL, TL, aL;
   double rR, uR, vR, wR, pR, TR, aR;
   cons_to_prim_j(UL, gamma, R, rL, uL, vL, wL, pL, TL, aL);
   cons_to_prim_j(UR, gamma, R, rR, uR, vR, wR, pR, TR, aR);
-  slau_flux_j(gamma, flux_kind, rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, nx, ny, nz, area, f_out);
+  slau_flux_j(gamma, flux_kind, rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, nx, ny, nz, area,
+              vgx, vgy, vgz, f_out);
   if (enable_visc) {
     thin_layer_visc_sub_j(nx, ny, nz, area, (uR - uL) * inv_d, (vR - vL) * inv_d,
                           (wR - wL) * inv_d, (TR - TL) * inv_d, 0.5 * (uL + uR), 0.5 * (vL + vR),
@@ -172,33 +197,36 @@ __device__ inline double fd_step_j(int j, const double U[5], double rho, double 
 
 __device__ inline void bnd_flux_1st_j(double gamma, double R, int flux_kind, bool enable_visc,
                                       int kind, const double U[5], double nx, double ny, double nz,
-                                      double area, double d1, double mu, double ka, double bf_p,
+                                      double area, double vgx, double vgy, double vgz,
+                                      double d1, double mu, double ka, double bf_p,
                                       double bf_T, double bf_u, double bf_v, double bf_w,
                                       double f_out[5]) {
   double rho, u, v, w, p, T, a;
   cons_to_prim_j(U, gamma, R, rho, u, v, w, p, T, a);
   const double gm1 = gamma - 1.0;
   const double inv_d1 = 1.0 / fmax(d1, 1.0e-30);
+  const double vgn = vgx * nx + vgy * ny + vgz * nz;
   if (kind == 0 || kind == 1) {
+    const double uw = bf_u + vgx, vw = bf_v + vgy, ww = bf_w + vgz;
     f_out[0] = 0.0;
     f_out[1] = p * nx * area;
     f_out[2] = p * ny * area;
     f_out[3] = p * nz * area;
-    f_out[4] = 0.0;
+    f_out[4] = p * vgn * area;
     if (enable_visc) {
-      const double du_dn = (bf_u - u) * inv_d1;
-      const double dv_dn = (bf_v - v) * inv_d1;
-      const double dw_dn = (bf_w - w) * inv_d1;
+      const double du_dn = (uw - u) * inv_d1;
+      const double dv_dn = (vw - v) * inv_d1;
+      const double dw_dn = (ww - w) * inv_d1;
       const double dT_dn = (kind == 1) ? ((bf_T - T) * inv_d1) : 0.0;
-      thin_layer_visc_sub_j(nx, ny, nz, area, du_dn, dv_dn, dw_dn, dT_dn, bf_u, bf_v, bf_w, mu, ka,
+      thin_layer_visc_sub_j(nx, ny, nz, area, du_dn, dv_dn, dw_dn, dT_dn, uw, vw, ww, mu, ka,
                             f_out);
     }
     return;
   }
   if (kind == 2) {
-    const double vn = u * nx + v * ny + w * nz;
-    slau_flux_j(gamma, flux_kind, rho, u, v, w, p, rho, u - 2.0 * vn * nx, v - 2.0 * vn * ny,
-                w - 2.0 * vn * nz, p, nx, ny, nz, area, f_out);
+    const double wn = (u * nx + v * ny + w * nz) - vgn;
+    slau_flux_j(gamma, flux_kind, rho, u, v, w, p, rho, u - 2.0 * wn * nx, v - 2.0 * wn * ny,
+                w - 2.0 * wn * nz, p, nx, ny, nz, area, vgx, vgy, vgz, f_out);
     return;
   }
   const double un = u * nx + v * ny + w * nz;
@@ -268,7 +296,8 @@ __device__ inline void bnd_flux_1st_j(double gamma, double R, int flux_kind, boo
     vf = bf_v;
     wf = bf_w;
   }
-  slau_flux_j(gamma, flux_kind, rho, u, v, w, p, rf, uf, vf, wf, pf, nx, ny, nz, area, f_out);
+  slau_flux_j(gamma, flux_kind, rho, u, v, w, p, rf, uf, vf, wf, pf, nx, ny, nz, area,
+              vgx, vgy, vgz, f_out);
   if (enable_visc) {
     const double Tf = pf / (rf * R);
     thin_layer_visc_sub_j(nx, ny, nz, area, (uf - u) * inv_d1, (vf - v) * inv_d1,
@@ -342,11 +371,12 @@ __device__ inline void interior_jac_col_d(double gamma, double R, int flux_kind,
                                           bool wrt_right, const double UL[5], const double UR[5],
                                           double r_ref, double a_ref, double p_ref,
                                           double nx, double ny, double nz, double area,
+                                          double vgx, double vgy, double vgz,
                                           double inv_d, double muf, double kaf,
                                           double scale, double out_blk[25], bool accumulate) {
   double f0[5];
-  interior_flux_1st_j(gamma, R, flux_kind, enable_visc, UL, UR, nx, ny, nz, area, inv_d, muf, kaf,
-                      f0);
+  interior_flux_1st_j(gamma, R, flux_kind, enable_visc, UL, UR, nx, ny, nz, area,
+                      vgx, vgy, vgz, inv_d, muf, kaf, f0);
   if (!accumulate) {
     for (int q = 0; q < 25; ++q) out_blk[q] = 0.0;
   }
@@ -359,11 +389,11 @@ __device__ inline void interior_jac_col_d(double gamma, double R, int flux_kind,
     U_p[j] += h;
     double fp[5];
     if (wrt_right) {
-      interior_flux_1st_j(gamma, R, flux_kind, enable_visc, UL, U_p, nx, ny, nz, area, inv_d, muf,
-                          kaf, fp);
+      interior_flux_1st_j(gamma, R, flux_kind, enable_visc, UL, U_p, nx, ny, nz, area,
+                          vgx, vgy, vgz, inv_d, muf, kaf, fp);
     } else {
-      interior_flux_1st_j(gamma, R, flux_kind, enable_visc, U_p, UR, nx, ny, nz, area, inv_d, muf,
-                          kaf, fp);
+      interior_flux_1st_j(gamma, R, flux_kind, enable_visc, U_p, UR, nx, ny, nz, area,
+                          vgx, vgy, vgz, inv_d, muf, kaf, fp);
     }
     for (int i = 0; i < 5; ++i) {
       out_blk[i * 5 + j] += (fp[i] - f0[i]) * inv_h;
@@ -373,11 +403,15 @@ __device__ inline void interior_jac_col_d(double gamma, double R, int flux_kind,
 
 __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, bool enable_visc,
                                  double diag_mult, double ptc_diag, double phys_diag,
+                                 bool mrf_on, double ox, double oy, double oz,
+                                 double r0x, double r0y, double r0z,
                                  const int* __restrict__ cf_ptr, const int* __restrict__ cf_face,
                                  const double* __restrict__ cf_sign,
                                  const int* __restrict__ f_own, const int* __restrict__ f_nb,
                                  const double* __restrict__ f_nx, const double* __restrict__ f_ny,
                                  const double* __restrict__ f_nz, const double* __restrict__ f_area,
+                                 const double* __restrict__ f_fx, const double* __restrict__ f_fy,
+                                 const double* __restrict__ f_fz,
                                  const double* __restrict__ f_do, const double* __restrict__ f_dn,
                                  const double* __restrict__ cell_vol,
                                  const double* __restrict__ prim,
@@ -410,6 +444,16 @@ __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, 
   const double ptc_c =
       ptc_diag * cell_vol[c] / fmax(dt[c], 1.0e-30) + phys_diag * cell_vol[c];
   for (int i = 0; i < 5; ++i) D[i * 5 + i] = ptc_c;
+  if (mrf_on) {
+    // Exact Jacobian of +V_c * (omega x m) w.r.t. m = (U1, U2, U3): V_c * [omega]_x
+    const double vol = cell_vol[c];
+    D[1 * 5 + 2] -= vol * oz;
+    D[1 * 5 + 3] += vol * oy;
+    D[2 * 5 + 1] += vol * oz;
+    D[2 * 5 + 3] -= vol * ox;
+    D[3 * 5 + 1] -= vol * oy;
+    D[3 * 5 + 2] += vol * ox;
+  }
 
   const int pb = cf_ptr[c], pe = cf_ptr[c + 1];
   for (int p = pb; p < pe; ++p) {
@@ -420,6 +464,8 @@ __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, 
     const double s = cf_sign[p];
     const double nx = s * f_nx[fi], ny = s * f_ny[fi], nz = s * f_nz[fi];
     const double area = f_area[fi];
+    double vgx, vgy, vgz;
+    mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
     const double inv_d = 1.0 / fmax(f_do[fi] + f_dn[fi], 1.0e-30);
     const double muf = 0.5 * (muc + mu_eff[other]);
     const double kaf = 0.5 * (kac + kappa_eff[other]);
@@ -427,7 +473,8 @@ __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, 
     prim_to_cons_j(prim[0 * nc + other], prim[1 * nc + other], prim[2 * nc + other],
                    prim[3 * nc + other], prim[4 * nc + other], gamma, Ub);
     interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/false, Uc, Ub, rc, ac, pc,
-                       nx, ny, nz, area, inv_d, muf, kaf, diag_mult, D, /*accumulate=*/true);
+                       nx, ny, nz, area, vgx, vgy, vgz, inv_d, muf, kaf, diag_mult, D,
+                       /*accumulate=*/true);
   }
   for (int q = 0; q < 25; ++q) d_diag[25 * c + q] = D[q];
 
@@ -438,6 +485,8 @@ __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, 
     }
     const double nx = sgn * f_nx[fi], ny = sgn * f_ny[fi], nz = sgn * f_nz[fi];
     const double area = f_area[fi];
+    double vgx, vgy, vgz;
+    mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
     const double d_tot = (f_nb[fi] >= 0) ? (f_do[fi] + f_dn[fi]) : (2.0 * f_do[fi]);
     const double inv_d = 1.0 / fmax(d_tot, 1.0e-30);
     const double muf = 0.5 * (muc + mu_eff[nb]);
@@ -448,7 +497,8 @@ __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, 
     double Ub[5];
     prim_to_cons_j(rb, prim[1 * nc + nb], prim[2 * nc + nb], prim[3 * nc + nb], pb_v, gamma, Ub);
     interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/true, Uc, Ub, rb, ab, pb_v,
-                       nx, ny, nz, area, inv_d, muf, kaf, 1.0, out_blk, /*accumulate=*/false);
+                       nx, ny, nz, area, vgx, vgy, vgz, inv_d, muf, kaf, 1.0, out_blk,
+                       /*accumulate=*/false);
   };
 
   double Ly[25], Uy[25];
@@ -468,6 +518,8 @@ __global__ void k_build_blocks_d(int nc, double gamma, double R, int flux_kind, 
 
 __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, int flux_kind,
                                      bool enable_visc, double diag_mult,
+                                     bool mrf_on, double ox, double oy, double oz,
+                                     double r0x, double r0y, double r0z,
                                      const int* __restrict__ bf_face,
                                      const int* __restrict__ bf_kind,
                                      const double* __restrict__ bf_p,
@@ -480,6 +532,9 @@ __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, i
                                      const double* __restrict__ f_ny,
                                      const double* __restrict__ f_nz,
                                      const double* __restrict__ f_area,
+                                     const double* __restrict__ f_fx,
+                                     const double* __restrict__ f_fy,
+                                     const double* __restrict__ f_fz,
                                      const double* __restrict__ f_do,
                                      const double* __restrict__ prim,
                                      const double* __restrict__ mu_eff,
@@ -500,10 +555,12 @@ __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, i
 
   const int kind = bf_kind[k];
   const double nx = f_nx[fi], ny = f_ny[fi], nz = f_nz[fi], area = f_area[fi], d1 = f_do[fi];
+  double vgx, vgy, vgz;
+  mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
   const double mu = mu_eff[own], ka = kappa_eff[own];
   double f0[5];
-  bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Uc, nx, ny, nz, area, d1, mu, ka,
-                 bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], f0);
+  bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Uc, nx, ny, nz, area, vgx, vgy, vgz,
+                 d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], f0);
   for (int j = 0; j < 5; ++j) {
     const double h = fd_step_j(j, Uc, rc, ac, pc);
     const double inv_h = diag_mult / h;
@@ -511,8 +568,8 @@ __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, i
     for (int m = 0; m < 5; ++m) Up[m] = Uc[m];
     Up[j] += h;
     double fp[5];
-    bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Up, nx, ny, nz, area, d1, mu, ka,
-                   bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], fp);
+    bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Up, nx, ny, nz, area, vgx, vgy, vgz,
+                   d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], fp);
     for (int i = 0; i < 5; ++i) {
       atomicAdd(&d_diag[25 * own + i * 5 + j], (fp[i] - f0[i]) * inv_h);
     }
@@ -521,6 +578,8 @@ __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, i
 
 __global__ void k_add_periodic_diag_d(int n_per, int nc, double gamma, double R, int flux_kind,
                                       bool enable_visc, double diag_mult,
+                                      bool mrf_on, double ox, double oy, double oz,
+                                      double r0x, double r0y, double r0z,
                                       const int* __restrict__ per_fa,
                                       const int* __restrict__ per_fb,
                                       const int* __restrict__ per_ca,
@@ -529,6 +588,9 @@ __global__ void k_add_periodic_diag_d(int n_per, int nc, double gamma, double R,
                                       const double* __restrict__ f_ny,
                                       const double* __restrict__ f_nz,
                                       const double* __restrict__ f_area,
+                                      const double* __restrict__ f_fx,
+                                      const double* __restrict__ f_fy,
+                                      const double* __restrict__ f_fz,
                                       const double* __restrict__ f_do,
                                       const double* __restrict__ prim,
                                       const double* __restrict__ mu_eff,
@@ -544,14 +606,19 @@ __global__ void k_add_periodic_diag_d(int n_per, int nc, double gamma, double R,
   prim_to_cons_j(ra, prim[1 * nc + ca], prim[2 * nc + ca], prim[3 * nc + ca], pa, gamma, Ua);
   prim_to_cons_j(rb, prim[1 * nc + cb], prim[2 * nc + cb], prim[3 * nc + cb], pb, gamma, Ub);
   const double nx = f_nx[fa], ny = f_ny[fa], nz = f_nz[fa], area = f_area[fa];
+  double vgax, vgay, vgaz, vgbx, vgby, vgbz;
+  mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fa], f_fy[fa], f_fz[fa], vgax, vgay, vgaz);
+  mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fb], f_fy[fb], f_fz[fb], vgbx, vgby, vgbz);
   const double inv_d = 1.0 / fmax(f_do[fa] + f_do[fb], 1.0e-30);
   const double muf = 0.5 * (mu_eff[ca] + mu_eff[cb]);
   const double kaf = 0.5 * (kappa_eff[ca] + kappa_eff[cb]);
   double Da[25], Db[25];
   interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/false, Ua, Ub, ra, aa, pa,
-                     nx, ny, nz, area, inv_d, muf, kaf, diag_mult, Da, /*accumulate=*/false);
+                     nx, ny, nz, area, vgax, vgay, vgaz, inv_d, muf, kaf, diag_mult, Da,
+                     /*accumulate=*/false);
   interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/false, Ub, Ua, rb, ab, pb,
-                     -nx, -ny, -nz, area, inv_d, muf, kaf, diag_mult, Db, /*accumulate=*/false);
+                     -nx, -ny, -nz, area, vgbx, vgby, vgbz, inv_d, muf, kaf, diag_mult, Db,
+                     /*accumulate=*/false);
   for (int q = 0; q < 25; ++q) {
     atomicAdd(&d_diag[25 * ca + q], Da[q]);
     atomicAdd(&d_diag[25 * cb + q], Db[q]);
@@ -857,12 +924,15 @@ template <int NV>
 __global__ void k_build_coupled_blocks_d(
     int nc, int turb_kind, bool sa_neg, bool sa_use_ft2, bool sst_use_log_omega,
     double gamma, double R, int flux_kind, bool enable_visc, double diag_mult, double ptc_diag,
-    double phys_diag,
+    double phys_diag, bool mrf_on, double ox, double oy, double oz,
+    double r0x, double r0y, double r0z,
     const int* __restrict__ cf_ptr, const int* __restrict__ cf_face,
     const double* __restrict__ cf_sign, const int* __restrict__ f_own,
     const int* __restrict__ f_nb, const double* __restrict__ f_nx,
     const double* __restrict__ f_ny, const double* __restrict__ f_nz,
-    const double* __restrict__ f_area, const double* __restrict__ f_do,
+    const double* __restrict__ f_area, const double* __restrict__ f_fx,
+    const double* __restrict__ f_fy, const double* __restrict__ f_fz,
+    const double* __restrict__ f_do,
     const double* __restrict__ f_dn, const double* __restrict__ cell_vol,
     const double* __restrict__ wall_dist, const double* __restrict__ prim,
     const double* __restrict__ mu_mol, const double* __restrict__ mu_eff,
@@ -915,6 +985,15 @@ __global__ void k_build_coupled_blocks_d(
   const double ptc_c = ptc_diag * cell_vol[c] / fmax(dt[c], 1.0e-30);
   const double phys_c = phys_diag * cell_vol[c];
   for (int i = 0; i < 5; ++i) D[i * NV + i] = ptc_c + phys_c;
+  if (mrf_on) {
+    const double vol = cell_vol[c];
+    D[1 * NV + 2] -= vol * oz;
+    D[1 * NV + 3] += vol * oy;
+    D[2 * NV + 1] += vol * oz;
+    D[2 * NV + 3] -= vol * ox;
+    D[3 * NV + 1] -= vol * oy;
+    D[3 * NV + 2] += vol * ox;
+  }
   for (int s = 0; s < NS; ++s) {
     if (turb_kind == 2) {
       D[(5 + s) * NV + (5 + s)] = ptc_c + phys_c * rc;
@@ -976,6 +1055,8 @@ __global__ void k_build_coupled_blocks_d(
     const double sgn = cf_sign[p];
     const double nx = sgn * f_nx[fi], ny = sgn * f_ny[fi], nz = sgn * f_nz[fi];
     const double area = f_area[fi];
+    double vgx, vgy, vgz;
+    mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
     const double inv_d = 1.0 / fmax(f_do[fi] + f_dn[fi], 1.0e-30);
     const double muf = 0.5 * (muc + mu_eff[other]);
     const double kaf = 0.5 * (kac + kappa_eff[other]);
@@ -986,7 +1067,7 @@ __global__ void k_build_coupled_blocks_d(
     prim_to_cons_j(rb, ub_v, vb_v, wb_v, pb_v, gamma, Ub);
     double D5[25];
     interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Uc, Ub, rc, ac, pc, nx, ny, nz,
-                       area, inv_d, muf, kaf, diag_mult, D5, false);
+                       area, vgx, vgy, vgz, inv_d, muf, kaf, diag_mult, D5, false);
     for (int i = 0; i < 5; ++i) {
       for (int j = 0; j < 5; ++j) D[i * NV + j] += D5[i * 5 + j];
     }
@@ -1051,6 +1132,8 @@ __global__ void k_build_coupled_blocks_d(
     if (fi < 0 || nb < 0) return;
     const double nx = sgn * f_nx[fi], ny = sgn * f_ny[fi], nz = sgn * f_nz[fi];
     const double area = f_area[fi];
+    double vgx, vgy, vgz;
+    mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
     const double d_tot = (f_nb[fi] >= 0) ? (f_do[fi] + f_dn[fi]) : (2.0 * f_do[fi]);
     const double inv_d = 1.0 / fmax(d_tot, 1.0e-30);
     const double muf = 0.5 * (muc + mu_eff[nb]);
@@ -1062,7 +1145,7 @@ __global__ void k_build_coupled_blocks_d(
     prim_to_cons_j(rb, ub_v, vb_v, wb_v, pb_v, gamma, Ub);
     double T5[25];
     interior_jac_col_d(gamma, R, flux_kind, enable_visc, true, Uc, Ub, rb, ab_v, pb_v, nx, ny, nz,
-                       area, inv_d, muf, kaf, 1.0, T5, false);
+                       area, vgx, vgy, vgz, inv_d, muf, kaf, 1.0, T5, false);
     for (int i = 0; i < 5; ++i) {
       for (int j = 0; j < 5; ++j) out_blk[i * NV + j] = T5[i * 5 + j];
     }
@@ -1134,6 +1217,7 @@ template <int NV>
 __global__ void k_add_coupled_bnd_d(
     int n_bf, int nc, int turb_kind, bool sa_neg, bool sst_use_log_omega,
     double gamma, double R, int flux_kind, bool enable_visc, double diag_mult,
+    bool mrf_on, double ox, double oy, double oz, double r0x, double r0y, double r0z,
     const int* __restrict__ bf_face, const int* __restrict__ bf_kind,
     const double* __restrict__ bf_p, const double* __restrict__ bf_T,
     const double* __restrict__ bf_u, const double* __restrict__ bf_v,
@@ -1144,7 +1228,9 @@ __global__ void k_add_coupled_bnd_d(
     const int* __restrict__ bf_t1_has_bc,
     const int* __restrict__ f_own, const double* __restrict__ f_nx,
     const double* __restrict__ f_ny, const double* __restrict__ f_nz,
-    const double* __restrict__ f_area, const double* __restrict__ f_do,
+    const double* __restrict__ f_area, const double* __restrict__ f_fx,
+    const double* __restrict__ f_fy, const double* __restrict__ f_fz,
+    const double* __restrict__ f_do,
     const double* __restrict__ wall_dist, const double* __restrict__ prim,
     const double* __restrict__ mu_mol, const double* __restrict__ mu_eff,
     const double* __restrict__ kappa_eff, const double* __restrict__ grad_visc,
@@ -1162,13 +1248,15 @@ __global__ void k_add_coupled_bnd_d(
                a = prim[6 * nc + own];
   const double mu = mu_eff[own], ka = kappa_eff[own], muc_mol = mu_mol[own];
   const double nx = f_nx[fi], ny = f_ny[fi], nz = f_nz[fi], area = f_area[fi], d1 = f_do[fi];
+  double vgx, vgy, vgz;
+  mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
   const double inv_d1 = 1.0 / fmax(d1, 1.0e-30);
   double U[5];
   prim_to_cons_j(rho, u, v, w, p, gamma, U);
 
   double f0[5];
-  bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, U, nx, ny, nz, area, d1, mu, ka,
-                 bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], f0);
+  bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, U, nx, ny, nz, area, vgx, vgy, vgz,
+                 d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], f0);
   for (int j = 0; j < 5; ++j) {
     const double h = fd_step_j(j, U, rho, a, p);
     const double inv_h = diag_mult / h;
@@ -1176,8 +1264,8 @@ __global__ void k_add_coupled_bnd_d(
     for (int m = 0; m < 5; ++m) Up[m] = U[m];
     Up[j] += h;
     double fp[5];
-    bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Up, nx, ny, nz, area, d1, mu, ka,
-                   bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], fp);
+    bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Up, nx, ny, nz, area, vgx, vgy, vgz,
+                   d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], fp);
     for (int i = 0; i < 5; ++i) {
       atomicAdd(&d_diag[NN * own + i * NV + j], (fp[i] - f0[i]) * inv_h);
     }
@@ -1198,12 +1286,13 @@ __global__ void k_add_coupled_bnd_d(
     double dmut[2], dkap[2];
     compute_dmut_dphi_j(turb_kind, sst_use_log_omega, gamma, R, cp_over_prt, rho, muc_mol, dc,
                         vort_c, phic, dmut, dkap);
-    const double du = (bf_u[k] - u) * inv_d1, dv = (bf_v[k] - v) * inv_d1,
-                 dw = (bf_w[k] - w) * inv_d1, dT = (kind == 1) ? ((bf_T[k] - T) * inv_d1) : 0.0;
+    const double uw = bf_u[k] + vgx, vw = bf_v[k] + vgy, ww = bf_w[k] + vgz;
+    const double du = (uw - u) * inv_d1, dv = (vw - v) * inv_d1,
+                 dw = (ww - w) * inv_d1, dT = (kind == 1) ? ((bf_T[k] - T) * inv_d1) : 0.0;
     for (int s = 0; s < NS; ++s) {
       if (dmut[s] == 0.0 && dkap[s] == 0.0) continue;
       double df[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
-      thin_layer_visc_sub_j(nx, ny, nz, area, du, dv, dw, dT, bf_u[k], bf_v[k], bf_w[k],
+      thin_layer_visc_sub_j(nx, ny, nz, area, du, dv, dw, dT, uw, vw, ww,
                             dmut[s], dkap[s], df);
       for (int i = 0; i < 5; ++i) {
         atomicAdd(&d_diag[NN * own + i * NV + (5 + s)], diag_mult * df[i]);
@@ -1235,10 +1324,13 @@ template <int NV>
 __global__ void k_add_coupled_periodic_d(
     int n_per, int nc, int turb_kind, bool sa_neg, bool sst_use_log_omega,
     double gamma, double R, int flux_kind, bool enable_visc, double diag_mult,
+    bool mrf_on, double ox, double oy, double oz, double r0x, double r0y, double r0z,
     const int* __restrict__ per_fa, const int* __restrict__ per_fb,
     const int* __restrict__ per_ca, const int* __restrict__ per_cb,
     const double* __restrict__ f_nx, const double* __restrict__ f_ny,
     const double* __restrict__ f_nz, const double* __restrict__ f_area,
+    const double* __restrict__ f_fx, const double* __restrict__ f_fy,
+    const double* __restrict__ f_fz,
     const double* __restrict__ f_do, const double* __restrict__ wall_dist,
     const double* __restrict__ prim, const double* __restrict__ mu_mol,
     const double* __restrict__ mu_eff, const double* __restrict__ kappa_eff,
@@ -1256,14 +1348,17 @@ __global__ void k_add_coupled_periodic_d(
   prim_to_cons_j(ra, prim[1 * nc + ca], prim[2 * nc + ca], prim[3 * nc + ca], pa, gamma, Ua);
   prim_to_cons_j(rb, prim[1 * nc + cb], prim[2 * nc + cb], prim[3 * nc + cb], pb, gamma, Ub);
   const double nx = f_nx[fa], ny = f_ny[fa], nz = f_nz[fa], area = f_area[fa];
+  double vgax, vgay, vgaz, vgbx, vgby, vgbz;
+  mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fa], f_fy[fa], f_fz[fa], vgax, vgay, vgaz);
+  mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fb], f_fy[fb], f_fz[fb], vgbx, vgby, vgbz);
   const double inv_d = 1.0 / fmax(f_do[fa] + f_do[fb], 1.0e-30);
   const double muf = 0.5 * (mu_eff[ca] + mu_eff[cb]);
   const double kaf = 0.5 * (kappa_eff[ca] + kappa_eff[cb]);
   double Da[25], Db[25];
   interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ua, Ub, ra, aa, pa, nx, ny, nz,
-                     area, inv_d, muf, kaf, diag_mult, Da, false);
+                     area, vgax, vgay, vgaz, inv_d, muf, kaf, diag_mult, Da, false);
   interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ub, Ua, rb, ab, pb, -nx, -ny, -nz,
-                     area, inv_d, muf, kaf, diag_mult, Db, false);
+                     area, vgbx, vgby, vgbz, inv_d, muf, kaf, diag_mult, Db, false);
   for (int i = 0; i < 5; ++i) {
     for (int j = 0; j < 5; ++j) {
       atomicAdd(&d_diag[NN * ca + i * NV + j], Da[i * 5 + j]);
@@ -1346,13 +1441,18 @@ void CudaLineSgsPreconditioner::release() noexcept {
 void CudaLineSgsPreconditioner::build(const double* d_prim, const double* d_mu_eff,
                                       const double* d_kappa_eff, const double* d_dt,
                                       double ptc_diag, int flux_kind, bool enable_visc,
-                                      double phys_diag) {
+                                      double phys_diag, RotatingFrame mrf) {
   ensure_nv(5);
   const int nc = dmesh_.n_cells;
+  const bool mrf_on = mrf.enabled();
+  const double ox = mrf.omega[0], oy = mrf.omega[1], oz = mrf.omega[2];
+  const double r0x = mrf.origin[0], r0y = mrf.origin[1], r0z = mrf.origin[2];
   k_build_blocks_d<<<grid_for(nc), kBlock>>>(
-      nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult, ptc_diag, phys_diag, dmesh_.d_cf_ptr,
+      nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult, ptc_diag, phys_diag,
+      mrf_on, ox, oy, oz, r0x, r0y, r0z, dmesh_.d_cf_ptr,
       dmesh_.d_cf_face, dmesh_.d_cf_sign, dmesh_.d_face_owner, dmesh_.d_face_neighbour,
       dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
+      dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
       dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour, dmesh_.d_cell_vol, d_prim, d_mu_eff,
       d_kappa_eff, d_dt, dmesh_.d_y_minus_face, dmesh_.d_y_minus_nb, dmesh_.d_y_minus_sign,
       dmesh_.d_y_plus_face, dmesh_.d_y_plus_nb, dmesh_.d_y_plus_sign, dmesh_.d_off_ptr,
@@ -1361,17 +1461,20 @@ void CudaLineSgsPreconditioner::build(const double* d_prim, const double* d_mu_e
   if (dmesh_.n_bnd_faces_desc > 0) {
     k_add_bnd_jacobian_d<<<grid_for(dmesh_.n_bnd_faces_desc), kBlock>>>(
         dmesh_.n_bnd_faces_desc, nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult,
+        mrf_on, ox, oy, oz, r0x, r0y, r0z,
         dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_p, dmesh_.d_bf_T, dmesh_.d_bf_u,
         dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_face_owner, dmesh_.d_face_nx, dmesh_.d_face_ny,
-        dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, d_prim, d_mu_eff,
-        d_kappa_eff, d_diag_);
+        dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
+        dmesh_.d_face_d_owner, d_prim, d_mu_eff, d_kappa_eff, d_diag_);
   }
 
   if (dmesh_.n_periodic_pairs > 0) {
     k_add_periodic_diag_d<<<grid_for(dmesh_.n_periodic_pairs), kBlock>>>(
         dmesh_.n_periodic_pairs, nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult,
+        mrf_on, ox, oy, oz, r0x, r0y, r0z,
         dmesh_.d_per_face_a, dmesh_.d_per_face_b, dmesh_.d_per_cell_a, dmesh_.d_per_cell_b,
         dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
+        dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
         dmesh_.d_face_d_owner, d_prim, d_mu_eff, d_kappa_eff, d_diag_);
   }
 
@@ -1387,19 +1490,24 @@ void CudaLineSgsPreconditioner::build_coupled(
     const double* d_prim, const double* d_mu_mol, const double* d_mu_eff,
     const double* d_kappa_eff, const double* d_grad_visc, const double* d_phi,
     const double* d_turb_grad_phi, const double* d_dt, double ptc_diag, int flux_kind,
-    bool enable_visc, double phys_diag) {
+    bool enable_visc, double phys_diag, RotatingFrame mrf) {
   if (nv <= 5 || turb_kind == 0) {
-    build(d_prim, d_mu_eff, d_kappa_eff, d_dt, ptc_diag, flux_kind, enable_visc, phys_diag);
+    build(d_prim, d_mu_eff, d_kappa_eff, d_dt, ptc_diag, flux_kind, enable_visc, phys_diag, mrf);
     return;
   }
   ensure_nv(nv);
   const int nc = dmesh_.n_cells;
+  const bool mrf_on = mrf.enabled();
+  const double ox = mrf.omega[0], oy = mrf.omega[1], oz = mrf.omega[2];
+  const double r0x = mrf.origin[0], r0y = mrf.origin[1], r0z = mrf.origin[2];
   auto dispatch_build = [&]<int NV>() {
     k_build_coupled_blocks_d<NV><<<grid_for(nc), kBlock>>>(
         nc, turb_kind, sa_neg, sa_use_ft2, sst_use_log_omega, gamma_, R_, flux_kind, enable_visc,
-        cfg_.diag_mult, ptc_diag, phys_diag, dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
+        cfg_.diag_mult, ptc_diag, phys_diag, mrf_on, ox, oy, oz, r0x, r0y, r0z,
+        dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
         dmesh_.d_face_owner, dmesh_.d_face_neighbour, dmesh_.d_face_nx, dmesh_.d_face_ny,
-        dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour,
+        dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
+        dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour,
         dmesh_.d_cell_vol, dmesh_.d_wall_dist, d_prim, d_mu_mol, d_mu_eff, d_kappa_eff,
         d_grad_visc, d_phi, d_turb_grad_phi, d_dt, dmesh_.d_y_minus_face, dmesh_.d_y_minus_nb,
         dmesh_.d_y_minus_sign, dmesh_.d_y_plus_face, dmesh_.d_y_plus_nb, dmesh_.d_y_plus_sign,
@@ -1408,19 +1516,23 @@ void CudaLineSgsPreconditioner::build_coupled(
     if (dmesh_.n_bnd_faces_desc > 0) {
       k_add_coupled_bnd_d<NV><<<grid_for(dmesh_.n_bnd_faces_desc), kBlock>>>(
           dmesh_.n_bnd_faces_desc, nc, turb_kind, sa_neg, sst_use_log_omega, gamma_, R_, flux_kind,
-          enable_visc, cfg_.diag_mult, dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_p,
+          enable_visc, cfg_.diag_mult, mrf_on, ox, oy, oz, r0x, r0y, r0z,
+          dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_p,
           dmesh_.d_bf_T, dmesh_.d_bf_u, dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_bf_turb0_kind,
           dmesh_.d_bf_turb0_param, dmesh_.d_bf_turb0_has_bc, dmesh_.d_bf_turb1_kind,
           dmesh_.d_bf_turb1_param, dmesh_.d_bf_turb1_has_bc, dmesh_.d_face_owner, dmesh_.d_face_nx,
-          dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner,
+          dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx,
+          dmesh_.d_face_fy, dmesh_.d_face_fz, dmesh_.d_face_d_owner,
           dmesh_.d_wall_dist, d_prim, d_mu_mol, d_mu_eff, d_kappa_eff, d_grad_visc, d_phi, d_diag_);
     }
     if (dmesh_.n_periodic_pairs > 0) {
       k_add_coupled_periodic_d<NV><<<grid_for(dmesh_.n_periodic_pairs), kBlock>>>(
           dmesh_.n_periodic_pairs, nc, turb_kind, sa_neg, sst_use_log_omega, gamma_, R_, flux_kind,
-          enable_visc, cfg_.diag_mult, dmesh_.d_per_face_a, dmesh_.d_per_face_b,
+          enable_visc, cfg_.diag_mult, mrf_on, ox, oy, oz, r0x, r0y, r0z,
+          dmesh_.d_per_face_a, dmesh_.d_per_face_b,
           dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_face_nx, dmesh_.d_face_ny,
-          dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, dmesh_.d_wall_dist, d_prim,
+          dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy,
+          dmesh_.d_face_fz, dmesh_.d_face_d_owner, dmesh_.d_wall_dist, d_prim,
           d_mu_mol, d_mu_eff, d_kappa_eff, d_grad_visc, d_phi, d_diag_);
     }
     if (dmesh_.n_lines > 0) {

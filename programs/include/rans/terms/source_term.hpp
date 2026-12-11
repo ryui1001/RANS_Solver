@@ -10,8 +10,10 @@
 //    - 立石敦 博士論文 (2015) 第4章 §4.1
 // ============================================================================
 #include <functional>
+#include <vector>
 
 #include "rans/core/ideal_gas.hpp"
+#include "rans/core/rotating_frame.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
 #include "rans/mesh/mesh.hpp"
@@ -39,6 +41,33 @@ class AnalyticSourceTerm final : public SourceTerm {
 
  private:
   Callback fn_;
+};
+
+// Absolute-velocity MRF rotational source term:
+// S_c = [0, -(omega x rho*u)_x, -(omega x rho*u)_y, -(omega x rho*u)_z, 0]
+// Residual update: ws.residual[c] -= V_c * S_c  (=> += +V_c * (omega x rho*u)).
+class RotatingFrameSourceTerm final : public SourceTerm {
+ public:
+  explicit RotatingFrameSourceTerm(const RotatingFrame& frame);
+
+  const RotatingFrame& frame() const noexcept { return frame_; }
+
+  void accumulate(const Mesh& mesh, const IdealGas& gas,
+                  const StateField& states, ResidualWorkspace& ws) const override;
+
+ private:
+  RotatingFrame frame_;
+};
+
+class CompositeSourceTerm final : public SourceTerm {
+ public:
+  void add(const SourceTerm* term);
+
+  void accumulate(const Mesh& mesh, const IdealGas& gas,
+                  const StateField& states, ResidualWorkspace& ws) const override;
+
+ private:
+  std::vector<const SourceTerm*> terms_;
 };
 
 }  // namespace rans

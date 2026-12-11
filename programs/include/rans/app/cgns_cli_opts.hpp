@@ -66,6 +66,9 @@ struct Opts3d {
   double mut_ratio = 10.0;   // eddy-to-molecular viscosity ratio at inlet for SST
   double wall_temp = -1.0;   // > 0 => NoSlipIsothermal(wall_temp)
   std::vector<PeriodicSpec> periodics;
+  // Rotating frame (MRF) options
+  std::array<double, 3> mrf_omega{0.0, 0.0, 0.0};
+  std::array<double, 3> mrf_origin{0.0, 0.0, 0.0};
   // Unsteady URANS options
   bool unsteady = false;
   std::string scheme = "bdf2";

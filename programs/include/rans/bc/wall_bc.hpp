@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "rans/bc/boundary_condition.hpp"
+#include "rans/core/rotating_frame.hpp"
 
 namespace rans {
 
@@ -67,7 +68,14 @@ class SlipWallBc final : public BoundaryCondition {
 class NoSlipWallBc final : public BoundaryCondition {
  public:
   explicit NoSlipWallBc(WallThermal thermal = WallThermal::Adiabatic(),
-                        std::array<double, 3> wall_velocity = {0.0, 0.0, 0.0});
+                        std::array<double, 3> wall_velocity = {0.0, 0.0, 0.0},
+                        RotatingFrame frame = {});
+
+  void set_rotating_frame(const RotatingFrame& frame) {
+    frame.validate();
+    frame_ = frame;
+  }
+  const RotatingFrame& rotating_frame() const noexcept { return frame_; }
 
   void apply_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
                       const IdealGas& gas, const InviscidFlux& flux,
@@ -97,6 +105,7 @@ class NoSlipWallBc final : public BoundaryCondition {
 
   WallThermal thermal_;
   std::array<double, 3> velocity_;
+  RotatingFrame frame_{};
   mutable std::vector<CachedPatchStencils> stencil_cache_;
 };
 

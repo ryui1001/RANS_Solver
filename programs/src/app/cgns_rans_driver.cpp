@@ -325,6 +325,8 @@ int run_cgns_rans_cli(int argc, char** argv) {
   rcfg.flux = (o.flux_mode == "slau2") ? cuda::FluxKind::Slau2 : cuda::FluxKind::Slau;
   rcfg.enable_viscous = true;
   rcfg.visc_kind = cuda::ViscosityKind::Sutherland;
+  rcfg.mrf = RotatingFrame{o.mrf_omega, o.mrf_origin};
+  rcfg.mrf.validate();
   cuda::CudaResidualEvaluator eval(dm, rcfg);
 
   std::unique_ptr<cuda::CudaTurbTransport> gturb;

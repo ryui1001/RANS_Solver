@@ -76,6 +76,11 @@ class SlauFlux final : public InviscidFlux {
                         const Conservative& qR, const double n[3], double area,
                         double* spec_rad_out = nullptr) const override;
 
+  Flux5 evaluate_single_mrf(const IdealGas& gas, const Conservative& qL,
+                            const Conservative& qR, const double n[3], double area,
+                            const double vg[3],
+                            double* spec_rad_out = nullptr) const override;
+
   void compute_slip_patch(const Mesh& mesh, const BoundaryPatch& patch,
                           const IdealGas& gas, std::span<const Primitive> prim,
                           const StateField& states,

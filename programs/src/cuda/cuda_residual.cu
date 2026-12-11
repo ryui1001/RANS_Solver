@@ -62,15 +62,39 @@ __device__ inline double beta_minus_d(double m) {
   return 0.25 * (2.0 + m) * (m - 1.0) * (m - 1.0);
 }
 
+__device__ inline void mrf_vel_d(bool mrf_on, double ox, double oy, double oz,
+                                 double r0x, double r0y, double r0z,
+                                 double x, double y, double z,
+                                 double& vgx, double& vgy, double& vgz) {
+  if (!mrf_on) {
+    vgx = 0.0;
+    vgy = 0.0;
+    vgz = 0.0;
+    return;
+  }
+  const double rx = x - r0x;
+  const double ry = y - r0y;
+  const double rz = z - r0z;
+  vgx = oy * rz - oz * ry;
+  vgy = oz * rx - ox * rz;
+  vgz = ox * ry - oy * rx;
+}
+
 __device__ inline void slau_flux_d(double gamma, int flux_kind,
                                    double rL, double uL, double vL, double wL, double pL,
                                    double rR, double uR, double vR, double wR, double pR,
                                    double nx, double ny, double nz, double area,
+                                   double vgx, double vgy, double vgz,
                                    double f_out[5], double& sr_out) {
-  const double vnL = uL * nx + vL * ny + wL * nz;
-  const double vnR = uR * nx + vR * ny + wR * nz;
+  const double vgn = vgx * nx + vgy * ny + vgz * nz;
+  const double vnL = (uL * nx + vL * ny + wL * nz) - vgn;
+  const double vnR = (uR * nx + vR * ny + wR * nz) - vgn;
   const double v2L = uL * uL + vL * vL + wL * wL;
   const double v2R = uR * uR + vR * vR + wR * wR;
+  const double wLx = uL - vgx, wLy = vL - vgy, wLz = wL - vgz;
+  const double wRx = uR - vgx, wRy = vR - vgy, wRz = wR - vgz;
+  const double wr2L = wLx * wLx + wLy * wLy + wLz * wLz;
+  const double wr2R = wRx * wRx + wRy * wRy + wRz * wRz;
   const double HL = 0.5 * v2L + gamma / ((gamma - 1.0) * rL) * pL;
   const double HR = 0.5 * v2R + gamma / ((gamma - 1.0) * rR) * pR;
   const double cL = sqrt(gamma * pL / rL);
@@ -78,7 +102,8 @@ __device__ inline void slau_flux_d(double gamma, int flux_kind,
   const double aF = 0.5 * (cL + cR);
   const double mL = vnL / aF;
   const double mR = vnR / aF;
-  const double Mo = fmin(1.0, sqrt(0.5 * (v2L + v2R)) / aF);
+  const double qbar = sqrt(0.5 * (wr2L + wr2R));
+  const double Mo = fmin(1.0, qbar / aF);
   const double chi = (1.0 - Mo) * (1.0 - Mo);
   const double f_rho = -fmax(fmin(mL, 0.0), -1.0) * fmin(fmax(mR, 0.0), 1.0);
   const double VnMag = (rL * fabs(vnL) + rR * fabs(vnR)) / (rL + rR);
@@ -92,7 +117,7 @@ __device__ inline void slau_flux_d(double gamma, int flux_kind,
   if (flux_kind == 1) {
     // SLAU2 (Kitamura & Shima 2013)
     const double rho_avg = 0.5 * (rL + rR);
-    p_face += sqrt(0.5 * (v2L + v2R)) * (bL + bR - 1.0) * rho_avg * aF;
+    p_face += qbar * (bL + bR - 1.0) * rho_avg * aF;
   } else {
     // SLAU (Shima & Kitamura 2009)
     p_face += (1.0 - chi) * (bL + bR - 1.0) * 0.5 * (pL + pR);
@@ -106,7 +131,7 @@ __device__ inline void slau_flux_d(double gamma, int flux_kind,
   f_out[1] = mass * u_up + p_face * nx * area;
   f_out[2] = mass * v_up + p_face * ny * area;
   f_out[3] = mass * w_up + p_face * nz * area;
-  f_out[4] = mass * H_up;
+  f_out[4] = mass * H_up + p_face * vgn * area;
   const double vn_avg = 0.5 * (vnL + vnR);
   sr_out = (fabs(vn_avg) + aF) * area;
 }
@@ -475,6 +500,8 @@ __global__ void k_vk_limiter(int nc, int lim_kind, double vk_k, bool scale_inv,
 
 __global__ void k_interior_faces(int nf_int, int nc, int nf_tot, double gamma, double cv,
                                  int flux_kind, bool first_order, double kappa, bool enable_visc,
+                                 bool mrf_on, double ox, double oy, double oz,
+                                 double r0x, double r0y, double r0z,
                                  const int* __restrict__ f_own, const int* __restrict__ f_nb,
                                  const double* __restrict__ f_nx, const double* __restrict__ f_ny,
                                  const double* __restrict__ f_nz, const double* __restrict__ f_area,
@@ -522,9 +549,11 @@ __global__ void k_interior_faces(int nf_int, int nc, int nf_tot, double gamma, d
     }
   }
 
+  double vgx, vgy, vgz;
+  mrf_vel_d(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
   double finv[5], sr = 0.0;
   slau_flux_d(gamma, flux_kind, wL[0], wL[1], wL[2], wL[3], wL[4],
-              wR[0], wR[1], wR[2], wR[3], wR[4], nx, ny, nz, area, finv, sr);
+              wR[0], wR[1], wR[2], wR[3], wR[4], nx, ny, nz, area, vgx, vgy, vgz, finv, sr);
 
   if (enable_visc) {
     const double ex = cx[b] - cx[a], ey = cy[b] - cy[a], ez = cz[b] - cz[a];
@@ -560,6 +589,8 @@ __global__ void k_interior_faces(int nf_int, int nc, int nf_tot, double gamma, d
 
 __global__ void k_periodic_faces(int n_per, int nc, int nf_tot, double gamma, double cv,
                                  int flux_kind, bool first_order, double kappa, bool enable_visc,
+                                 bool mrf_on, double ox, double oy, double oz,
+                                 double r0x, double r0y, double r0z,
                                  const int* __restrict__ p_fa, const int* __restrict__ p_fb,
                                  const int* __restrict__ p_ca, const int* __restrict__ p_cb,
                                  const double* __restrict__ f_nx, const double* __restrict__ f_ny,
@@ -603,9 +634,11 @@ __global__ void k_periodic_faces(int n_per, int nc, int nf_tot, double gamma, do
       wR[m] = qb + phi[m * nc + b] * (omk * gR + hk * (qa - qb));
     }
   }
+  double vgx, vgy, vgz;
+  mrf_vel_d(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fa], f_fy[fa], f_fz[fa], vgx, vgy, vgz);
   double finv[5], sr = 0.0;
   slau_flux_d(gamma, flux_kind, wL[0], wL[1], wL[2], wL[3], wL[4],
-              wR[0], wR[1], wR[2], wR[3], wR[4], nx, ny, nz, area, finv, sr);
+              wR[0], wR[1], wR[2], wR[3], wR[4], nx, ny, nz, area, vgx, vgy, vgz, finv, sr);
   if (enable_visc) {
     const double ex = (f_fx[fa] - cx[a]) + (cx[b] - f_fx[fb]);
     const double ey = (f_fy[fa] - cy[a]) + (cy[b] - f_fy[fb]);
@@ -642,6 +675,8 @@ __global__ void k_periodic_faces(int n_per, int nc, int nf_tot, double gamma, do
 
 __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, double R, double cv,
                                  int flux_kind, bool enable_visc,
+                                 bool mrf_on, double ox, double oy, double oz,
+                                 double r0x, double r0y, double r0z,
                                  const int* __restrict__ bf_face, const int* __restrict__ bf_kind,
                                  const int* __restrict__ bf_c2, const int* __restrict__ bf_c3,
                                  const double* __restrict__ bf_d2, const double* __restrict__ bf_d3,
@@ -651,6 +686,8 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
                                  const int* __restrict__ f_own,
                                  const double* __restrict__ f_nx, const double* __restrict__ f_ny,
                                  const double* __restrict__ f_nz, const double* __restrict__ f_area,
+                                 const double* __restrict__ f_fx, const double* __restrict__ f_fy,
+                                 const double* __restrict__ f_fz,
                                  const double* __restrict__ f_do,
                                  const double* __restrict__ prim,
                                  const double* __restrict__ grad_visc,
@@ -673,20 +710,24 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
   const double a = prim[6 * nc + own];
   const double gm1 = gamma - 1.0;
 
+  double vgx, vgy, vgz;
+  mrf_vel_d(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
+  const double vgn = vgx * nx + vgy * ny + vgz * nz;
+
   double finv[5] = {0, 0, 0, 0, 0};
   double sr = 0.0;
 
   if (kind == 0 || kind == 1) {
-    // NoSlipWall (Adiabatic / Isothermal): inviscid pressure-only flux
+    // NoSlipWall (Adiabatic / Isothermal): inviscid pressure-only flux (+ p*vgn*A in MRF)
     finv[0] = 0.0;
     finv[1] = p * nx * area;
     finv[2] = p * ny * area;
     finv[3] = p * nz * area;
-    finv[4] = 0.0;
-    const double vn = u * nx + v * ny + w * nz;
-    sr = (fabs(vn) + a) * area;
+    finv[4] = p * vgn * area;
+    const double wn = (u * nx + v * ny + w * nz) - vgn;
+    sr = (fabs(wn) + a) * area;
     if (enable_visc) {
-      const double uw = bf_u[k], vw = bf_v[k], ww = bf_w[k];
+      const double uw = bf_u[k] + vgx, vw = bf_v[k] + vgy, ww = bf_w[k] + vgz;
       const int c2 = bf_c2[k], c3 = bf_c3[k];
       const double d2 = bf_d2[k], d3 = bf_d3[k];
       double dudn, dvdn, dwdn;
@@ -733,12 +774,13 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
       for (int m = 0; m < 5; ++m) finv[m] -= fv[m];
     }
   } else if (kind == 2) {
-    // SlipWall: mirror velocity across face normal
-    const double vn = u * nx + v * ny + w * nz;
-    const double ug = u - 2.0 * vn * nx;
-    const double vg = v - 2.0 * vn * ny;
-    const double wg = w - 2.0 * vn * nz;
-    slau_flux_d(gamma, flux_kind, rho, u, v, w, p, rho, ug, vg, wg, p, nx, ny, nz, area, finv, sr);
+    // SlipWall: mirror relative velocity across face normal
+    const double wn = (u * nx + v * ny + w * nz) - vgn;
+    const double ug = u - 2.0 * wn * nx;
+    const double vg = v - 2.0 * wn * ny;
+    const double wg = w - 2.0 * wn * nz;
+    slau_flux_d(gamma, flux_kind, rho, u, v, w, p, rho, ug, vg, wg, p, nx, ny, nz, area,
+                vgx, vgy, vgz, finv, sr);
   } else {
     // Characteristic inflow / outflow / farfield boundaries
     const double un = u * nx + v * ny + w * nz;
@@ -835,7 +877,8 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
       vf = un_f * ny + (v_in - un_in * ny);
       wf = un_f * nz + (w_in - un_in * nz);
     }
-    slau_flux_d(gamma, flux_kind, rho, u, v, w, p, rf, uf, vf, wf, pf, nx, ny, nz, area, finv, sr);
+    slau_flux_d(gamma, flux_kind, rho, u, v, w, p, rf, uf, vf, wf, pf, nx, ny, nz, area,
+                vgx, vgy, vgz, finv, sr);
     if (enable_visc) {
       const double Tf = pf / (rf * R);
       double gu[3] = {grad_visc[0 * nc + own], grad_visc[1 * nc + own], grad_visc[2 * nc + own]};
@@ -869,10 +912,12 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
 }
 
 __global__ void k_gather_cell_residual(int nc, int nf_tot, double cfl, bool compute_dt,
+                                       bool mrf_on, double ox, double oy, double oz,
                                        const int* __restrict__ cf_ptr,
                                        const int* __restrict__ cf_face,
                                        const double* __restrict__ cf_sign,
                                        const double* __restrict__ cell_vol,
+                                       const double* __restrict__ prim,
                                        const double* __restrict__ face_flux,
                                        const double* __restrict__ face_sr,
                                        double* __restrict__ R_soa,
@@ -892,6 +937,16 @@ __global__ void k_gather_cell_residual(int nc, int nf_tot, double cfl, bool comp
     r3 += s * face_flux[3 * nf_tot + fi];
     r4 += s * face_flux[4 * nf_tot + fi];
     if (compute_dt) sr_sum += face_sr[fi];
+  }
+  if (mrf_on) {
+    const double rho = prim[0 * nc + c];
+    const double mx = rho * prim[1 * nc + c];
+    const double my = rho * prim[2 * nc + c];
+    const double mz = rho * prim[3 * nc + c];
+    const double vol = cell_vol[c];
+    r1 += vol * (oy * mz - oz * my);
+    r2 += vol * (oz * mx - ox * mz);
+    r3 += vol * (ox * my - oy * mx);
   }
   R_soa[0 * nc + c] = r0;
   R_soa[1 * nc + c] = r1;
@@ -1060,10 +1115,15 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
         d_prim_, d_grad_muscl_, d_phi_);
   }
 
+  const bool mrf_on = cfg_.mrf.enabled();
+  const double ox = cfg_.mrf.omega[0], oy = cfg_.mrf.omega[1], oz = cfg_.mrf.omega[2];
+  const double r0x = cfg_.mrf.origin[0], r0y = cfg_.mrf.origin[1], r0z = cfg_.mrf.origin[2];
+
   if (nf_int > 0) {
     k_interior_faces<<<grid_for(nf_int), kBlock>>>(
         nf_int, nc, nf_tot, cfg_.gamma, cv, static_cast<int>(cfg_.flux), cfg_.first_order,
-        cfg_.muscl_kappa, cfg_.enable_viscous, dmesh_.d_face_owner, dmesh_.d_face_neighbour,
+        cfg_.muscl_kappa, cfg_.enable_viscous, mrf_on, ox, oy, oz, r0x, r0y, r0z,
+        dmesh_.d_face_owner, dmesh_.d_face_neighbour,
         dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
         dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz, dmesh_.d_face_d_owner,
         dmesh_.d_face_d_neighbour, dmesh_.d_cell_cx, dmesh_.d_cell_cy, dmesh_.d_cell_cz, d_prim_,
@@ -1072,7 +1132,8 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
   if (dmesh_.n_periodic_pairs > 0) {
     k_periodic_faces<<<grid_for(dmesh_.n_periodic_pairs), kBlock>>>(
         dmesh_.n_periodic_pairs, nc, nf_tot, cfg_.gamma, cv, static_cast<int>(cfg_.flux),
-        cfg_.first_order, cfg_.muscl_kappa, cfg_.enable_viscous, dmesh_.d_per_face_a,
+        cfg_.first_order, cfg_.muscl_kappa, cfg_.enable_viscous, mrf_on, ox, oy, oz, r0x, r0y, r0z,
+        dmesh_.d_per_face_a,
         dmesh_.d_per_face_b, dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_face_nx,
         dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy,
         dmesh_.d_face_fz, dmesh_.d_face_d_owner, dmesh_.d_cell_cx, dmesh_.d_cell_cy,
@@ -1082,16 +1143,19 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
   if (dmesh_.n_bnd_faces_desc > 0) {
     k_boundary_faces<<<grid_for(dmesh_.n_bnd_faces_desc), kBlock>>>(
         dmesh_.n_bnd_faces_desc, nc, nf_tot, cfg_.gamma, cfg_.R, cv, static_cast<int>(cfg_.flux),
-        cfg_.enable_viscous, dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_c2, dmesh_.d_bf_c3,
+        cfg_.enable_viscous, mrf_on, ox, oy, oz, r0x, r0y, r0z,
+        dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_c2, dmesh_.d_bf_c3,
         dmesh_.d_bf_d2, dmesh_.d_bf_d3, dmesh_.d_bf_p, dmesh_.d_bf_T, dmesh_.d_bf_u,
         dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_face_owner, dmesh_.d_face_nx, dmesh_.d_face_ny,
-        dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, d_prim_, d_grad_visc_,
+        dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
+        dmesh_.d_face_d_owner, d_prim_, d_grad_visc_,
         d_mu_eff_, d_kappa_eff_, d_face_flux_, d_face_sr_);
   }
 
   k_gather_cell_residual<<<grid_for(nc), kBlock>>>(
-      nc, nf_tot, cfg_.cfl, compute_dt, dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
-      dmesh_.d_cell_vol, d_face_flux_, d_face_sr_, d_R_soa, d_dt_);
+      nc, nf_tot, cfg_.cfl, compute_dt, mrf_on, ox, oy, oz,
+      dmesh_.d_cf_ptr, dmesh_.d_cf_face, dmesh_.d_cf_sign,
+      dmesh_.d_cell_vol, d_prim_, d_face_flux_, d_face_sr_, d_R_soa, d_dt_);
 }
 
 void CudaResidualEvaluator::evaluate_on_device(const double* d_U_soa, double* d_R_soa,

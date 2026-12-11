@@ -14,6 +14,7 @@
 #include <span>
 
 #include "rans/core/ideal_gas.hpp"
+#include "rans/core/rotating_frame.hpp"
 #include "rans/core/state.hpp"
 #include "rans/core/workspace.hpp"
 #include "rans/mesh/mesh.hpp"
@@ -26,9 +27,19 @@ Flux5 physical_inviscid_flux(const Conservative& u, const Primitive& w,
 double face_convective_spec_rad(const Primitive& wL, const Primitive& wR,
                                 const double normal[3], double area);
 
+double face_convective_spec_rad_mrf(const Primitive& wL, const Primitive& wR,
+                                    const double normal[3], double area,
+                                    const double vg[3]);
+
 class InviscidFlux {
  public:
   virtual ~InviscidFlux() = default;
+
+  void set_rotating_frame(const RotatingFrame& frame) {
+    frame.validate();
+    frame_ = frame;
+  }
+  const RotatingFrame& rotating_frame() const noexcept { return frame_; }
 
   // Batch-evaluates all interior + periodic faces in tight loops (zero per-face virtual dispatch).
   // wL/wR は Reconstructor が作り終えた面の基本状態量（qL/qR とは to_conservative/w 対）。
@@ -43,6 +54,12 @@ class InviscidFlux {
       const IdealGas& gas, const Conservative& qL, const Conservative& qR,
       const double n[3], double area, double* spec_rad_out = nullptr) const = 0;
 
+  // Evaluates a single face with explicit grid/frame velocity v_g (default delegates when v_g==0).
+  virtual Flux5 evaluate_single_mrf(
+      const IdealGas& gas, const Conservative& qL, const Conservative& qR,
+      const double n[3], double area, const double vg[3],
+      double* spec_rad_out = nullptr) const;
+
   // Batch-evaluates a slip wall boundary patch (writes face_flux and face_spec_rad only).
   // Flux implementations may override to avoid per-face virtual dispatch and redundant
   // Conservative <-> Primitive round-trips.
@@ -50,6 +67,9 @@ class InviscidFlux {
       const Mesh& mesh, const BoundaryPatch& patch, const IdealGas& gas,
       std::span<const Primitive> prim, const StateField& states,
       ResidualWorkspace& ws) const;
+
+ protected:
+  RotatingFrame frame_{};
 };
 
 }  // namespace rans

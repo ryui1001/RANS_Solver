@@ -206,8 +206,9 @@ void SlipWallBc::apply_viscous(const Mesh&, const BoundaryPatch&, const IdealGas
                                std::span<const double>, ResidualWorkspace&,
                                std::vector<WallMeasure>*) const {}
 
-NoSlipWallBc::NoSlipWallBc(WallThermal thermal, std::array<double, 3> wall_velocity)
-    : thermal_(thermal), velocity_(wall_velocity) {
+NoSlipWallBc::NoSlipWallBc(WallThermal thermal, std::array<double, 3> wall_velocity,
+                           RotatingFrame frame)
+    : thermal_(thermal), velocity_(wall_velocity), frame_(frame) {
   if (thermal_.isothermal && (!std::isfinite(thermal_.T_wall) || !(thermal_.T_wall > 0.0))) {
     throw SolverError(ErrCode::InvalidParameter, "isothermal wall T_wall must be positive");
   }
@@ -216,20 +217,25 @@ NoSlipWallBc::NoSlipWallBc(WallThermal thermal, std::array<double, 3> wall_veloc
       throw SolverError(ErrCode::InvalidParameter, "wall velocity must be finite");
     }
   }
+  frame_.validate();
 }
 
 void NoSlipWallBc::apply_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
-                                  const IdealGas&, const InviscidFlux&,
+                                  const IdealGas&, const InviscidFlux& flux,
                                   std::span<const Primitive> prim,
                                   const StateField&, ResidualWorkspace& ws) const {
+  const RotatingFrame& rf = frame_.enabled() ? frame_ : flux.rotating_frame();
+  const bool use_mrf = rf.enabled();
   for (long long fi : patch.face_ids) {
     const std::size_t idx = static_cast<std::size_t>(fi);
     const FaceGeom& f = mesh.faces[idx];
     const std::size_t own = static_cast<std::size_t>(f.owner);
     const Primitive& w = prim[own];
-    const double un = w.u * f.normal[0] + w.v * f.normal[1] + w.w * f.normal[2];
-    ws.face_spec_rad[idx] = (std::fabs(un) + w.a) * f.area;
-    const Flux5 fl{0.0, w.p * f.area_vec[0], w.p * f.area_vec[1], w.p * f.area_vec[2], 0.0};
+    const double vgn = use_mrf ? rf.frame_normal_velocity(f.centroid, f.normal) : 0.0;
+    const double wn = (w.u * f.normal[0] + w.v * f.normal[1] + w.w * f.normal[2]) - vgn;
+    ws.face_spec_rad[idx] = (std::fabs(wn) + w.a) * f.area;
+    const Flux5 fl{0.0, w.p * f.area_vec[0], w.p * f.area_vec[1], w.p * f.area_vec[2],
+                   w.p * f.area * vgn};
     ws.residual[own] += fl;
     ws.boundary_flux += fl;
   }
@@ -276,9 +282,17 @@ void NoSlipWallBc::apply_viscous(const Mesh& mesh, const BoundaryPatch& patch,
 
     const double* cell_g[3] = {&grad_u[3 * c1], &grad_v[3 * c1], &grad_w[3 * c1]};
     const double q1_vel[3] = {q1.u, q1.v, q1.w};
+    std::array<double, 3> uw = velocity_;
+    if (frame_.enabled()) {
+      double vg[3];
+      frame_.frame_velocity(f.centroid, vg);
+      uw[0] += vg[0];
+      uw[1] += vg[1];
+      uw[2] += vg[2];
+    }
     double G[3][3];
     for (int i = 0; i < 3; ++i) {
-      const double phi_w = velocity_[static_cast<std::size_t>(i)];
+      const double phi_w = uw[static_cast<std::size_t>(i)];
       const double phi1 = q1_vel[i];
       double phi2 = phi1;
       if (st.c2 >= 0) {
@@ -323,7 +337,7 @@ void NoSlipWallBc::apply_viscous(const Mesh& mesh, const BoundaryPatch& patch,
     }
     (void)grad_T;
 
-    const double work = velocity_[0] * m[0] + velocity_[1] * m[1] + velocity_[2] * m[2];
+    const double work = uw[0] * m[0] + uw[1] * m[1] + uw[2] * m[2];
     const Flux5 fv{0.0, -m[0] * f.area, -m[1] * f.area, -m[2] * f.area, (qn - work) * f.area};
     ws.residual[c1] += fv;
     ws.boundary_flux += fv;
@@ -342,7 +356,7 @@ void NoSlipWallBc::apply_viscous(const Mesh& mesh, const BoundaryPatch& patch,
       meas.tau_n = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
       meas.tau_t = std::sqrt(t0 * t0 + t1 * t1 + t2 * t2);
       meas.mass_flux = +0.0;
-      meas.velocity_wall = velocity_;
+      meas.velocity_wall = uw;
       wall_measures_out->push_back(meas);
     }
   }

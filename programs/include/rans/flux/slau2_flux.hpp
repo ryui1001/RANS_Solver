@@ -26,6 +26,11 @@ class Slau2Flux final : public InviscidFlux {
   Flux5 evaluate_single(const IdealGas& gas, const Conservative& L,
                         const Conservative& R, const double normal[3],
                         double area, double* spec_rad_out = nullptr) const override;
+
+  Flux5 evaluate_single_mrf(const IdealGas& gas, const Conservative& L,
+                            const Conservative& R, const double normal[3],
+                            double area, const double vg[3],
+                            double* spec_rad_out = nullptr) const override;
 };
 
 }  // namespace rans

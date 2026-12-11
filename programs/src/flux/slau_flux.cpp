@@ -64,15 +64,20 @@ inline double beta_minus(double m) {
 
 inline Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL,
                          const Primitive& wR, const double normal[3],
-                         double area, double* spec_rad_out) {
+                         double area, const double vg[3], double* spec_rad_out) {
   validate_primitive(wL);
   validate_primitive(wR);  // rho>0, p>0 を保証（NonPositiveState）
 
   const double gamma = gas.gamma();
-  const double vnL = wL.u * normal[0] + wL.v * normal[1] + wL.w * normal[2];
-  const double vnR = wR.u * normal[0] + wR.v * normal[1] + wR.w * normal[2];
+  const double vgn = vg[0] * normal[0] + vg[1] * normal[1] + vg[2] * normal[2];
+  const double vnL = (wL.u * normal[0] + wL.v * normal[1] + wL.w * normal[2]) - vgn;
+  const double vnR = (wR.u * normal[0] + wR.v * normal[1] + wR.w * normal[2]) - vgn;
   const double v2L = wL.u * wL.u + wL.v * wL.v + wL.w * wL.w;
   const double v2R = wR.u * wR.u + wR.v * wR.v + wR.w * wR.w;
+  const double wLx = wL.u - vg[0], wLy = wL.v - vg[1], wLz = wL.w - vg[2];
+  const double wRx = wR.u - vg[0], wRy = wR.v - vg[1], wRz = wR.w - vg[2];
+  const double wr2L = wLx * wLx + wLy * wLy + wLz * wLz;
+  const double wr2R = wRx * wRx + wRy * wRy + wRz * wRz;
   const double HL = 0.5 * v2L + gamma / ((gamma - 1.0) * wL.rho) * wL.p;
   const double HR = 0.5 * v2R + gamma / ((gamma - 1.0) * wR.rho) * wR.p;
 
@@ -88,14 +93,11 @@ inline Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL,
   const double mL = vnL / aF;
   const double mR = vnR / aF;
 
-  // 局所マッハ数の滑関数（SU2 L748-749）。M̄o は**全速度**の rms/aF（法線成分でなく
-  // 超音速で厳密 1 に張る）→ χ=(1−M̄o)² は亜音速で (1−M̄o)²・超音速で厳密 0。
-  const double Mo = std::min(1.0, std::sqrt(0.5 * (v2L + v2R)) / aF);
+  // 局所マッハ数の滑関数（SU2 L748-749）。M̄o は相対全速度の rms/aF。
+  const double Mo = std::min(1.0, std::sqrt(0.5 * (wr2L + wr2R)) / aF);
   const double chi = (1.0 - Mo) * (1.0 - Mo);
 
   // 密度重み付き法線速度絶対値の分割（SU2 L750-756）。
-  // f_rho ∈ [0,1]: 同符号超音速で 0、界面を挟む衝突流で 1 に張り V̂ を |Vn| 自体へ寄せる。
-  // VnR_h は SU2 L756 のとおり f_rho をそのまま使う（対称性から反転しない・コントローラー裁定）。
   const double f_rho =
       -std::max(std::min(mL, 0.0), -1.0) * std::min(std::max(mR, 0.0), 1.0);
   const double VnMag =
@@ -103,25 +105,14 @@ inline Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL,
   const double VnL_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnL);
   const double VnR_h = (1.0 - f_rho) * VnMag + f_rho * std::fabs(vnR);
 
-  // 質量流束関数。SU2 L760 と係数・符号一致: Δp 散逸項は −½(χ/aF)Δp（½ の内側・実効
-  // 係数 χ/2aF。SU2 側は 0.5 を括弧外へ分配した形で算術順序のみ ≤1 ulp 差）。
-  // SLAU 開発者自身の再掲式（Kitamura & Shima, J. Comput. Phys. 245, 62-83
-  // (2013) Eq.(2.3i) など・詳細は slau_flux.hpp ③ と docs/s5_implementation.md）とも
-  // 一致する開発者系係数。2026-11-21 B案人間承認: 承認済み spec 旧式だった ½ 外側
-  // χ/aF（散逸係数 2 倍の既知変種・arXiv:2502.02570 Eq.(3.4) と一致）から本式へ切替。
-  // 第 2 項の符号は (p_R−p_L)・χ=1（静止）で FVS 型圧力拡散。
   const double mdot = 0.5 * (wL.rho * (vnL + VnL_h) + wR.rho * (vnR - VnR_h)) -
                       0.5 * (chi / aF) * (wR.p - wL.p);
 
-  // 圧力関数（SU2 L764-781）。Dissipation_ij は slau_low_diss=false で厳密 1（L774-777）、
-  // 第 3 項は slau2=false 枝（L781）。SLAU2 枝（L782・ρcU 形）は spec 非目標で対象外。
   const double betaL = beta_plus(mL);
   const double betaR = beta_minus(mR);
   const double p_face = 0.5 * (wL.p + wR.p) + 0.5 * (betaL - betaR) * (wL.p - wR.p) +
                         (1.0 - chi) * (betaL + betaR - 1.0) * 0.5 * (wL.p + wR.p);
 
-  // 移流項: 速度・全エンタルピは sign(mdot) 風上（spec 決め打ち・SHUS と同じ選択。
-  // SU2 も ComputeFlux で mdot 符号による上流側状態を選ぶ）。
   const double mass = mdot * area;
   const double ax = normal[0] * area, ay = normal[1] * area, az = normal[2] * area;
   const double u_up = (mdot > 0.0) ? wL.u : wR.u;
@@ -134,9 +125,9 @@ inline Flux5 slau_kernel(const IdealGas& gas, const Primitive& wL,
       mass * u_up + p_face * ax,
       mass * v_up + p_face * ay,
       mass * w_up + p_face * az,
-      mass * H_up,
+      mass * H_up + p_face * vgn * area,
   };
-  if (spec_rad_out) *spec_rad_out = face_convective_spec_rad(wL, wR, normal, area);
+  if (spec_rad_out) *spec_rad_out = face_convective_spec_rad_mrf(wL, wR, normal, area, vg);
   check_finite_flux(f);
   return f;
 }
@@ -158,10 +149,9 @@ void SlauFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
                       "SlauFlux workspace/state span size mismatch");
   }
   (void)qL;
-  (void)qR;  // SLAU kernel は面原始変数のみ使用（qL/qR はサイズ検証のみ・compute_faces は shus/ausm と同一 signature）
+  (void)qR;
 
-  // pass 1: 内面。face_flux/face_spec_rad にのみ書き、セル残差には触らない
-  // （roe/ausm/shus と同一の 2-pass・例外退避パターン。ループ内分岐ゼロ）。
+  const bool use_mrf = frame_.enabled();
   std::atomic_flag failed = ATOMIC_FLAG_INIT;
   std::exception_ptr eptr;
   parallel_for(0, mesh.n_interior_faces, [&](long long fi) {
@@ -169,8 +159,10 @@ void SlauFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     const FaceGeom& face = mesh.faces[idx];
     double spec = 0.0;
     try {
+      double vg[3] = {0.0, 0.0, 0.0};
+      if (use_mrf) frame_.frame_velocity(face.centroid, vg);
       const Flux5 f = slau_kernel(gas, wL[idx], wR[idx], face.normal,
-                                  face.area, &spec);
+                                  face.area, vg, &spec);
       ws.face_flux[idx] = f;
       ws.face_spec_rad[idx] = spec;
     } catch (...) {
@@ -179,7 +171,6 @@ void SlauFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
   });
   if (eptr) std::rethrow_exception(eptr);
 
-  // 周期ペアは face_a 側のみ保存（ペア固有インデックスのみへ書くので並列可・値同一）。
   {
     std::atomic_flag failed_p = ATOMIC_FLAG_INIT;
     std::exception_ptr eptr_p;
@@ -190,8 +181,10 @@ void SlauFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
       const FaceGeom& fa_face = mesh.faces[ia];
       double spec = 0.0;
       try {
+        double vg[3] = {0.0, 0.0, 0.0};
+        if (use_mrf) frame_.frame_velocity(fa_face.centroid, vg);
         const Flux5 f = slau_kernel(gas, wL[ia], wR[ia], fa_face.normal,
-                                    fa_face.area, &spec);
+                                    fa_face.area, vg, &spec);
         ws.face_flux[ia] = f;
       } catch (...) {
         if (!failed_p.test_and_set()) eptr_p = std::current_exception();
@@ -202,7 +195,6 @@ void SlauFlux::compute_faces(const Mesh& mesh, const IdealGas& gas,
     if (eptr_p) std::rethrow_exception(eptr_p);
   }
 
-  // pass 2: セル集約（加算順は Roe 系統と同一の集約ヘルパ）。
   ws.accumulate_interior_to_cells(mesh);
 }
 
@@ -211,7 +203,17 @@ Flux5 SlauFlux::evaluate_single(const IdealGas& gas, const Conservative& qL,
                                 double area, double* spec_rad_out) const {
   const Primitive wL = gas.to_primitive(qL);
   const Primitive wR = gas.to_primitive(qR);
-  return slau_kernel(gas, wL, wR, n, area, spec_rad_out);
+  const double zero_vg[3] = {0.0, 0.0, 0.0};
+  return slau_kernel(gas, wL, wR, n, area, zero_vg, spec_rad_out);
+}
+
+Flux5 SlauFlux::evaluate_single_mrf(const IdealGas& gas, const Conservative& qL,
+                                    const Conservative& qR, const double n[3],
+                                    double area, const double vg[3],
+                                    double* spec_rad_out) const {
+  const Primitive wL = gas.to_primitive(qL);
+  const Primitive wR = gas.to_primitive(qR);
+  return slau_kernel(gas, wL, wR, n, area, vg, spec_rad_out);
 }
 
 void SlauFlux::compute_slip_patch(const Mesh& mesh, const BoundaryPatch& patch,
@@ -222,36 +224,42 @@ void SlauFlux::compute_slip_patch(const Mesh& mesh, const BoundaryPatch& patch,
   (void)gas;
   (void)states;
   const long long nf = static_cast<long long>(patch.face_ids.size());
+  const bool use_mrf = frame_.enabled();
   std::atomic_flag failed = ATOMIC_FLAG_INIT;
   std::exception_ptr eptr;
-  // Exact closed-form SLAU slip-wall kernel: for specular reflection wg of w,
-  // rho_R=rho_L, p_R=p_L, c_R=c_L=a, vn_R=-vn_L, |v_R|^2=|v_L|^2 ->
-  // mdot == 0 identically, beta_minus(-m) == beta_plus(m), and
-  // p_face = p * (1 + (1 - chi) * (2 * beta_plus(vn / a) - 1)).
   parallel_for(0, nf, [&](long long k) {
     const std::size_t idx =
         static_cast<std::size_t>(patch.face_ids[static_cast<std::size_t>(k)]);
     const FaceGeom& f = mesh.faces[idx];
     const std::size_t own = static_cast<std::size_t>(f.owner);
     const Primitive& w = prim[own];
-    const double un = w.u * f.normal[0] + w.v * f.normal[1] + w.w * f.normal[2];
-    if (un == 0.0) {
+    double vg[3] = {0.0, 0.0, 0.0};
+    double vgn = 0.0;
+    if (use_mrf) {
+      frame_.frame_velocity(f.centroid, vg);
+      vgn = vg[0] * f.normal[0] + vg[1] * f.normal[1] + vg[2] * f.normal[2];
+    }
+    const double wn = (w.u * f.normal[0] + w.v * f.normal[1] + w.w * f.normal[2]) - vgn;
+    if (wn == 0.0) {
       const double pA = w.p * f.area;
-      ws.face_flux[idx] = Flux5{0.0, pA * f.normal[0], pA * f.normal[1], pA * f.normal[2], 0.0};
+      ws.face_flux[idx] =
+          Flux5{0.0, pA * f.normal[0], pA * f.normal[1], pA * f.normal[2], pA * vgn};
       ws.face_spec_rad[idx] = w.a * f.area;
       return;
     }
     try {
       validate_primitive(w);
       const double aF = w.a;
-      const double v2 = w.u * w.u + w.v * w.v + w.w * w.w;
-      const double Mo = std::min(1.0, std::sqrt(v2) / aF);
+      const double rx = w.u - vg[0], ry = w.v - vg[1], rz = w.w - vg[2];
+      const double w2 = rx * rx + ry * ry + rz * rz;
+      const double Mo = std::min(1.0, std::sqrt(w2) / aF);
       const double chi = (1.0 - Mo) * (1.0 - Mo);
-      const double beta = beta_plus(un / aF);
+      const double beta = beta_plus(wn / aF);
       const double p_face = w.p * (1.0 + (1.0 - chi) * (2.0 * beta - 1.0));
       const double pA = p_face * f.area;
-      ws.face_flux[idx] = Flux5{0.0, pA * f.normal[0], pA * f.normal[1], pA * f.normal[2], 0.0};
-      ws.face_spec_rad[idx] = (std::fabs(un) + aF) * f.area;
+      ws.face_flux[idx] =
+          Flux5{0.0, pA * f.normal[0], pA * f.normal[1], pA * f.normal[2], pA * vgn};
+      ws.face_spec_rad[idx] = (std::fabs(wn) + aF) * f.area;
     } catch (...) {
       if (!failed.test_and_set()) eptr = std::current_exception();
     }
