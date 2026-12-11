@@ -40,35 +40,35 @@ ax.loglog(k_ref, E_ref, color=CRIMSON, lw=1.4, ls="--", label=r"Kolmogorov 則 $
 ax.axvline(2.2, color=SLATE, ls=":", lw=0.9)
 ax.axvline(220.0, color=SLATE, ls=":", lw=0.9)
 
-ax.text(0.45, 3.0e-7, "エネルギー保有領域\n（大渦 $\\ell_0$：流れに依存）", fontsize=8.0, color=NAVY, ha="center")
-ax.text(22.0, 3.0e-7, "慣性小領域\n（エネルギーカスケード）", fontsize=8.0, color=SLATE, ha="center")
-ax.text(2100.0, 3.0e-7, "粘性散逸領域\n（最小渦 $\\eta \\sim Re^{-3/4}$）", fontsize=8.0, color=CRIMSON, ha="center")
+ax.text(0.45, 3.5e-7, "エネルギー保有領域\n（大渦 $\\ell_0$：流れに依存）", fontsize=7.8, color=NAVY, ha="center", linespacing=1.7)
+ax.text(22.0, 3.5e-7, "慣性小領域\n（エネルギーカスケード）", fontsize=7.8, color=SLATE, ha="center", linespacing=1.7)
+ax.text(2400.0, 4.0e-4, "粘性散逸領域\n（最小渦 $\\eta \\sim Re^{-3/4}$）", fontsize=7.8, color=CRIMSON, ha="center", linespacing=1.7)
 
-# Modeling ranges at top
-ax.annotate("", xy=(0.12, 2.2), xytext=(1.9, 2.2),
+# Modeling ranges strictly ABOVE the spectrum peak (E_max ~ 0.65)
+ax.annotate("", xy=(0.12, 180.0), xytext=(2.0, 180.0),
             arrowprops=dict(arrowstyle="<->", color=NAVY, lw=1.3))
-ax.text(0.48, 3.5, "RANS（全変動をモデル化）", fontsize=7.8, color=NAVY, ha="center")
+ax.text(2.6, 180.0, "RANS（全変動をモデル化）", fontsize=7.8, color=NAVY, ha="left", va="center")
 
-ax.annotate("", xy=(0.12, 0.45), xytext=(45.0, 0.45),
+ax.annotate("", xy=(0.12, 24.0), xytext=(45.0, 24.0),
             arrowprops=dict(arrowstyle="<->", color=TEAL, lw=1.3))
-ax.text(3.2, 0.72, "LES（大渦のみ解像）", fontsize=7.8, color=TEAL, ha="center")
+ax.text(58.0, 24.0, "LES（大渦のみ解像）", fontsize=7.8, color=TEAL, ha="left", va="center")
 
-ax.annotate("", xy=(0.12, 0.08), xytext=(1800.0, 0.08),
+ax.annotate("", xy=(0.12, 2.4), xytext=(1600.0, 2.4),
             arrowprops=dict(arrowstyle="<->", color=INK, lw=1.2))
-ax.text(18.0, 0.125, "DNS（最小渦まで直接解像：$N \\sim Re^{9/4}$）", fontsize=7.8, color=INK, ha="center")
+ax.text(320.0, 3.5, "DNS（最小渦まで直接解像：$N \\sim Re^{9/4}$）", fontsize=7.8, color=INK, ha="center", va="bottom")
 
 ax.set_xlim(0.1, 2e4)
-ax.set_ylim(1e-7, 15.0)
+ax.set_ylim(1e-7, 750.0)
 ax.set_xlabel(r"波数 $\kappa \sim 2\pi / \ell$（右ほど小さい渦）", fontsize=9.5, color=INK)
 ax.set_ylabel(r"乱流エネルギースペクトル $E(\kappa)$", fontsize=9.5, color=INK)
-ax.set_title("乱流のエネルギーカスケードと RANS / LES / DNS の解像スケール", fontsize=10.5, color=INK, pad=10)
+ax.set_title("乱流のエネルギーカスケードと RANS / LES / DNS の解像スケール", fontsize=10.5, color=INK, pad=12)
 ax.grid(True, which="major", color=RULE, ls=":", lw=0.7)
 ax.spines["top"].set_visible(False)
 ax.spines["right"].set_visible(False)
 ax.spines["left"].set_color(SLATE)
 ax.spines["bottom"].set_color(SLATE)
 ax.tick_params(colors=SLATE, labelsize=8.5)
-ax.legend(frameon=True, facecolor="white", edgecolor=RULE, fontsize=8.0, loc="upper right")
+ax.legend(frameon=True, facecolor="white", edgecolor=RULE, framealpha=0.96, fontsize=7.9, loc="upper right", labelspacing=0.6)
 
 plt.tight_layout()
 plt.savefig("figures/fig_energy_cascade.pdf", bbox_inches="tight")

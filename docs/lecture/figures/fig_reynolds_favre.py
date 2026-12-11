@@ -57,28 +57,28 @@ ax1.text(
     va="center",
     bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85),
 )
-ax1.set_title("(a) Reynolds 分解：$u = \\overline{u} + u'$", fontsize=10, color=INK, pad=8)
+ax1.set_title("(a) Reynolds 分解：$u = \\overline{u} + u'$", fontsize=10, color=INK, pad=12)
 ax1.set_xlabel("時間 $t$", fontsize=9, color=SLATE)
 ax1.set_ylabel("速度 $u$", fontsize=9, color=SLATE)
-ax1.set_ylim(1.6, 7.1)
+ax1.set_ylim(1.4, 7.6)
 ax1.grid(True, color=RULE, ls=":", lw=0.7)
-ax1.legend(frameon=True, facecolor="white", edgecolor=RULE, fontsize=8.0, loc="upper right")
+ax1.legend(frameon=True, facecolor="white", edgecolor=RULE, framealpha=0.96, fontsize=7.9, loc="upper right", labelspacing=0.55)
 
 ax2.plot(t, u_inst, color=SLATE, lw=0.9, alpha=0.7, label=r"瞬時速度 $u(t)$")
 ax2.axhline(u_mean, color=INK, lw=1.3, ls="--", label=rf"Reynolds 平均 $\overline{{u}} = {u_mean:.2f}$")
-ax2.axhline(u_favre, color=TEAL, lw=1.8, ls="-", label=rf"Favre 平均 $\tilde{{u}} = \overline{{\rho u}}/\overline{{\rho}} = {u_favre:.2f}$")
+ax2.axhline(u_favre, color=TEAL, lw=1.8, ls="-", label=rf"Favre 平均 $\tilde{{u}} = {u_favre:.2f}$")
 ax2_r = ax2.twinx()
 ax2_r.plot(t, rho_inst, color=CRIMSON, lw=0.85, ls="-.", alpha=0.65, label=r"瞬時密度 $\rho(t)$")
-ax2_r.set_ylabel(r"密度 $\rho$", fontsize=9, color=CRIMSON)
-ax2_r.set_ylim(0.65, 2.05)
+ax2_r.set_ylabel(r"密度 $\rho$", fontsize=9, color=CRIMSON, labelpad=11)
+ax2_r.set_ylim(0.55, 2.35)
 ax2_r.tick_params(axis="y", colors=CRIMSON, labelsize=8)
 ax2_r.spines["right"].set_color(CRIMSON)
 ax2_r.spines["top"].set_visible(False)
 
-ax2.set_title("(b) 密度変動がある場合の Reynolds 平均と Favre 平均", fontsize=10, color=INK, pad=8)
+ax2.set_title("(b) 密度変動がある場合の Reynolds 平均と Favre 平均", fontsize=10, color=INK, pad=12)
 ax2.set_xlabel("時間 $t$", fontsize=9, color=SLATE)
 ax2.set_ylabel("速度 $u$", fontsize=9, color=SLATE)
-ax2.set_ylim(1.6, 7.6)
+ax2.set_ylim(1.4, 8.2)
 ax2.grid(True, color=RULE, ls=":", lw=0.7)
 
 lines1, labels1 = ax2.get_legend_handles_labels()
@@ -89,9 +89,12 @@ ax2.legend(
     frameon=True,
     facecolor="white",
     edgecolor=RULE,
+    framealpha=0.96,
     fontsize=7.3,
-    loc="upper right",
+    loc="upper center",
     ncol=2,
+    labelspacing=0.55,
+    columnspacing=1.1,
 )
 
 for ax in (ax1, ax2):

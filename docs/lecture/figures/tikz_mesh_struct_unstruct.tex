@@ -21,13 +21,13 @@
   \fill[DocNavyBg] (6.8, 0.9) -- (9.3, 0.65) -- (9.75, 3.05) -- (7.25, 3.15) -- cycle;
   \draw[DocNavy, thick] (6.8, 0.9) -- (9.3, 0.65) -- (9.75, 3.05) -- (7.25, 3.15) -- cycle;
   \fill[DocNavy] (8.15, 1.95) circle (2.2pt);
-  \node[text=DocNavy, align=center, font=\sffamily\scriptsize] at (8.15, 2.52) {\textbf{owner}\\セル $a$};
+  \node[text=DocNavy, align=center, font=\sffamily\scriptsize] at (8.15, 2.55) {\textbf{owner}\\[2pt]セル $a$};
 
   % Neighbour cell (right polygon)
   \fill[DocSoftBg] (9.3, 0.65) -- (12.35, 1.05) -- (12.85, 2.85) -- (9.75, 3.05) -- cycle;
   \draw[DocSlate, thick] (9.3, 0.65) -- (12.35, 1.05) -- (12.85, 2.85) -- (9.75, 3.05) -- cycle;
   \fill[DocSlate] (11.2, 1.90) circle (2.2pt);
-  \node[text=DocSlate, align=center, font=\sffamily\scriptsize] at (11.25, 2.48) {\textbf{neighbour}\\セル $b$};
+  \node[text=DocSlate, align=center, font=\sffamily\scriptsize] at (11.25, 2.52) {\textbf{neighbour}\\[2pt]セル $b$};
 
   % Shared face f highlighted
   \draw[FireBrick!85!black, ultra thick] (9.3, 0.65) -- (9.75, 3.05);
@@ -35,13 +35,13 @@
 
   % Normal vector
   \draw[->, very thick, FireBrick!85!black] (9.525, 1.85) -- (10.55, 1.66);
-  \node[below, fill=white, inner sep=1pt, text=FireBrick!85!black, font=\sffamily\scriptsize]
-    at (10.22, 1.60) {$\vect{n}_f,\, A_f$};
+  \node[below, fill=white, inner sep=1.5pt, text=FireBrick!85!black, font=\sffamily\scriptsize]
+    at (10.32, 1.50) {$\vect{n}_f,\, A_f$};
 
   % Flux accounting callouts clearly below centers
   \node[draw=DocNavy, fill=white, rounded corners=2pt, font=\sffamily\scriptsize, inner sep=2.5pt, text=DocNavy]
-    at (8.15, 1.18) {$R_a \mathrel{+}= \vect{F}_f A_f$};
+    at (8.15, 1.12) {$R_a \mathrel{+}= \vect{F}_f A_f$};
   \node[draw=DocSlate, fill=white, rounded corners=2pt, font=\sffamily\scriptsize, inner sep=2.5pt, text=DocSlate]
-    at (11.35, 1.18) {$R_b \mathrel{-}= \vect{F}_f A_f$};
-  \node[above, text=FireBrick!85!black, font=\sffamily\scriptsize] at (9.75, 3.12) {共有面 $f$};
+    at (11.35, 1.12) {$R_b \mathrel{-}= \vect{F}_f A_f$};
+  \node[above, text=FireBrick!85!black, font=\sffamily\scriptsize] at (9.75, 3.18) {共有面 $f$};
 \end{tikzpicture}

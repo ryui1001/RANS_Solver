@@ -41,16 +41,16 @@ for i in range(1, len(xc) - 1):
              label="制限付き MUSCL（Van Albada）" if i == 1 else None)
 
 ax1.scatter(xc, q, color=INK, s=18, zorder=5)
-ax1.annotate("不連続での\nオーバーシュート", xy=(3.05, 1.20), xytext=(0.45, 1.24),
-             fontsize=7.8, color=CRIMSON,
-             bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.85),
+ax1.annotate("不連続での\nオーバーシュート", xy=(3.05, 1.20), xytext=(0.35, 1.32),
+             fontsize=7.6, color=CRIMSON, linespacing=1.4, zorder=10,
+             bbox=dict(boxstyle="round,pad=0.22", fc="white", ec="none", alpha=0.92),
              arrowprops=dict(arrowstyle="->", color=CRIMSON, lw=0.9))
 ax1.set_xlim(0, 10)
-ax1.set_ylim(-0.05, 1.56)
-ax1.set_title("(a) 1次元セル内再構成の比較", fontsize=10, color=INK, pad=8)
+ax1.set_ylim(-0.08, 1.74)
+ax1.set_title("(a) 1次元セル内再構成の比較", fontsize=10, color=INK, pad=12)
 ax1.set_xlabel("セル位置 $x / \\Delta x$", fontsize=9, color=SLATE)
 ax1.set_ylabel("物理量 $q$", fontsize=9, color=SLATE)
-ax1.legend(frameon=True, facecolor="white", edgecolor=RULE, fontsize=7.4, loc="upper right")
+ax1.legend(frameon=True, facecolor="white", edgecolor=RULE, framealpha=0.96, fontsize=7.4, loc="upper right", labelspacing=0.55)
 
 r = np.linspace(0.0, 4.0, 400)
 phi_minmod = np.maximum(0.0, np.minimum(1.0, r))
@@ -68,12 +68,12 @@ ax2.plot(r, phi_minmod, color=SLATE, lw=1.3, ls="--", label="Minmod")
 ax2.plot(r, phi_superbee, color=CRIMSON, lw=1.1, ls=":", label="Superbee")
 
 ax2.set_xlim(0.0, 4.0)
-ax2.set_ylim(0.0, 2.38)
-ax2.set_title("(b) 勾配比 $r$ に対する制限関数 $\\phi(r)$", fontsize=10, color=INK, pad=8)
+ax2.set_ylim(0.0, 2.45)
+ax2.set_title("(b) 勾配比 $r$ に対する制限関数 $\\phi(r)$", fontsize=10, color=INK, pad=12)
 ax2.set_xlabel("隣接勾配比 $r$", fontsize=9, color=SLATE)
 ax2.set_ylabel(r"制限関数 $\phi(r)$", fontsize=9, color=SLATE)
 ax2.grid(True, color=RULE, ls=":", lw=0.7)
-ax2.legend(frameon=True, facecolor="white", edgecolor=RULE, fontsize=7.6, loc="lower right")
+ax2.legend(frameon=True, facecolor="white", edgecolor=RULE, framealpha=0.96, fontsize=7.4, loc="lower right", labelspacing=0.55)
 
 for ax in (ax1, ax2):
     ax.spines["top"].set_visible(False)

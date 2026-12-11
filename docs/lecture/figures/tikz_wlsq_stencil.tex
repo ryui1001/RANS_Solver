@@ -14,17 +14,17 @@
 
   % Neighbor centroids & displacement vectors d_ij
   \foreach \x/\y/\lbl/\dx/\dy in {
-    6.0/2.1/{$j_1$}/0.45/0.0,
-    5.1/3.6/{$j_2$}/0.0/0.25,
-    2.4/3.4/{$j_3$}/0.0/0.25,
-    1.8/1.6/{$j_4$}/-0.55/0.0,
-    4.2/0.55/{$j_5$}/0.0/-0.25
+    6.0/2.1/{$j_1$}/0.05/0.40,
+    5.1/3.6/{$j_2$}/0.05/0.34,
+    2.4/3.4/{$j_3$}/-0.15/0.36,
+    1.8/1.6/{$j_4$}/-0.05/-0.38,
+    4.2/0.55/{$j_5$}/0.20/-0.72
   } {
-    \fill[DocSlate] (\x, \y) circle (2.2pt);
-    \node[text=DocSlate, font=\sffamily\scriptsize] at ({\x+\dx}, {\y+\dy}) {隣接セル \lbl};
     \draw[->, thick, FireBrick!80!black] (3.85, 2.2) -- (\x, \y);
+    \fill[DocSlate] (\x, \y) circle (2.2pt);
+    \node[text=DocSlate, font=\sffamily\scriptsize, fill=white, inner sep=1.5pt, rounded corners=1pt] at ({\x+\dx}, {\y+\dy}) {隣接セル \lbl};
   }
-  \node[text=FireBrick!80!black, font=\sffamily\scriptsize] at (5.1, 1.92) {$\vect{d}_{ij_1}$};
+  \node[text=FireBrick!80!black, font=\sffamily\scriptsize, fill=white, inner sep=1.2pt] at (5.60, 1.72) {$\vect{d}_{ij_1}$};
 
   % Formula card on right
   \node[draw=DocRule, fill=DocSoftBg, rounded corners=2pt, anchor=west, align=left, text width=5.6cm, inner sep=8pt]

@@ -26,16 +26,17 @@ ax1.loglog(h_mms, err_sa_mms, "o-", color=NAVY, lw=2.0, ms=6,
            label=r"SA 輸送 MMS 実測 ($p_{\mathrm{obs}} = 2.001$)")
 ax1.loglog(h_mms, ref2, "--", color=SLATE, lw=1.3, label=r"理論 2 次精度 $O(h^2)$")
 ax1.loglog(h_mms, ref1, ":", color=MUTED, lw=1.2, label=r"参考 1 次精度 $O(h)$")
-offsets = [(8, -14), (8, -14), (-22, -16)]
+offsets = [(-26, -13), (-26, -13), (-28, -13)]
 for h, e, lbl, off in zip(h_mms, err_sa_mms, ["$32^2$", "$64^2$", "$128^2$"], offsets):
-    ax1.annotate(lbl, (h, e), textcoords="offset points", xytext=off, fontsize=8.2, color=INK)
-ax1.set_xlim(1.0 / 24.0, 1.0 / 165.0)
-ax1.set_ylim(2.2e-8, 3.0e-6)
-ax1.set_title("(a) 固定速度場 SA 輸送 MMS の格子収束", fontsize=10, color=INK, pad=8)
+    ax1.annotate(lbl, (h, e), textcoords="offset points", xytext=off, fontsize=8.2, color=INK,
+                 bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.9))
+ax1.set_xlim(1.0 / 22.0, 1.0 / 165.0)
+ax1.set_ylim(2.0e-8, 3.2e-6)
+ax1.set_title("(a) 固定速度場 SA 輸送 MMS の格子収束", fontsize=10, color=INK, pad=12)
 ax1.set_xlabel("代表格子幅 $h = 1/N$", fontsize=9, color=SLATE)
 ax1.set_ylabel(r"$L_2$ 誤差 $\| \tilde{\nu}_h - \tilde{\nu}_{\mathrm{exact}} \|_2$", fontsize=9, color=SLATE)
 ax1.grid(True, which="major", color=RULE, ls=":", lw=0.7)
-ax1.legend(frameon=True, facecolor="white", edgecolor=RULE, fontsize=7.6, loc="lower left")
+ax1.legend(frameon=True, facecolor="white", edgecolor=RULE, framealpha=0.96, fontsize=7.4, loc="lower left", labelspacing=0.6)
 
 labels = [
     "Blasius $u$\n(S5)",
@@ -65,12 +66,12 @@ for bar, val in zip(bars, orders):
     )
 
 ax2.set_xticks(x)
-ax2.set_xticklabels(labels, fontsize=7.3, color=SLATE)
-ax2.set_ylim(0.0, 2.55)
-ax2.set_title("(b) S5・S6 検証における実測空間収束次数 $p_{\\mathrm{obs}}$", fontsize=10, color=INK, pad=8)
+ax2.set_xticklabels(labels, fontsize=7.2, color=SLATE, linespacing=1.35)
+ax2.set_ylim(0.0, 2.95)
+ax2.set_title("(b) S5・S6 検証における実測空間収束次数 $p_{\\mathrm{obs}}$", fontsize=10, color=INK, pad=12)
 ax2.set_ylabel("実測収束次数 $p_{\\mathrm{obs}}$", fontsize=9, color=SLATE)
 ax2.grid(True, axis="y", color=RULE, ls=":", lw=0.7)
-ax2.legend(frameon=True, facecolor="white", edgecolor=RULE, fontsize=7.5, loc="lower right")
+ax2.legend(frameon=True, facecolor="white", edgecolor=RULE, framealpha=0.96, fontsize=7.3, loc="upper center", ncol=2, labelspacing=0.55, columnspacing=1.0)
 
 for ax in (ax1, ax2):
     ax.spines["top"].set_visible(False)
