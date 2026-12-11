@@ -93,6 +93,7 @@ add_library(rans_solver_lib STATIC
   src/solver/solver.cpp
   src/solver/coupled_solver.cpp
   src/io/field_dump.cpp
+  src/io/vtk_writer.cpp
   src/solver/grid_sequencing.cpp
   src/turb/turb_field.cpp
   src/turb/scalar_line_sgs.cpp
@@ -148,7 +149,7 @@ target_link_libraries(rmesh_rans_main PRIVATE rans_solver_lib)
 # ---------------------------------------------------------------------------
 enable_testing()
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate s6_sst_gate s6_scalar_recon_gate s6_unstructured_recon_gate s6_mean_solver_gate s6_coupled_jfnk_gate)
+foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate s6_sst_gate s6_scalar_recon_gate s6_unstructured_recon_gate s6_mean_solver_gate s6_coupled_jfnk_gate mesh_3d_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})
@@ -158,7 +159,7 @@ endforeach()
 # ---------------------------------------------------------------------------
 # Numerical Verification Drivers (tests/verification/)
 # ---------------------------------------------------------------------------
-foreach(verif_name euler_verification navier_mms_verification navier_identity_verification navier_cases_verification sa_mms_verification sa_laminar_limit_verification sa_coupled_mms_verification sst_coupled_mms_verification)
+foreach(verif_name euler_verification navier_mms_verification navier_3d_mms_verification navier_identity_verification navier_cases_verification sa_mms_verification sa_laminar_limit_verification sa_coupled_mms_verification sst_coupled_mms_verification)
   add_executable(${verif_name} tests/verification/${verif_name}.cpp)
   target_link_libraries(${verif_name} PRIVATE rans_solver_lib)
 endforeach()
@@ -177,6 +178,8 @@ add_test(NAME euler_verification_quick COMMAND euler_verification --quick)
 set_tests_properties(euler_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME navier_mms_verification_quick COMMAND navier_mms_verification --quick)
 set_tests_properties(navier_mms_verification_quick PROPERTIES LABELS "verification")
+add_test(NAME navier_3d_mms_verification_quick COMMAND navier_3d_mms_verification --quick)
+set_tests_properties(navier_3d_mms_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME sa_mms_verification_quick COMMAND sa_mms_verification --quick)
 set_tests_properties(sa_mms_verification_quick PROPERTIES LABELS "verification")
 add_test(NAME sa_laminar_limit_verification_quick COMMAND sa_laminar_limit_verification --quick)
@@ -227,6 +230,16 @@ if(RANS_ENABLE_CUDA)
   target_link_libraries(cuda_coupled_gate PRIVATE rans_cuda_lib)
   add_test(NAME cuda_coupled_gate COMMAND cuda_coupled_gate)
   set_tests_properties(cuda_coupled_gate PROPERTIES LABELS "gate;cuda")
+
+  add_executable(cuda_3d_gate tests/gates/cuda_3d_gate.cpp)
+  target_link_libraries(cuda_3d_gate PRIVATE rans_cuda_lib)
+  add_test(NAME cuda_3d_gate COMMAND cuda_3d_gate)
+  set_tests_properties(cuda_3d_gate PROPERTIES LABELS "gate;cuda")
+
+  add_executable(cgns_rans_main
+    main/cgns_rans_main.cpp
+    src/app/cgns_rans_driver.cpp)
+  target_link_libraries(cgns_rans_main PRIVATE rans_cuda_lib)
 
   add_executable(cuda_perf_bench
     tests/verification/cuda_perf_bench.cpp

@@ -17,14 +17,15 @@ constexpr std::int32_t kSolVersion = 1;
 }  // namespace
 
 ForceSummary evaluate_wall_forces(const Mesh& mesh, const IdealGas& gas,
-                                  const StateField& states, const ViscousTerm* viscous,
+                                  const StateField& states, std::span<const double> mu_mol,
                                   const WallDistanceField& wf,
                                   const std::vector<std::string>& wall_patches,
-                                  double p_inf, double q_inf, double s_ref) {
+                                  double p_inf, double q_inf, double s_ref,
+                                  int lift_axis) {
   ForceSummary out;
-  if (!viscous) return out;
-  const auto& mu_mol = viscous->mu_mol();
-  double fx_p = 0.0, fy_p = 0.0, fx_v = 0.0, fy_v = 0.0;
+  if (mu_mol.size() < static_cast<std::size_t>(mesh.n_cells)) return out;
+  double fx_p = 0.0, fy_p = 0.0, fz_p = 0.0;
+  double fx_v = 0.0, fy_v = 0.0, fz_v = 0.0;
   double yp_sum = 0.0;
   double yp_min = std::numeric_limits<double>::infinity();
   double yp_max = 0.0;
@@ -40,32 +41,40 @@ ForceSummary evaluate_wall_forces(const Mesh& mesh, const IdealGas& gas,
       const double dp = w.p - p_inf;
       fx_p += dp * f.normal[0] * f.area;
       fy_p += dp * f.normal[1] * f.area;
+      fz_p += dp * f.normal[2] * f.area;
 
       const double un = w.u * f.normal[0] + w.v * f.normal[1] + w.w * f.normal[2];
       const double ut_x = w.u - un * f.normal[0];
       const double ut_y = w.v - un * f.normal[1];
+      const double ut_z = w.w - un * f.normal[2];
       const double d1 = std::max(f.d_owner, 1e-30);
       const double mu = mu_mol[own];
       const double tau_x = mu * ut_x / d1;
       const double tau_y = mu * ut_y / d1;
+      const double tau_z = mu * ut_z / d1;
       fx_v += tau_x * f.area;
       fy_v += tau_y * f.area;
+      fz_v += tau_z * f.area;
 
-      const double tau_mag = std::hypot(tau_x, tau_y);
+      const double tau_mag = std::sqrt(tau_x * tau_x + tau_y * tau_y + tau_z * tau_z);
       const double u_tau = std::sqrt(tau_mag / std::max(w.rho, 1e-30));
       const double yp = wf.distance[own] * u_tau * w.rho / std::max(mu, 1e-30);
       yp_min = std::min(yp_min, yp);
       yp_max = std::max(yp_max, yp);
       yp_sum += yp;
 
-      out.faces.push_back({f.centroid[0], f.centroid[1], dp / q_inf, tau_x / q_inf, yp});
+      out.faces.push_back({f.centroid[0], f.centroid[1], f.centroid[2],
+                           dp / q_inf, tau_x / q_inf, tau_y / q_inf, tau_z / q_inf,
+                           tau_mag / q_inf, yp});
     }
   }
   const double denom = q_inf * s_ref;
   out.cd_p = fx_p / denom;
   out.cd_v = fx_v / denom;
   out.cd = out.cd_p + out.cd_v;
-  out.cl = (fy_p + fy_v) / denom;
+  out.cy = (fy_p + fy_v) / denom;
+  out.cz = (fz_p + fz_v) / denom;
+  out.cl = (lift_axis == 2) ? out.cz : out.cy;
   if (!out.faces.empty()) {
     out.yplus_min = yp_min;
     out.yplus_max = yp_max;
@@ -74,7 +83,8 @@ ForceSummary evaluate_wall_forces(const Mesh& mesh, const IdealGas& gas,
   std::sort(out.faces.begin(), out.faces.end(),
             [](const WallFaceRecord& a, const WallFaceRecord& b) {
               if (a.x != b.x) return a.x < b.x;
-              return a.y < b.y;
+              if (a.y != b.y) return a.y < b.y;
+              return a.z < b.z;
             });
 
   const WallFaceRecord* prev = nullptr;
@@ -88,6 +98,17 @@ ForceSummary evaluate_wall_forces(const Mesh& mesh, const IdealGas& gas,
     prev = &r;
   }
   return out;
+}
+
+ForceSummary evaluate_wall_forces(const Mesh& mesh, const IdealGas& gas,
+                                  const StateField& states, const ViscousTerm* viscous,
+                                  const WallDistanceField& wf,
+                                  const std::vector<std::string>& wall_patches,
+                                  double p_inf, double q_inf, double s_ref,
+                                  int lift_axis) {
+  if (!viscous) return {};
+  return evaluate_wall_forces(mesh, gas, states, std::span<const double>(viscous->mu_mol()),
+                              wf, wall_patches, p_inf, q_inf, s_ref, lift_axis);
 }
 
 bool save_solution_binary(const std::string& path, const Mesh& mesh,

@@ -28,6 +28,7 @@
 #include <string>
 #include <utility>
 
+#include "rans/core/parallel_for.hpp"
 #include "rans/mesh/spatial_index.hpp"
 
 namespace rans {
@@ -366,15 +367,14 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
   }
   field.curv_rms = std::sqrt(curv_sum2 / static_cast<double>(walls.size()));
 
-  // (4) 全セル中心: 最近傍 k 候補から d を評価し、正値の最小値を採用する
-  long long n_defined = 0;
-  std::vector<std::pair<double, std::size_t>> candidates;
-  for (long long c = 0; c < mesh.n_cells; ++c) {
+  // (4) 全セル中心: 最近傍 k 候補から d を評価し、正値の最小値を採用する（スレッド並列）
+  parallel_for(0, mesh.n_cells, [&](long long c) {
     const std::size_t ci = static_cast<std::size_t>(c);
     const double xc[3] = {mesh.cell_centroid[3 * ci], mesh.cell_centroid[3 * ci + 1],
                           mesh.cell_centroid[3 * ci + 2]};
     double best_d = 0.0;
     bool found = false;
+    std::vector<std::pair<double, std::size_t>> candidates;
     tree.k_nearest(xc, static_cast<std::size_t>(spec_.n_candidate_faces), candidates);
     for (const auto& candidate : candidates) {
       const WallFaceLocal& w = walls[candidate.second];
@@ -399,9 +399,16 @@ const WallDistanceField& WallDistance::compute(const Mesh& mesh) {
       if (!found || d < best_d) best_d = d;
       found = true;
     }
-    if (!found) continue;  // 候補がすべて不正 = このセルは未定義のまま
+    if (!found) return;  // 候補がすべて不正 = このセルは未定義のまま
     field.distance[ci] = best_d;
     field.defined[ci] = 1;
+  });
+
+  long long n_defined = 0;
+  for (long long c = 0; c < mesh.n_cells; ++c) {
+    const std::size_t ci = static_cast<std::size_t>(c);
+    if (field.defined[ci] == 0) continue;
+    const double best_d = field.distance[ci];
     ++n_defined;
     if (n_defined == 1) {
       field.d_min = best_d;

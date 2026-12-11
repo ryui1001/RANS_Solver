@@ -45,6 +45,8 @@ class CudaTurbTransport {
   }
 
   const TurbTransportConfig& config() const { return cfg_; }
+  const double* d_lam() const { return d_lam_; }
+  const double* d_diff() const { return d_diff_; }
 
   // Compute eddy viscosity mu_t and turbulent conductivity kappa_t on GPU.
   // d_prim: 7*nc, d_mu_mol: nc, d_grad_visc: 12*nc, d_phi: ns*nc (SoA).

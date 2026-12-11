@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -25,11 +26,13 @@
 namespace rans::app {
 
 struct WallFaceRecord {
-  double x = 0.0, y = 0.0, cp = 0.0, cf_x = 0.0, y_plus = 0.0;
+  double x = 0.0, y = 0.0, z = 0.0;
+  double cp = 0.0, cf_x = 0.0, cf_y = 0.0, cf_z = 0.0, cf_mag = 0.0, y_plus = 0.0;
 };
 
 struct ForceSummary {
   double cl = 0.0, cd = 0.0, cd_p = 0.0, cd_v = 0.0;
+  double cy = 0.0, cz = 0.0;
   double yplus_min = 0.0, yplus_avg = 0.0, yplus_max = 0.0;
   double reattach_x = std::numeric_limits<double>::quiet_NaN();
   std::vector<WallFaceRecord> faces;
@@ -43,11 +46,21 @@ struct SavedSolution {
   std::vector<double> turb;  // n_cells * n_turb
 };
 
+// lift_axis: 1 = y-axis (2D default), 2 = z-axis (3D bump3d etc.).
 ForceSummary evaluate_wall_forces(const Mesh& mesh, const IdealGas& gas,
                                   const StateField& states, const ViscousTerm* viscous,
                                   const WallDistanceField& wf,
                                   const std::vector<std::string>& wall_patches,
-                                  double p_inf, double q_inf, double s_ref);
+                                  double p_inf, double q_inf, double s_ref,
+                                  int lift_axis = 1);
+
+// Overload accepting molecular viscosity array directly (for GPU runs without CPU ViscousTerm).
+ForceSummary evaluate_wall_forces(const Mesh& mesh, const IdealGas& gas,
+                                  const StateField& states, std::span<const double> mu_mol,
+                                  const WallDistanceField& wf,
+                                  const std::vector<std::string>& wall_patches,
+                                  double p_inf, double q_inf, double s_ref,
+                                  int lift_axis = 1);
 
 bool save_solution_binary(const std::string& path, const Mesh& mesh,
                           const StateField& states, const TurbField& turb);

@@ -42,6 +42,7 @@ struct CoupledNkConfig {
   int max_steps = 40;
   double residual_tol = 1.0e-8;
   int max_line_search = 10;
+  double ptc_nonmonotone_ratio = 2.0;
   bool allow_negative_turb0 = false;
   bool allow_negative_turb1 = true;
   int gmres_restart = 40;
@@ -49,6 +50,7 @@ struct CoupledNkConfig {
   int gmres_reorth = 2;
   double gmres_tol = 1.0e-2;
   bool use_preconditioner = true;
+  bool trace = false;
 };
 
 struct CoupledNkReport {
@@ -147,7 +149,10 @@ class CudaCoupledNewtonKrylovSolver {
   // Preconditioner scratch buffers
   double* d_mean_rhs_ = nullptr;   // 5 * nc_
   double* d_mean_out_ = nullptr;   // 5 * nc_
-  double* d_turb_diag_ = nullptr;  // ns_ * nc_ (Decoupled)
+  double* d_turb_diag_ = nullptr;  // ns_ * nc_ (Decoupled Line-SGS)
+  double* d_turb_lower_ = nullptr; // ns_ * nc_
+  double* d_turb_upper_ = nullptr; // ns_ * nc_
+  double* d_turb_work_ = nullptr;  // 2 * nc_ (Thomas c', d' scratch)
   double* d_full_blk_ = nullptr;   // nv_ * nv_ * nc_ (FullBlock)
   double* d_col_scale_ = nullptr;  // 7
   double* d_row_scale_ = nullptr;  // 7

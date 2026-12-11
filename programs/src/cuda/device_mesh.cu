@@ -518,7 +518,8 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
       const int k_val = (it != tmap.end()) ? static_cast<int>(it->second.kind) : 0;
       const double p_val = (it != tmap.end()) ? it->second.param : 0.0;
       const int has = (it != tmap.end() && it->second.kind != TurbBcKind::Preserve) ? 1 : 0;
-      for (std::size_t idx = 0; idx < patch->face_ids.size(); ++idx) {
+      for (long long fi : patch->face_ids) {
+        if (topo.is_periodic_face[static_cast<std::size_t>(fi)]) continue;
         tk.push_back(k_val);
         tp.push_back(p_val);
         th.push_back(has);

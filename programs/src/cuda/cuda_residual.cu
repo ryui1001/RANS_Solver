@@ -750,6 +750,30 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
       uf = un_f * nx + (u - un * nx);
       vf = un_f * ny + (v - un * ny);
       wf = un_f * nz + (w - un * nz);
+    } else if (kind == 4) {
+      // InflowTotal (matches CPU farfield_bc.cpp::inflow_total_face_state)
+      const double p_in = bf_p[k], T_in = bf_T[k], u_in = bf_u[k], v_in = bf_v[k], w_in = bf_w[k];
+      const double q_inf = sqrt(u_in * u_in + v_in * v_in + w_in * w_in);
+      const double d0 = u_in / q_inf, d1v = v_in / q_inf, d2v = w_in / q_inf;
+      const double cos_theta = -(d0 * nx + d1v * ny + d2v * nz);
+      const double c_inf2 = gamma * R * T_in;
+      const double fac = 1.0 + 0.5 * gm1 * (q_inf * q_inf / c_inf2);
+      const double T0 = T_in * fac;
+      const double p0 = p_in * pow(fac, gamma / gm1);
+      const double c02 = gamma * R * T0;
+      const double jp = un + 2.0 * a / gm1;
+      const double cos2 = cos_theta * cos_theta;
+      const double A = cos2 + 2.0 / gm1;
+      const double C = 0.5 * gm1 * jp * jp - cos2 * c02;
+      const double disc = fmax(0.0, jp * jp - A * C);
+      const double c_f = (jp + sqrt(disc)) / A;
+      const double q_f = (2.0 * c_f / gm1 - jp) / cos_theta;
+      const double T_f = c_f * c_f / (gamma * R);
+      pf = p0 * pow(T_f / T0, gamma / gm1);
+      rf = pf / (R * T_f);
+      uf = q_f * d0;
+      vf = q_f * d1v;
+      wf = q_f * d2v;
     } else if (kind == 5) {
       // InflowFixedVelTemp
       pf = p;
@@ -758,7 +782,7 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
       vf = bf_v[k];
       wf = bf_w[k];
     } else {
-      // FarfieldOutflowPressure inflow or InflowTotal fallback -> Riemann inflow
+      // FarfieldOutflowPressure inflow -> Riemann inflow
       const double p_in = bf_p[k], T_in = bf_T[k], u_in = bf_u[k], v_in = bf_v[k], w_in = bf_w[k];
       const double r_in = p_in / (R * T_in);
       const double c_in = sqrt(gamma * p_in / r_in);
