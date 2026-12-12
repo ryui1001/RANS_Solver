@@ -60,6 +60,7 @@ int parse_opts_3d(int argc, char** argv, Opts3d& o) {
     else if (a == "--kappa") { if (!next("--kappa", v)) return 2; o.muscl_kappa = std::stod(v); }
     else if (a == "--no-bnd-grad-extrap") { o.bnd_grad_extrap = false; }
     else if (a == "--trace") { o.trace = true; }
+    else if (a == "--wall-function") { o.wall_function = true; }
     else if (a == "--aoa" || a == "--inlet-angle") {
       if (!next(a.c_str(), v)) return 2;
       o.aoa_deg = std::stod(v);

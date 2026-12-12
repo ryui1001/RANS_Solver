@@ -50,6 +50,7 @@ struct ResidualConfig {
   bool vk_scale_invariant = false;
   bool bnd_grad_extrap = true;
   bool enable_viscous = true;
+  bool enable_wall_function = false;
   ViscosityKind visc_kind = ViscosityKind::Sutherland;
   double mu_const = 1.7894e-5;
   double suth_mu_ref = 1.716e-5;

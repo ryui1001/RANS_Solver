@@ -254,6 +254,7 @@ int run_multizone_gpu(const MultiZoneConfig& cfg) {
     zr->rcfg.limiter = parse_limiter(cfg.limiter);
     zr->rcfg.vk_k = cfg.vk_k;
     zr->rcfg.enable_viscous = true;
+    zr->rcfg.enable_wall_function = cfg.wall_function;
     zr->rcfg.visc_kind = cuda::ViscosityKind::Sutherland;
     zr->rcfg.mrf = mrf;
 

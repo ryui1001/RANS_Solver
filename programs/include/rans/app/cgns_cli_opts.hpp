@@ -64,6 +64,7 @@ struct Opts3d {
   double venkat_k = 0.3;
   double muscl_kappa = 1.0 / 3.0;
   bool bnd_grad_extrap = true;
+  bool wall_function = false;
   bool trace = false;
   double aoa_deg = 0.0;
   // Turbomachinery / internal cascade direct BC options (> 0 enables override)

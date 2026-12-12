@@ -8,12 +8,13 @@
 //    - docs/cuda_backend_design.md §2, §3
 // ============================================================================
 #include "cuda_residual_common.cuh"
+#include "rans/bc/wall_function.hpp"
 
 namespace rans::cuda::detail {
 namespace {
 
 __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, double R, double cv,
-                                 int flux_kind, bool enable_visc,
+                                 double Pr, int flux_kind, bool enable_visc, bool enable_wf,
                                  bool mrf_on, double ox, double oy, double oz,
                                  double r0x, double r0y, double r0z,
                                  const int* __restrict__ bf_face, const int* __restrict__ bf_kind,
@@ -31,6 +32,7 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
                                  const double* __restrict__ f_do,
                                  const double* __restrict__ prim,
                                  const double* __restrict__ grad_visc,
+                                 const double* __restrict__ mu_mol,
                                  const double* __restrict__ mu_eff,
                                  const double* __restrict__ kappa_eff,
                                  double* __restrict__ face_flux,
@@ -69,21 +71,49 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
     if (enable_visc) {
       const double ms = bf_mrf_scale[k];
       const double uw = bf_u[k] + ms * vgx, vw = bf_v[k] + ms * vgy, ww = bf_w[k] + ms * vgz;
-      const int c2 = bf_c2[k], c3 = bf_c3[k];
-      const double d2 = bf_d2[k], d3 = bf_d3[k];
-      double dudn, dvdn, dwdn;
-      if (c2 >= 0 && c3 >= 0) {
-        dudn = wall_deriv_g3_d(uw, u, d1, prim[1 * nc + c2], d2, prim[1 * nc + c3], d3);
-        dvdn = wall_deriv_g3_d(vw, v, d1, prim[2 * nc + c2], d2, prim[2 * nc + c3], d3);
-        dwdn = wall_deriv_g3_d(ww, w, d1, prim[3 * nc + c2], d2, prim[3 * nc + c3], d3);
-      } else if (c2 >= 0) {
-        dudn = wall_deriv_g2_d(uw, u, d1, prim[1 * nc + c2], d2, true);
-        dvdn = wall_deriv_g2_d(vw, v, d1, prim[2 * nc + c2], d2, true);
-        dwdn = wall_deriv_g2_d(ww, w, d1, prim[3 * nc + c2], d2, true);
+      double mu_w = mu_eff[own];
+      double kappa_w = kappa_eff[own];
+      double dudn, dvdn, dwdn, dTdn = 0.0;
+      if (enable_wf) {
+        const double du = u - uw, dv = v - vw, dw = w - ww;
+        const double dun = du * nx + dv * ny + dw * nz;
+        const double utx = du - dun * nx, uty = dv - dun * ny, utz = dw - dun * nz;
+        const double ut = sqrt(utx * utx + uty * uty + utz * utz);
+        const double cp = gamma * R / gm1;
+        const WallFunctionResult wf =
+            evaluate_spalding_wall_function(rho, mu_mol[own], cp, Pr, ut, d1);
+        mu_w = wf.mu_w_eff;
+        kappa_w = wf.kappa_w_eff;
+        dudn = du / d1;
+        dvdn = dv / d1;
+        dwdn = dw / d1;
+        if (kind == 1) dTdn = (T - bf_T[k]) / d1;
+        const double nueff_w = fmax((4.0 / 3.0) * mu_w / fmax(rho, 1e-30),
+                                    kappa_w / fmax(rho * cv, 1e-30));
+        sr += 2.0 * nueff_w * area / fmax(d1, 1e-30);
       } else {
-        dudn = (u - uw) / d1;
-        dvdn = (v - vw) / d1;
-        dwdn = (w - ww) / d1;
+        const int c2 = bf_c2[k], c3 = bf_c3[k];
+        const double d2 = bf_d2[k], d3 = bf_d3[k];
+        if (c2 >= 0 && c3 >= 0) {
+          dudn = wall_deriv_g3_d(uw, u, d1, prim[1 * nc + c2], d2, prim[1 * nc + c3], d3);
+          dvdn = wall_deriv_g3_d(vw, v, d1, prim[2 * nc + c2], d2, prim[2 * nc + c3], d3);
+          dwdn = wall_deriv_g3_d(ww, w, d1, prim[3 * nc + c2], d2, prim[3 * nc + c3], d3);
+        } else if (c2 >= 0) {
+          dudn = wall_deriv_g2_d(uw, u, d1, prim[1 * nc + c2], d2, true);
+          dvdn = wall_deriv_g2_d(vw, v, d1, prim[2 * nc + c2], d2, true);
+          dwdn = wall_deriv_g2_d(ww, w, d1, prim[3 * nc + c2], d2, true);
+        } else {
+          dudn = (u - uw) / d1;
+          dvdn = (v - vw) / d1;
+          dwdn = (w - ww) / d1;
+        }
+        if (kind == 1) {
+          const double Tw = bf_T[k];
+          dTdn = (c2 >= 0 && c3 >= 0)
+                     ? wall_deriv_g3_d(Tw, T, d1, prim[5 * nc + c2], d2, prim[5 * nc + c3], d3)
+                     : (c2 >= 0 ? wall_deriv_g2_d(Tw, T, d1, prim[5 * nc + c2], d2, true)
+                                : (T - Tw) / d1);
+        }
       }
       // Outward normal derivative = -inward derivative; preserve tangential cell gradient
       const double gu_c[3] = {grad_visc[0 * nc + own], grad_visc[1 * nc + own], grad_visc[2 * nc + own]};
@@ -100,18 +130,10 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
                             gv_c[2] - (gvn + dvdn) * nz};
       const double gw[3] = {gw_c[0] - (gwn + dwdn) * nx, gw_c[1] - (gwn + dwdn) * ny,
                             gw_c[2] - (gwn + dwdn) * nz};
-      double dTdn = 0.0;
-      if (kind == 1) {
-        const double Tw = bf_T[k];
-        dTdn = (c2 >= 0 && c3 >= 0)
-                   ? wall_deriv_g3_d(Tw, T, d1, prim[5 * nc + c2], d2, prim[5 * nc + c3], d3)
-                   : (c2 >= 0 ? wall_deriv_g2_d(Tw, T, d1, prim[5 * nc + c2], d2, true)
-                              : (T - Tw) / d1);
-      }
       const double gT[3] = {gT_c[0] - (gTn + dTdn) * nx, gT_c[1] - (gTn + dTdn) * ny,
                             gT_c[2] - (gTn + dTdn) * nz};
       double fv[5];
-      viscous_flux_d(nx, ny, nz, area, gu, gv, gw, gT, uw, vw, ww, mu_eff[own], kappa_eff[own], fv);
+      viscous_flux_d(nx, ny, nz, area, gu, gv, gw, gT, uw, vw, ww, mu_w, kappa_w, fv);
       for (int m = 0; m < 5; ++m) finv[m] -= fv[m];
     }
   } else if (kind == 2) {
@@ -303,10 +325,11 @@ __global__ void k_gather_cell_residual(int nc, int nf_tot, double cfl, bool comp
 }  // namespace
 
 void launch_residual_bc_and_gather(const DeviceMesh& dm, const ResidualConfig& cfg,
-                                   const double* d_prim, const double* d_mu_eff,
-                                   const double* d_kappa_eff, const double* d_grad_visc,
-                                   double* d_face_flux, double* d_face_sr,
-                                   double* d_R_soa, double* d_dt, bool compute_dt) {
+                                   const double* d_prim, const double* d_mu_mol,
+                                   const double* d_mu_eff, const double* d_kappa_eff,
+                                   const double* d_grad_visc, double* d_face_flux,
+                                   double* d_face_sr, double* d_R_soa, double* d_dt,
+                                   bool compute_dt) {
   const int nc = dm.n_cells, nf = dm.n_faces;
   const double cv = cfg.R / (cfg.gamma - 1.0);
   const bool mrf_on = cfg.mrf.enabled();
@@ -315,13 +338,13 @@ void launch_residual_bc_and_gather(const DeviceMesh& dm, const ResidualConfig& c
 
   if (dm.n_bnd_faces_desc > 0) {
     k_boundary_faces<<<res_grid(dm.n_bnd_faces_desc), kResBlock>>>(
-        dm.n_bnd_faces_desc, nc, nf, cfg.gamma, cfg.R, cv, static_cast<int>(cfg.flux),
-        cfg.enable_viscous, mrf_on, ox, oy, oz, r0x, r0y, r0z,
+        dm.n_bnd_faces_desc, nc, nf, cfg.gamma, cfg.R, cv, cfg.Pr, static_cast<int>(cfg.flux),
+        cfg.enable_viscous, cfg.enable_wall_function, mrf_on, ox, oy, oz, r0x, r0y, r0z,
         dm.d_bf_face, dm.d_bf_kind, dm.d_bf_c2, dm.d_bf_c3, dm.d_bf_d2, dm.d_bf_d3,
         dm.d_bf_p, dm.d_bf_T, dm.d_bf_u, dm.d_bf_v, dm.d_bf_w, dm.d_bf_mrf_scale,
         dm.d_face_owner, dm.d_face_nx, dm.d_face_ny, dm.d_face_nz, dm.d_face_area,
         dm.d_face_fx, dm.d_face_fy, dm.d_face_fz, dm.d_face_d_owner,
-        d_prim, d_grad_visc, d_mu_eff, d_kappa_eff, d_face_flux, d_face_sr);
+        d_prim, d_grad_visc, d_mu_mol, d_mu_eff, d_kappa_eff, d_face_flux, d_face_sr);
   }
   k_gather_cell_residual<<<res_grid(nc), kResBlock>>>(
       nc, nf, cfg.cfl, compute_dt, mrf_on, ox, oy, oz, dm.d_cf_ptr, dm.d_cf_face, dm.d_cf_sign,

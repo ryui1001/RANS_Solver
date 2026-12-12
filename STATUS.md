@@ -11,7 +11,13 @@
 | S3 | approved | 2026-11-11 | PASS（`c20759f`、Roe + Upwind4） |
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
-| S6 | in_progress | — | 2D 乱流閉包（SA + k-ω SST）＋非構造 v2 Line-SGS ＋ 高速化 Pass 1〜5 ＋ NK 225k 収束・連成 MMS 境界勾配 2 次外挿。`ctest` 21/21 PASS、`acceptance.json` **9 pass / 1 fail / 1 skip**。**`S6-FP-01` 全項目 PASS**、**`S6-MMS-02`（SA 連成 MMS）全 5 変数 PASS**（$\rho=2.033, u=1.976, v=1.982, T=1.989, \tilde\nu=1.976$）、**`S6-BUMP-01`（`bump2d 1levdn` 225k）SA・SST とも全 4 指標 PASS**（SA: $C_L$ -0.39% / $C_D$ -0.56% / $C_{Dp}$ +0.66% / $C_{Dv}$ -0.71%、SST: $C_L$ -0.22% / $C_D$ -0.41% / $C_{Dp}$ +0.46% / $C_{Dv}$ -0.53%）。残る 1 件（`S6-MMS-03` SST 連成 MMS: `LeastSquaresGradient` + 粘性 2 点ガウス面平均 BC 版）はバックグラウンド実行中、`S6-BS-01` は `reattach_vs_same_model_ref_abs_tol` 人間承認待ち |
+| S6 | completed (pending criteria close) | — | 2D 乱流閉包（SA / SA-neg + k-ω SST ln-ω）＋連成 JFNK ＋ 交差検証完了。`S6-FP-01`・`S6-MMS-02`・`S6-MMS-03`・`S6-BUMP-01` 全指標 PASS |
+| S6b | in_progress (L4–L2 PASS) | — | 3D TMR `bump3d` GPU 連成 JFNK（L4/L3/L2 実行・可視化済み、`results/bump3d_gpu/`）。L1（1.8M セル）最終比較のみ残 |
+| URANS | completed | — | CPU/GPU BDF1/BDF2 2次時間精度（U1 MMS `p_t≈2.0`）・U2 等エントロピー渦移流・時間平均/RMS・リスタート実装＆CTest PASS |
+| S7 | completed (pending criteria close) | — | 並進周期境界・全圧入口/静圧出口・LS89/SPLEEN C1 格子変換＆検証プロット・`periodic_cascade_verification` PASS |
+| S8 | completed (pending criteria close) | — | CPU/GPU 保存形回転座標系（MRF）・遠心/コリオリ源項・厳密 Line-SGS ヤコビアン・`mrf_rotating_frame_verification` PASS |
+| S9 | completed (pending criteria close) | — | 回転周期境界・保存形 Mixed-Out Mixing-Plane・汎用 N 領域 GPU ドライバ（`multizone_rans_main`）・全 $y^+$ Spalding/Kader-Jayatilleke 壁関数（`wall_function_verification` rel_err $1.98\times 10^{-16}$）・Aachen 1.5 段 3 領域連成 vs SU2（No-WF: $p_t$ 比 `1.2062` / $\eta_{tt}=78.23\%$、WF: $p_t$ 比 `1.1957` / $\eta_{tt}=85.47\%$ / 全領域 $R \le 1.07\times 10^{-8}$）・CTest 34/34 PASS・`audit_architecture.py --strict` 0 findings |
+| S10 | restricted (local-only) | — | GPPS D タービン（制限付きデータのため外部送信禁止・人間およびローカル AI 専用） |
 
 ### 承認・許可系統の運用ルール（2026-11-17 改訂）
 - **人間の承認対象（3点のみ）**:

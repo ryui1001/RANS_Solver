@@ -220,9 +220,10 @@ void launch_residual_interior_periodic(const DeviceMesh& dm, const ResidualConfi
                                        double* d_face_flux, double* d_face_sr);
 
 void launch_residual_bc_and_gather(const DeviceMesh& dm, const ResidualConfig& cfg,
-                                   const double* d_prim, const double* d_mu_eff,
-                                   const double* d_kappa_eff, const double* d_grad_visc,
-                                   double* d_face_flux, double* d_face_sr,
-                                   double* d_R_soa, double* d_dt, bool compute_dt);
+                                   const double* d_prim, const double* d_mu_mol,
+                                   const double* d_mu_eff, const double* d_kappa_eff,
+                                   const double* d_grad_visc, double* d_face_flux,
+                                   double* d_face_sr, double* d_R_soa, double* d_dt,
+                                   bool compute_dt);
 
 }  // namespace rans::cuda::detail

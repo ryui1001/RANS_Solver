@@ -1,16 +1,16 @@
 # RANS_Solver
 
-3次元圧縮性 RANS ソルバー開発プロジェクト（有限体積法定式化に準拠したモジュラー C++20 実装）。
+3次元圧縮性 RANS/URANS ソルバー開発プロジェクト（有限体積法定式化に準拠したモジュラー C++20 / CUDA 実装）。
 
 ## ディレクトリ構成
 
 | パス | 内容 | Git |
 |---|---|---|
 | `programs/include/rans/` | モジュール公開ヘッダ（1対1対応） | 追跡 |
-| `programs/src/` | 実装（core / mesh / flux / recon / bc / model / grad / terms / time / solver） | 追跡 |
-| `programs/main/` | 部品組み立て型アプリケーション（`flat_plate_main` 等） | 追跡 |
-| `programs/tests/gates/` | Step 統合 Gate テスト（`s1_mesh_gate` 〜 `s5_navier_gate`） | 追跡 |
-| `programs/tests/verification/` | 数値ベンチマーク検証（Euler, Navier MMS, Blasius 等） | 追跡 |
+| `programs/src/` | 実装（core / mesh / flux / recon / bc / model / grad / terms / time / solver / cuda / app） | 追跡 |
+| `programs/main/` | 部品組み立て型アプリケーション（`flat_plate_main`, `cgns_rans_main`, `multizone_rans_main` 等） | 追跡 |
+| `programs/tests/gates/` | 機能別統合 Gate テスト（`mesh_gate`, `navier_gate`, `sa_gate`, `sst_gate` 等） | 追跡 |
+| `programs/tests/verification/` | 数値ベンチマーク検証（Euler, Navier/SA/SST MMS, Blasius, 周期翼列, MRF, Mixing-Plane, 壁関数等） | 追跡 |
 | `programs/tools/` | Python 可視化・後処理スクリプト | 追跡 |
 | `AGENTS.md` | 開発規則・規約 | 追跡 |
 | `openspec/` | 仕様・タスクの正本 | 追跡 |

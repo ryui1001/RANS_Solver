@@ -167,7 +167,7 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
   detail::launch_residual_interior_periodic(dmesh_, cfg_, d_prim_, d_mu_eff_, d_kappa_eff_,
                                             d_grad_muscl_, d_grad_visc_, d_phi_,
                                             d_face_flux_, d_face_sr_);
-  detail::launch_residual_bc_and_gather(dmesh_, cfg_, d_prim_, d_mu_eff_, d_kappa_eff_,
+  detail::launch_residual_bc_and_gather(dmesh_, cfg_, d_prim_, d_mu_mol_, d_mu_eff_, d_kappa_eff_,
                                         d_grad_visc_, d_face_flux_, d_face_sr_,
                                         d_R_soa, d_dt_, compute_dt);
 }

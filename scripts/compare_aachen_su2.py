@@ -201,12 +201,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-dir", default="build-cuda/s9_aachen")
     ap.add_argument("--out-dir", default="build-cuda/s9_aachen/plots")
+    ap.add_argument("--label", default="RANS_Solver (GPU SA-neg)")
+    ap.add_argument("--note", default="")
+    ap.add_argument("--baseline-dir", default="", help="Optional second run dir (e.g. No-WF) to overlay")
+    ap.add_argument("--baseline-label", default="RANS_Solver (No-WF)")
     args = ap.parse_args()
 
     root = pathlib.Path(__file__).resolve().parents[1]
     run_dir = root / args.run_dir
     out_dir = root / args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
+    base_dir = (root / args.baseline_dir) if args.baseline_dir else None
 
     # Load meshes and SU2 reference solutions
     rmesh_paths = [root / f"datasets/benchmarks/su2_aachen/processed/aachen_zone_{i}.rmesh" for i in (1, 2, 3)]
@@ -225,14 +230,22 @@ def main():
     our_r1_out, our_r1_out_m = read_our_bands_csv(run_dir / "iface_r1_to_s2_up.csv")
     our_s2_out, our_s2_out_m = read_our_bands_csv(run_dir / "band_stator2_OUTFLOW_STATOR2.csv")
 
+    base_stations = None
+    if base_dir is not None:
+        b_s1_out, _ = read_our_bands_csv(base_dir / "iface_s1_to_r1_up.csv")
+        b_r1_out, _ = read_our_bands_csv(base_dir / "iface_r1_to_s2_up.csv")
+        b_s2_out, _ = read_our_bands_csv(base_dir / "band_stator2_OUTFLOW_STATOR2.csv")
+        base_stations = [b_s1_out, b_r1_out, b_s2_out]
+
     with open(run_dir / "summary.json") as f:
         our_summary = json.load(f)
 
     # Global 1.5-stage performance metrics
     our_eta = eta_tt(our_s1_in_m["pt"], our_s1_in_m["Tt"], our_s2_out_m["pt"], our_s2_out_m["Tt"])
     su2_eta = eta_tt(su2_s1_in_m["pt"], su2_s1_in_m["Tt"], su2_s2_out_m["pt"], su2_s2_out_m["Tt"])
+    note_str = args.note or "SU2 reference uses STANDARD_WALL_FUNCTION (min y+=5) on this coarse mesh."
     metrics = {
-        "note": "SU2 reference uses STANDARD_WALL_FUNCTION (min y+=5) on this coarse mesh; RANS_Solver resolves no-slip walls directly with SA-neg.",
+        "note": note_str,
         "full_annulus_passages": N_PASSAGES,
         "rans_solver": {
             "mdot_s1_in_kg_s": our_s1_in_m["mdot"] * N_PASSAGES,
@@ -284,9 +297,15 @@ def main():
         r_s = np.array([b["r"] for b in sb])
         span_o = (r_o - r_o.min()) / max(r_o.max() - r_o.min(), 1e-12)
         span_s = (r_s - r_s.min()) / max(r_s.max() - r_s.min(), 1e-12)
+        bb = base_stations[ri] if base_stations is not None else None
+        if bb is not None:
+            r_b = np.array([b["r"] for b in bb])
+            span_b = (r_b - r_b.min()) / max(r_b.max() - r_b.min(), 1e-12)
         for ci, (vk, xlabel, scale) in enumerate(vars_spec):
             ax = axes[ri, ci]
-            ax.plot([b[vk] * scale for b in ob], span_o, "-o", ms=3.5, lw=1.8, color="#1f77b4", label="RANS_Solver (GPU SA-neg)")
+            if bb is not None:
+                ax.plot([b[vk] * scale for b in bb], span_b, ":^", ms=3.0, lw=1.3, color="#7f7f7f", alpha=0.85, label=args.baseline_label)
+            ax.plot([b[vk] * scale for b in ob], span_o, "-o", ms=3.5, lw=1.8, color="#1f77b4", label=args.label)
             ax.plot([b[vk] * scale for b in sb], span_s, "--s", ms=3.5, lw=1.6, color="#d62728", label="SU2 Ref (SA + WallFunc)")
             ax.grid(True, alpha=0.3)
             if ri == 2:
@@ -303,14 +322,17 @@ def main():
     # Figure 2: Midspan Blade Surface Pressure Distributions (Stator 1, Rotor, Stator 2)
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.8), sharey=False)
     blade_cfg = [
-        ("Stator 1 (BLADE1)", 0, "BLADE1", run_dir / "surface_stator1.csv"),
-        ("Rotor (BLADE3)", 1, "BLADE3", run_dir / "surface_rotor.csv"),
-        ("Stator 2 (BLADE3)", 2, "BLADE3", run_dir / "surface_stator2.csv"),
+        ("Stator 1 (BLADE1)", 0, "BLADE1", "surface_stator1.csv"),
+        ("Rotor (BLADE3)", 1, "BLADE3", "surface_rotor.csv"),
+        ("Stator 2 (BLADE3)", 2, "BLADE3", "surface_stator2.csv"),
     ]
-    for ax, (title, zi, pname, csv_path) in zip(axes, blade_cfg):
-        zn_o, p_o = read_our_surface_midspan(csv_path)
+    for ax, (title, zi, pname, csv_name) in zip(axes, blade_cfg):
+        zn_o, p_o = read_our_surface_midspan(run_dir / csv_name)
         zn_s, p_s = su2_surface_midspan(*meshes[zi], su2s[zi], pname)
-        ax.scatter(zn_o, p_o * 1e-3, s=12, alpha=0.8, color="#1f77b4", label="RANS_Solver (GPU SA-neg)")
+        if base_dir is not None and (base_dir / csv_name).exists():
+            zn_b, p_b = read_our_surface_midspan(base_dir / csv_name)
+            ax.scatter(zn_b, p_b * 1e-3, s=9, alpha=0.5, marker="^", color="#7f7f7f", label=args.baseline_label)
+        ax.scatter(zn_o, p_o * 1e-3, s=12, alpha=0.8, color="#1f77b4", label=args.label)
         ax.scatter(zn_s, p_s * 1e-3, s=10, alpha=0.65, marker="x", color="#d62728", label="SU2 Ref (SA + WallFunc)")
         ax.set_title(title)
         ax.set_xlabel("Normalized Axial Chord $(z - z_{LE}) / c_z$")

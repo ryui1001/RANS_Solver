@@ -281,6 +281,11 @@ if(RANS_ENABLE_CUDA)
   add_test(NAME mixing_plane_verification COMMAND mixing_plane_verification)
   set_tests_properties(mixing_plane_verification PROPERTIES LABELS "verification;cuda")
 
+  add_executable(wall_function_verification tests/verification/wall_function_verification.cpp)
+  target_link_libraries(wall_function_verification PRIVATE rans_cuda_lib)
+  add_test(NAME wall_function_verification COMMAND wall_function_verification)
+  set_tests_properties(wall_function_verification PROPERTIES LABELS "verification;cuda")
+
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
     src/app/cgns_cli_opts.cpp

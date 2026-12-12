@@ -139,6 +139,7 @@ MultiZoneConfig parse_multizone_config(const std::string& path) {
       else if (key == "R") cfg.R = std::stod(val);
       else if (key == "Pr") cfg.Pr = std::stod(val);
       else if (key == "turb_model") cfg.turb_model = val;
+      else if (key == "wall_function") cfg.wall_function = parse_bool(val);
       else if (key == "flux") cfg.flux = val;
       else if (key == "limiter") cfg.limiter = val;
       else if (key == "vk_k") cfg.vk_k = std::stod(val);

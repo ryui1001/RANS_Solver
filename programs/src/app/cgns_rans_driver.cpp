@@ -336,6 +336,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
   rcfg.bnd_grad_extrap = o.bnd_grad_extrap;
   rcfg.flux = (o.flux_mode == "slau2") ? cuda::FluxKind::Slau2 : cuda::FluxKind::Slau;
   rcfg.enable_viscous = true;
+  rcfg.enable_wall_function = o.wall_function;
   rcfg.visc_kind = cuda::ViscosityKind::Sutherland;
   rcfg.mrf = RotatingFrame{o.mrf_omega, o.mrf_origin};
   rcfg.mrf.validate();

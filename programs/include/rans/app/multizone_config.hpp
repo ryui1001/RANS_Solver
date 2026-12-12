@@ -71,6 +71,7 @@ struct MultiZoneConfig {
   double R = 287.058;
   double Pr = 0.72;
   std::string turb_model = "sa-neg";  // laminar | sa | sa-neg | sst
+  bool wall_function = false;
   std::string flux = "slau2";
   std::string limiter = "venkatakrishnan";
   double vk_k = 5.0;
