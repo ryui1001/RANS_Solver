@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "rans/app/gpu_zone_setup.hpp"
 #include "rans/core/ideal_gas.hpp"
 #include "rans/core/rotating_frame.hpp"
 #include "rans/core/state.hpp"
@@ -42,35 +43,13 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-double sutherland_mu(double T) {
-  return 1.716e-5 * std::pow(T / 273.15, 1.5) * (273.15 + 110.4) / (T + 110.4);
-}
-
 FreestreamState make_inflow_total_fs(const InflowTotalSpec& sp, const IdealGas& gas) {
-  const double Mref = 0.25;
-  const double gam = gas.gamma();
-  const double fac = 1.0 + 0.5 * (gam - 1.0) * Mref * Mref;
-  const double T_s = sp.Tt / fac;
-  const double p_s = sp.pt / std::pow(fac, gam / (gam - 1.0));
-  const double q_s = Mref * std::sqrt(gam * gas.R() * T_s);
-  const double dnorm =
-      std::sqrt(sp.dir[0] * sp.dir[0] + sp.dir[1] * sp.dir[1] + sp.dir[2] * sp.dir[2]);
-  const double inv = (dnorm > 1e-12) ? (1.0 / dnorm) : 1.0;
-  return FreestreamState{p_s, T_s, q_s * sp.dir[0] * inv, q_s * sp.dir[1] * inv,
-                         q_s * sp.dir[2] * inv};
+  return rans::app::make_inflow_total_fs(sp.pt, sp.Tt, sp.dir, gas);
 }
 
-cuda::FluxKind parse_flux(const std::string& name) {
-  if (name == "slau2") return cuda::FluxKind::Slau2;
-  if (name == "slau") return cuda::FluxKind::Slau;
-  throw std::runtime_error("Unknown GPU flux: " + name);
-}
+cuda::FluxKind parse_flux(const std::string& name) { return parse_gpu_flux(name); }
 
-cuda::LimiterKind parse_limiter(const std::string& name) {
-  if (name == "none") return cuda::LimiterKind::None;
-  if (name == "venkatakrishnan" || name == "vk") return cuda::LimiterKind::Venkatakrishnan;
-  throw std::runtime_error("Unknown GPU limiter: " + name);
-}
+cuda::LimiterKind parse_limiter(const std::string& name) { return parse_gpu_limiter(name); }
 
 struct ZoneRuntime {
   ZoneConfig cfg;

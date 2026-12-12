@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    汎用スカラー輸送方程式（SA / SST 等）の有限体積残差評価・陰的時間推進インターフェースを提供する。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - rans::ScalarTransportSolver / ScalarTransportConfig / ScalarResidualDiagnostics
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §3.5, docs/roadmap.md §S6
+// ============================================================================
 #pragma once
 // ============================================================================
 // ① 役割 (Role):

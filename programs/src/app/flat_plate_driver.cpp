@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    2D/3D 平板境界層ベンチマーク（Blasius / TMR Zero-Pressure-Gradient Flat Plate）の実行ドライバ。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - rans::app::run_flat_plate_cli()
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §4.1, docs/roadmap.md §S5-S6
+// ============================================================================
 #include "rans/app/flat_plate_driver.hpp"
 
 #include <algorithm>

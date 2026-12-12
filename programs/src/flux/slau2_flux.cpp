@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    全速度域対応 SLAU2 非粘性数値流束（Kitamura & Shima 2013）を実装する。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - rans::Slau2Flux::compute()
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §3.3
+// ============================================================================
 #include "rans/flux/slau2_flux.hpp"
 
 #include <algorithm>

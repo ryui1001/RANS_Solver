@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    .rmesh / CGNS RANS ドライバ共通の表面分布 CSV・収束履歴出力ユーティリティを提供する。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - write_surface_csv() / write_history_csv()
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §4.1
+// ============================================================================
 #include "rans/app/rmesh_rans_io.hpp"
 
 #include <algorithm>

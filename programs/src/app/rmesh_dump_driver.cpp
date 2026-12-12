@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    .rmesh 格子および保存場バイナリ (.rfield) の診断ダンプ・VTK 変換ドライバ。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - rans::app::run_rmesh_dump_cli()
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §4.1
+// ============================================================================
 #include "rans/app/rmesh_dump_driver.hpp"
 
 #include <cstdio>

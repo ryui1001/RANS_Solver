@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    平板境界層ドライバ用の壁面摩擦係数 Cf・プロファイル CSV 出力および CLI 補助機能を提供する。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - write_flat_plate_cf_csv() / write_flat_plate_profile_csv()
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §4.1
+// ============================================================================
 #include "rans/app/flat_plate_io.hpp"
 
 #include <algorithm>

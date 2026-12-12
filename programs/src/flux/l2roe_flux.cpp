@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    低マッハ数補正付き L2Roe 非粘性数値流束（Osswald et al.）を実装する。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - rans::L2RoeFlux::compute()
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §3.3
+// ============================================================================
 #include "rans/flux/l2roe_flux.hpp"
 
 #include <atomic>

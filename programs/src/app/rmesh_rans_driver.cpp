@@ -1,3 +1,11 @@
+// ============================================================================
+// ① 役割 (Role):
+//    .rmesh 格子に対する CPU 版定常 RANS（SA / SST）解析ドライバ。
+// ② 主な公開クラス・関数・数式 (Public API & Equations):
+//    - rans::app::run_rmesh_rans_cli()
+// ③ 対応する設計書セクション (Design Reference):
+//    - docs/architecture_design.md §4.1, docs/roadmap.md §S6
+// ============================================================================
 #include "rans/app/rmesh_rans_driver.hpp"
 
 #include <algorithm>

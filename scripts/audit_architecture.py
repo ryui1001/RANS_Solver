@@ -23,7 +23,7 @@ def strip_comments(line: str) -> str:
     return line[:idx] if idx >= 0 else line
 
 
-def scan_files(dirs, exts=(".hpp", ".cpp")):
+def scan_files(dirs, exts=(".hpp", ".cpp", ".cu", ".cuh")):
     files = []
     for d in dirs:
         base = PROGRAMS / d
@@ -50,13 +50,17 @@ def main() -> int:
         "mesh_structured": [],
         "oversized_src": [],
         "oversized_main": [],
+        "missing_header": [],
     }
 
     for p in core_files:
         rel = str(p.relative_to(ROOT))
         lines = p.read_text(encoding="utf-8").splitlines()
-        if p.suffix == ".cpp" and len(lines) > 550:
+        if p.suffix in (".cpp", ".cu") and len(lines) > 550:
             issues["oversized_src"].append(f"{rel} ({len(lines)} L)")
+        head = "\n".join(lines[:25])
+        if not ("①" in head and "②" in head and "③" in head):
+            issues["missing_header"].append(rel)
         for i, raw in enumerate(lines, 1):
             code = strip_comments(raw)
             if "dynamic_cast<" in code:

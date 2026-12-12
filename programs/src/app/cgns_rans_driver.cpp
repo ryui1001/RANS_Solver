@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "rans/app/cgns_cli_opts.hpp"
+#include "rans/app/gpu_zone_setup.hpp"
 #include "rans/app/rmesh_rans_io.hpp"
 #include "rans/app/unsteady_driver.hpp"
 #include "rans/core/ideal_gas.hpp"
@@ -46,10 +47,6 @@ namespace {
 
 bool ends_with(const std::string& s, const std::string& suf) {
   return s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
-}
-
-double sutherland_mu(double T) {
-  return 1.716e-5 * std::pow(T / 273.15, 1.5) * (273.15 + 110.4) / (T + 110.4);
 }
 
 std::string classify_patch_3d(const std::string& n) {

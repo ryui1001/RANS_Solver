@@ -229,9 +229,12 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
   if (csr_miss) {
     eps3_.resize(nc);
     if (k_ > 0.0) {
+      double tot_vol = 0.0;
+      for (std::size_t c = 0; c < nc; ++c) tot_vol += mesh.cell_volume[c];
+      const double inv_v = (scale_invariant_ && tot_vol > 0.0) ? (1.0 / tot_vol) : 1.0;
       for (std::size_t c = 0; c < nc; ++c) {
         const double kh = k_ * std::cbrt(mesh.cell_volume[c]);
-        eps3_[c] = kh * kh * kh;
+        eps3_[c] = kh * kh * kh * inv_v;
       }
     } else {
       std::fill(eps3_.begin(), eps3_.end(), 0.0);
@@ -244,10 +247,7 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     double gmax[5] = {gmin[0], gmin[1], gmin[2], gmin[3], gmin[4]};
     for (std::size_t c = 1; c < nc; ++c) {
       const double v[5] = {prim[c].rho, prim[c].u, prim[c].v, prim[c].w, prim[c].p};
-      for (int m = 0; m < 5; ++m) {
-        gmin[m] = std::fmin(gmin[m], v[m]);
-        gmax[m] = std::fmax(gmax[m], v[m]);
-      }
+      for (int m = 0; m < 5; ++m) { gmin[m] = std::fmin(gmin[m], v[m]); gmax[m] = std::fmax(gmax[m], v[m]); }
     }
     for (int m = 0; m < 5; ++m) {
       const double ref = std::fmax(gmax[m] - gmin[m], std::fmax(std::fabs(gmax[m]), std::fabs(gmin[m])));

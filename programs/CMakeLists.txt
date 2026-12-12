@@ -151,7 +151,7 @@ target_link_libraries(rmesh_rans_main PRIVATE rans_solver_lib)
 # ---------------------------------------------------------------------------
 enable_testing()
 
-foreach(gate_name s1_mesh_gate s2_s3_euler_gate s4_muscl_gate s5_navier_gate s6_wall_distance_gate s6_rmesh_gate s6_field_dump_gate s6_turb_transport_gate s6_sa_gate s6_sst_gate s6_scalar_recon_gate s6_unstructured_recon_gate s6_mean_solver_gate s6_coupled_jfnk_gate mesh_3d_gate)
+foreach(gate_name mesh_gate euler_gate muscl_gate navier_gate wall_distance_gate rmesh_gate field_dump_gate turb_transport_gate sa_gate sst_gate scalar_recon_gate unstructured_recon_gate mean_solver_gate coupled_jfnk_gate mesh_3d_gate)
   add_executable(${gate_name} tests/gates/${gate_name}.cpp)
   target_link_libraries(${gate_name} PRIVATE rans_solver_lib)
   add_test(NAME ${gate_name} COMMAND ${gate_name})
@@ -212,11 +212,24 @@ if(RANS_ENABLE_CUDA)
 
   add_library(rans_cuda_lib STATIC
     src/cuda/device_mesh.cu
+    src/cuda/device_mesh_bc.cu
     src/cuda/cuda_residual.cu
+    src/cuda/cuda_residual_grad.cu
+    src/cuda/cuda_residual_flux.cu
+    src/cuda/cuda_residual_bc.cu
     src/cuda/cuda_line_sgs.cu
+    src/cuda/cuda_line_sgs_mean.cu
+    src/cuda/cuda_line_sgs_coupled_interior.cu
+    src/cuda/cuda_line_sgs_coupled_bc.cu
     src/cuda/cuda_newton_krylov.cu
     src/cuda/cuda_turb_transport.cu
-    src/cuda/cuda_coupled_nk.cu)
+    src/cuda/cuda_turb_sa.cu
+    src/cuda/cuda_turb_sst.cu
+    src/cuda/cuda_coupled_nk.cu
+    src/cuda/cuda_coupled_nk_eval.cu
+    src/cuda/cuda_coupled_nk_precond_build.cu
+    src/cuda/cuda_coupled_nk_precond_apply.cu
+    src/cuda/cuda_coupled_nk_gmres.cu)
   target_include_directories(rans_cuda_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(rans_cuda_lib PUBLIC rans_solver_lib CUDA::cudart CUDA::cublas)
   target_compile_definitions(rans_cuda_lib PUBLIC RANS_ENABLE_CUDA)
@@ -271,12 +284,14 @@ if(RANS_ENABLE_CUDA)
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
     src/app/cgns_cli_opts.cpp
+    src/app/gpu_zone_setup.cpp
     src/app/cgns_rans_driver.cpp
     src/app/unsteady_driver.cpp)
   target_link_libraries(cgns_rans_main PRIVATE rans_cuda_lib)
 
   add_executable(multizone_rans_main
     main/multizone_rans_main.cpp
+    src/app/gpu_zone_setup.cpp
     src/app/multizone_config.cpp
     src/app/multizone_driver.cpp)
   target_link_libraries(multizone_rans_main PRIVATE rans_cuda_lib)
