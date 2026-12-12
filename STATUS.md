@@ -12,7 +12,7 @@
 | S4 | approved | 2026-11-16 | ACCEPTANCE PASS（23/23、`V5_nonlinear` / `upwind_bound=OFF`） |
 | S5 | approved | 2026-12-08 | ACCEPTANCE PASS（`s5_pass_claimable: True`, 0 failed）。今後の S5 関連追加作業は `S5.x` とせず S10 以降の別作業として登録 |
 | S6 | completed (pending criteria close) | — | 2D 乱流閉包（SA / SA-neg + k-ω SST ln-ω）＋連成 JFNK ＋ 交差検証完了。`S6-FP-01`・`S6-MMS-02`・`S6-MMS-03`・`S6-BUMP-01` 全指標 PASS |
-| S6b | in_progress (L4–L2 PASS) | — | 3D TMR `bump3d` GPU 連成 JFNK（L4/L3/L2 実行・可視化済み、`results/bump3d_gpu/`）。L1（1.8M セル）最終比較のみ残 |
+| S6b | completed (pending criteria close) | — | 3D TMR `bump3d` GPU 連成 JFNK 全 4 階層（L4 3.5k → L3 28k → L2 225k → L1 1.80M セル）完走＆4 階層可視化済み（`results/bump3d_gpu/`）。L1（1,802,240 セル・SA-neg 2 次 MUSCL）残差 $6.77\times 10^{-6}$、$C_L=0.02433$（CFL3D 比 -2.28%）、$C_D=0.005260$、$y^+_{\max}=0.325 \le 1.0$、質量保存誤差 `4.97e-5`（GPU 410 s・最大 77°C） |
 | URANS | completed | — | CPU/GPU BDF1/BDF2 2次時間精度（U1 MMS `p_t≈2.0`）・U2 等エントロピー渦移流・時間平均/RMS・リスタート実装＆CTest PASS |
 | S7 | completed (pending criteria close) | — | 並進周期境界・全圧入口/静圧出口・LS89/SPLEEN C1 格子変換＆検証プロット・`periodic_cascade_verification` PASS |
 | S8 | completed (pending criteria close) | — | CPU/GPU 保存形回転座標系（MRF）・遠心/コリオリ源項・厳密 Line-SGS ヤコビアン・`mrf_rotating_frame_verification` PASS |
