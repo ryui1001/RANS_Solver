@@ -87,6 +87,35 @@ int parse_opts_3d(int argc, char** argv, Opts3d& o) {
         return 2;
       }
       o.periodics.push_back(ps);
+    } else if (a == "--periodic-rot") {
+      // Format: patchA:patchB:ox,oy,oz:ax,ay,az:angle_deg
+      if (!next("--periodic-rot", v)) return 2;
+      const auto c1 = v.find(':');
+      const auto c2 = (c1 == std::string::npos) ? std::string::npos : v.find(':', c1 + 1);
+      const auto c3 = (c2 == std::string::npos) ? std::string::npos : v.find(':', c2 + 1);
+      const auto c4 = (c3 == std::string::npos) ? std::string::npos : v.find(':', c3 + 1);
+      if (c1 == std::string::npos || c2 == std::string::npos || c3 == std::string::npos ||
+          c4 == std::string::npos) {
+        std::cerr << "bad --periodic-rot (want patchA:patchB:ox,oy,oz:ax,ay,az:deg): " << v
+                  << "\n";
+        return 2;
+      }
+      PeriodicRotSpec pr;
+      pr.patch_a = v.substr(0, c1);
+      pr.patch_b = v.substr(c1 + 1, c2 - c1 - 1);
+      char cm = 0;
+      std::istringstream so(v.substr(c2 + 1, c3 - c2 - 1));
+      std::istringstream sa(v.substr(c3 + 1, c4 - c3 - 1));
+      if (!(so >> pr.origin[0] >> cm >> pr.origin[1] >> cm >> pr.origin[2]) ||
+          !(sa >> pr.axis[0] >> cm >> pr.axis[1] >> cm >> pr.axis[2])) {
+        std::cerr << "bad --periodic-rot vectors: " << v << "\n";
+        return 2;
+      }
+      pr.angle_deg = std::stod(v.substr(c4 + 1));
+      o.periodic_rots.push_back(pr);
+    } else if (a == "--stationary-wall") {
+      if (!next("--stationary-wall", v)) return 2;
+      o.stationary_walls.push_back(v);
     } else if (a == "--mrf-omega" || a == "--mrf-origin") {
       if (!next(a.c_str(), v)) return 2;
       std::array<double, 3> vec{0.0, 0.0, 0.0};

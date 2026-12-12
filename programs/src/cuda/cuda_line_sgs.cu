@@ -200,14 +200,14 @@ __device__ inline void bnd_flux_1st_j(double gamma, double R, int flux_kind, boo
                                       double area, double vgx, double vgy, double vgz,
                                       double d1, double mu, double ka, double bf_p,
                                       double bf_T, double bf_u, double bf_v, double bf_w,
-                                      double f_out[5]) {
+                                      double mrf_scale, double f_out[5]) {
   double rho, u, v, w, p, T, a;
   cons_to_prim_j(U, gamma, R, rho, u, v, w, p, T, a);
   const double gm1 = gamma - 1.0;
   const double inv_d1 = 1.0 / fmax(d1, 1.0e-30);
   const double vgn = vgx * nx + vgy * ny + vgz * nz;
   if (kind == 0 || kind == 1) {
-    const double uw = bf_u + vgx, vw = bf_v + vgy, ww = bf_w + vgz;
+    const double uw = bf_u + mrf_scale * vgx, vw = bf_v + mrf_scale * vgy, ww = bf_w + mrf_scale * vgz;
     f_out[0] = 0.0;
     f_out[1] = p * nx * area;
     f_out[2] = p * ny * area;
@@ -527,6 +527,7 @@ __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, i
                                      const double* __restrict__ bf_u,
                                      const double* __restrict__ bf_v,
                                      const double* __restrict__ bf_w,
+                                     const double* __restrict__ bf_mrf_scale,
                                      const int* __restrict__ f_own,
                                      const double* __restrict__ f_nx,
                                      const double* __restrict__ f_ny,
@@ -558,9 +559,10 @@ __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, i
   double vgx, vgy, vgz;
   mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fi], f_fy[fi], f_fz[fi], vgx, vgy, vgz);
   const double mu = mu_eff[own], ka = kappa_eff[own];
+  const double ms = bf_mrf_scale[k];
   double f0[5];
   bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Uc, nx, ny, nz, area, vgx, vgy, vgz,
-                 d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], f0);
+                 d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], ms, f0);
   for (int j = 0; j < 5; ++j) {
     const double h = fd_step_j(j, Uc, rc, ac, pc);
     const double inv_h = diag_mult / h;
@@ -569,7 +571,7 @@ __global__ void k_add_bnd_jacobian_d(int n_bf, int nc, double gamma, double R, i
     Up[j] += h;
     double fp[5];
     bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Up, nx, ny, nz, area, vgx, vgy, vgz,
-                   d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], fp);
+                   d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], ms, fp);
     for (int i = 0; i < 5; ++i) {
       atomicAdd(&d_diag[25 * own + i * 5 + j], (fp[i] - f0[i]) * inv_h);
     }
@@ -584,6 +586,8 @@ __global__ void k_add_periodic_diag_d(int n_per, int nc, double gamma, double R,
                                       const int* __restrict__ per_fb,
                                       const int* __restrict__ per_ca,
                                       const int* __restrict__ per_cb,
+                                      const double* __restrict__ per_rot,
+                                      const int* __restrict__ per_is_rot,
                                       const double* __restrict__ f_nx,
                                       const double* __restrict__ f_ny,
                                       const double* __restrict__ f_nz,
@@ -600,12 +604,26 @@ __global__ void k_add_periodic_diag_d(int n_per, int nc, double gamma, double R,
   if (p >= n_per) return;
   const int fa = per_fa[p], fb = per_fb[p];
   const int ca = per_ca[p], cb = per_cb[p];
+  const bool is_rot = (per_is_rot[p] != 0);
+  const double* Rm = &per_rot[9 * p];
   const double ra = prim[0 * nc + ca], pa = prim[4 * nc + ca], aa = prim[6 * nc + ca];
   const double rb = prim[0 * nc + cb], pb = prim[4 * nc + cb], ab = prim[6 * nc + cb];
-  double Ua[5], Ub[5];
-  prim_to_cons_j(ra, prim[1 * nc + ca], prim[2 * nc + ca], prim[3 * nc + ca], pa, gamma, Ua);
-  prim_to_cons_j(rb, prim[1 * nc + cb], prim[2 * nc + cb], prim[3 * nc + cb], pb, gamma, Ub);
-  const double nx = f_nx[fa], ny = f_ny[fa], nz = f_nz[fa], area = f_area[fa];
+  const double ua = prim[1 * nc + ca], va = prim[2 * nc + ca], wa = prim[3 * nc + ca];
+  const double ub = prim[1 * nc + cb], vb = prim[2 * nc + cb], wb = prim[3 * nc + cb];
+  double Ua[5], Ub[5], Ub_a[5], Ua_b[5];
+  prim_to_cons_j(ra, ua, va, wa, pa, gamma, Ua);
+  prim_to_cons_j(rb, ub, vb, wb, pb, gamma, Ub);
+  for (int m = 0; m < 5; ++m) { Ub_a[m] = Ub[m]; Ua_b[m] = Ua[m]; }
+  if (is_rot) {
+    Ub_a[1] = Rm[0] * Ub[1] + Rm[3] * Ub[2] + Rm[6] * Ub[3];
+    Ub_a[2] = Rm[1] * Ub[1] + Rm[4] * Ub[2] + Rm[7] * Ub[3];
+    Ub_a[3] = Rm[2] * Ub[1] + Rm[5] * Ub[2] + Rm[8] * Ub[3];
+    Ua_b[1] = Rm[0] * Ua[1] + Rm[1] * Ua[2] + Rm[2] * Ua[3];
+    Ua_b[2] = Rm[3] * Ua[1] + Rm[4] * Ua[2] + Rm[5] * Ua[3];
+    Ua_b[3] = Rm[6] * Ua[1] + Rm[7] * Ua[2] + Rm[8] * Ua[3];
+  }
+  const double nxa = f_nx[fa], nya = f_ny[fa], nza = f_nz[fa], area = f_area[fa];
+  const double nxb = f_nx[fb], nyb = f_ny[fb], nzb = f_nz[fb];
   double vgax, vgay, vgaz, vgbx, vgby, vgbz;
   mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fa], f_fy[fa], f_fz[fa], vgax, vgay, vgaz);
   mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fb], f_fy[fb], f_fz[fb], vgbx, vgby, vgbz);
@@ -613,11 +631,11 @@ __global__ void k_add_periodic_diag_d(int n_per, int nc, double gamma, double R,
   const double muf = 0.5 * (mu_eff[ca] + mu_eff[cb]);
   const double kaf = 0.5 * (kappa_eff[ca] + kappa_eff[cb]);
   double Da[25], Db[25];
-  interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/false, Ua, Ub, ra, aa, pa,
-                     nx, ny, nz, area, vgax, vgay, vgaz, inv_d, muf, kaf, diag_mult, Da,
+  interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/false, Ua, Ub_a, ra, aa, pa,
+                     nxa, nya, nza, area, vgax, vgay, vgaz, inv_d, muf, kaf, diag_mult, Da,
                      /*accumulate=*/false);
-  interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/false, Ub, Ua, rb, ab, pb,
-                     -nx, -ny, -nz, area, vgbx, vgby, vgbz, inv_d, muf, kaf, diag_mult, Db,
+  interior_jac_col_d(gamma, R, flux_kind, enable_visc, /*wrt_right=*/false, Ub, Ua_b, rb, ab, pb,
+                     nxb, nyb, nzb, area, vgbx, vgby, vgbz, inv_d, muf, kaf, diag_mult, Db,
                      /*accumulate=*/false);
   for (int q = 0; q < 25; ++q) {
     atomicAdd(&d_diag[25 * ca + q], Da[q]);
@@ -1221,7 +1239,7 @@ __global__ void k_add_coupled_bnd_d(
     const int* __restrict__ bf_face, const int* __restrict__ bf_kind,
     const double* __restrict__ bf_p, const double* __restrict__ bf_T,
     const double* __restrict__ bf_u, const double* __restrict__ bf_v,
-    const double* __restrict__ bf_w,
+    const double* __restrict__ bf_w, const double* __restrict__ bf_mrf_scale,
     const int* __restrict__ bf_t0_kind, const double* __restrict__ bf_t0_param,
     const int* __restrict__ bf_t0_has_bc,
     const int* __restrict__ bf_t1_kind, const double* __restrict__ bf_t1_param,
@@ -1254,9 +1272,10 @@ __global__ void k_add_coupled_bnd_d(
   double U[5];
   prim_to_cons_j(rho, u, v, w, p, gamma, U);
 
+  const double ms = bf_mrf_scale[k];
   double f0[5];
   bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, U, nx, ny, nz, area, vgx, vgy, vgz,
-                 d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], f0);
+                 d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], ms, f0);
   for (int j = 0; j < 5; ++j) {
     const double h = fd_step_j(j, U, rho, a, p);
     const double inv_h = diag_mult / h;
@@ -1265,7 +1284,7 @@ __global__ void k_add_coupled_bnd_d(
     Up[j] += h;
     double fp[5];
     bnd_flux_1st_j(gamma, R, flux_kind, enable_visc, kind, Up, nx, ny, nz, area, vgx, vgy, vgz,
-                   d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], fp);
+                   d1, mu, ka, bf_p[k], bf_T[k], bf_u[k], bf_v[k], bf_w[k], ms, fp);
     for (int i = 0; i < 5; ++i) {
       atomicAdd(&d_diag[NN * own + i * NV + j], (fp[i] - f0[i]) * inv_h);
     }
@@ -1286,7 +1305,7 @@ __global__ void k_add_coupled_bnd_d(
     double dmut[2], dkap[2];
     compute_dmut_dphi_j(turb_kind, sst_use_log_omega, gamma, R, cp_over_prt, rho, muc_mol, dc,
                         vort_c, phic, dmut, dkap);
-    const double uw = bf_u[k] + vgx, vw = bf_v[k] + vgy, ww = bf_w[k] + vgz;
+    const double uw = bf_u[k] + ms * vgx, vw = bf_v[k] + ms * vgy, ww = bf_w[k] + ms * vgz;
     const double du = (uw - u) * inv_d1, dv = (vw - v) * inv_d1,
                  dw = (ww - w) * inv_d1, dT = (kind == 1) ? ((bf_T[k] - T) * inv_d1) : 0.0;
     for (int s = 0; s < NS; ++s) {
@@ -1327,6 +1346,7 @@ __global__ void k_add_coupled_periodic_d(
     bool mrf_on, double ox, double oy, double oz, double r0x, double r0y, double r0z,
     const int* __restrict__ per_fa, const int* __restrict__ per_fb,
     const int* __restrict__ per_ca, const int* __restrict__ per_cb,
+    const double* __restrict__ per_rot, const int* __restrict__ per_is_rot,
     const double* __restrict__ f_nx, const double* __restrict__ f_ny,
     const double* __restrict__ f_nz, const double* __restrict__ f_area,
     const double* __restrict__ f_fx, const double* __restrict__ f_fy,
@@ -1342,12 +1362,24 @@ __global__ void k_add_coupled_periodic_d(
   constexpr int NN = NV * NV;
   const int fa = per_fa[p], fb = per_fb[p];
   const int ca = per_ca[p], cb = per_cb[p];
+  const bool is_rot = (per_is_rot[p] != 0);
+  const double* Rm = &per_rot[9 * p];
   const double ra = prim[0 * nc + ca], pa = prim[4 * nc + ca], aa = prim[6 * nc + ca];
   const double rb = prim[0 * nc + cb], pb = prim[4 * nc + cb], ab = prim[6 * nc + cb];
-  double Ua[5], Ub[5];
+  double Ua[5], Ub[5], Ub_a[5], Ua_b[5];
   prim_to_cons_j(ra, prim[1 * nc + ca], prim[2 * nc + ca], prim[3 * nc + ca], pa, gamma, Ua);
   prim_to_cons_j(rb, prim[1 * nc + cb], prim[2 * nc + cb], prim[3 * nc + cb], pb, gamma, Ub);
-  const double nx = f_nx[fa], ny = f_ny[fa], nz = f_nz[fa], area = f_area[fa];
+  for (int m = 0; m < 5; ++m) { Ub_a[m] = Ub[m]; Ua_b[m] = Ua[m]; }
+  if (is_rot) {
+    Ub_a[1] = Rm[0] * Ub[1] + Rm[3] * Ub[2] + Rm[6] * Ub[3];
+    Ub_a[2] = Rm[1] * Ub[1] + Rm[4] * Ub[2] + Rm[7] * Ub[3];
+    Ub_a[3] = Rm[2] * Ub[1] + Rm[5] * Ub[2] + Rm[8] * Ub[3];
+    Ua_b[1] = Rm[0] * Ua[1] + Rm[1] * Ua[2] + Rm[2] * Ua[3];
+    Ua_b[2] = Rm[3] * Ua[1] + Rm[4] * Ua[2] + Rm[5] * Ua[3];
+    Ua_b[3] = Rm[6] * Ua[1] + Rm[7] * Ua[2] + Rm[8] * Ua[3];
+  }
+  const double nxa = f_nx[fa], nya = f_ny[fa], nza = f_nz[fa], area = f_area[fa];
+  const double nxb = f_nx[fb], nyb = f_ny[fb], nzb = f_nz[fb];
   double vgax, vgay, vgaz, vgbx, vgby, vgbz;
   mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fa], f_fy[fa], f_fz[fa], vgax, vgay, vgaz);
   mrf_vel_j(mrf_on, ox, oy, oz, r0x, r0y, r0z, f_fx[fb], f_fy[fb], f_fz[fb], vgbx, vgby, vgbz);
@@ -1355,9 +1387,9 @@ __global__ void k_add_coupled_periodic_d(
   const double muf = 0.5 * (mu_eff[ca] + mu_eff[cb]);
   const double kaf = 0.5 * (kappa_eff[ca] + kappa_eff[cb]);
   double Da[25], Db[25];
-  interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ua, Ub, ra, aa, pa, nx, ny, nz,
+  interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ua, Ub_a, ra, aa, pa, nxa, nya, nza,
                      area, vgax, vgay, vgaz, inv_d, muf, kaf, diag_mult, Da, false);
-  interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ub, Ua, rb, ab, pb, -nx, -ny, -nz,
+  interior_jac_col_d(gamma, R, flux_kind, enable_visc, false, Ub, Ua_b, rb, ab, pb, nxb, nyb, nzb,
                      area, vgbx, vgby, vgbz, inv_d, muf, kaf, diag_mult, Db, false);
   for (int i = 0; i < 5; ++i) {
     for (int j = 0; j < 5; ++j) {
@@ -1372,10 +1404,10 @@ __global__ void k_add_coupled_periodic_d(
   }
   const double da_w = fmax(wall_dist[ca], 1.0e-30), db_w = fmax(wall_dist[cb], 1.0e-30);
   double fa0[2], fb0[2];
-  turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ua, Ub, phia, phib, mu_mol[ca],
-                   mu_mol[cb], da_w, db_w, 0.0, 0.0, nx, ny, nz, area, inv_d, fa0);
-  turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ub, Ua, phib, phia, mu_mol[cb],
-                   mu_mol[ca], db_w, da_w, 0.0, 0.0, -nx, -ny, -nz, area, inv_d, fb0);
+  turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ua, Ub_a, phia, phib, mu_mol[ca],
+                   mu_mol[cb], da_w, db_w, 0.0, 0.0, nxa, nya, nza, area, inv_d, fa0);
+  turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ub, Ua_b, phib, phia, mu_mol[cb],
+                   mu_mol[ca], db_w, da_w, 0.0, 0.0, nxb, nyb, nzb, area, inv_d, fb0);
   for (int js = 0; js < NS; ++js) {
     const double ha = 1.0e-7 * fmax(fabs(phia[js]), 1.0e-6);
     const double hb = 1.0e-7 * fmax(fabs(phib[js]), 1.0e-6);
@@ -1383,10 +1415,10 @@ __global__ void k_add_coupled_periodic_d(
     ppa[js] += ha;
     ppb[js] += hb;
     double fap[2], fbp[2];
-    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ua, Ub, ppa, phib, mu_mol[ca],
-                     mu_mol[cb], da_w, db_w, 0.0, 0.0, nx, ny, nz, area, inv_d, fap);
-    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ub, Ua, ppb, phia, mu_mol[cb],
-                     mu_mol[ca], db_w, da_w, 0.0, 0.0, -nx, -ny, -nz, area, inv_d, fbp);
+    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ua, Ub_a, ppa, phib, mu_mol[ca],
+                     mu_mol[cb], da_w, db_w, 0.0, 0.0, nxa, nya, nza, area, inv_d, fap);
+    turb_face_flux_j(turb_kind, sa_neg, sst_use_log_omega, gamma, R, Ub, Ua_b, ppb, phia, mu_mol[cb],
+                     mu_mol[ca], db_w, da_w, 0.0, 0.0, nxb, nyb, nzb, area, inv_d, fbp);
     for (int s = 0; s < NS; ++s) {
       atomicAdd(&d_diag[NN * ca + (5 + s) * NV + (5 + js)], diag_mult * (fap[s] - fa0[s]) / ha);
       atomicAdd(&d_diag[NN * cb + (5 + s) * NV + (5 + js)], diag_mult * (fbp[s] - fb0[s]) / hb);
@@ -1463,7 +1495,7 @@ void CudaLineSgsPreconditioner::build(const double* d_prim, const double* d_mu_e
         dmesh_.n_bnd_faces_desc, nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult,
         mrf_on, ox, oy, oz, r0x, r0y, r0z,
         dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_p, dmesh_.d_bf_T, dmesh_.d_bf_u,
-        dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_face_owner, dmesh_.d_face_nx, dmesh_.d_face_ny,
+        dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_bf_mrf_scale, dmesh_.d_face_owner, dmesh_.d_face_nx, dmesh_.d_face_ny,
         dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
         dmesh_.d_face_d_owner, d_prim, d_mu_eff, d_kappa_eff, d_diag_);
   }
@@ -1473,6 +1505,7 @@ void CudaLineSgsPreconditioner::build(const double* d_prim, const double* d_mu_e
         dmesh_.n_periodic_pairs, nc, gamma_, R_, flux_kind, enable_visc, cfg_.diag_mult,
         mrf_on, ox, oy, oz, r0x, r0y, r0z,
         dmesh_.d_per_face_a, dmesh_.d_per_face_b, dmesh_.d_per_cell_a, dmesh_.d_per_cell_b,
+        dmesh_.d_per_rot, dmesh_.d_per_is_rot,
         dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
         dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
         dmesh_.d_face_d_owner, d_prim, d_mu_eff, d_kappa_eff, d_diag_);
@@ -1518,7 +1551,8 @@ void CudaLineSgsPreconditioner::build_coupled(
           dmesh_.n_bnd_faces_desc, nc, turb_kind, sa_neg, sst_use_log_omega, gamma_, R_, flux_kind,
           enable_visc, cfg_.diag_mult, mrf_on, ox, oy, oz, r0x, r0y, r0z,
           dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_p,
-          dmesh_.d_bf_T, dmesh_.d_bf_u, dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_bf_turb0_kind,
+          dmesh_.d_bf_T, dmesh_.d_bf_u, dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_bf_mrf_scale,
+          dmesh_.d_bf_turb0_kind,
           dmesh_.d_bf_turb0_param, dmesh_.d_bf_turb0_has_bc, dmesh_.d_bf_turb1_kind,
           dmesh_.d_bf_turb1_param, dmesh_.d_bf_turb1_has_bc, dmesh_.d_face_owner, dmesh_.d_face_nx,
           dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx,
@@ -1530,7 +1564,8 @@ void CudaLineSgsPreconditioner::build_coupled(
           dmesh_.n_periodic_pairs, nc, turb_kind, sa_neg, sst_use_log_omega, gamma_, R_, flux_kind,
           enable_visc, cfg_.diag_mult, mrf_on, ox, oy, oz, r0x, r0y, r0z,
           dmesh_.d_per_face_a, dmesh_.d_per_face_b,
-          dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_face_nx, dmesh_.d_face_ny,
+          dmesh_.d_per_cell_a, dmesh_.d_per_cell_b,
+          dmesh_.d_per_rot, dmesh_.d_per_is_rot, dmesh_.d_face_nx, dmesh_.d_face_ny,
           dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy,
           dmesh_.d_face_fz, dmesh_.d_face_d_owner, dmesh_.d_wall_dist, d_prim,
           d_mu_mol, d_mu_eff, d_kappa_eff, d_grad_visc, d_phi, d_diag_);

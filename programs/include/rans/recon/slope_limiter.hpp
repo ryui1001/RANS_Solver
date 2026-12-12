@@ -53,6 +53,8 @@ struct LimiterCsrCache {
   long long int_faces = -1;
   std::vector<std::size_t> gather_off;    // nc+1
   std::vector<std::size_t> gather_other;  // min/max gather 先セル
+  std::vector<int> gather_rot_id;         // rotational transform id (0 = identity)
+  std::vector<double> rot_mats;           // 9 * n_rot row-major matrices
   std::vector<std::size_t> limit_off;     // nc+1
   std::vector<LimitEntry> limit_adj;
 };

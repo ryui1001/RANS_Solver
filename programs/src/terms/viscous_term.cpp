@@ -168,19 +168,53 @@ void ViscousTerm::accumulate(const Mesh& mesh, const IdealGas& gas,
     const std::size_t ib = static_cast<std::size_t>(pp.face_b);
     const FaceGeom& fa = mesh.faces[ia];
     const FaceGeom& fb = mesh.faces[ib];
+    const double rb[3] = {
+        mesh.cell_centroid[3 * b + 0] - fb.centroid[0],
+        mesh.cell_centroid[3 * b + 1] - fb.centroid[1],
+        mesh.cell_centroid[3 * b + 2] - fb.centroid[2],
+    };
+    double rb_a[3] = {rb[0], rb[1], rb[2]};
+    double ub_a[3] = {prim[b].u, prim[b].v, prim[b].w};
+    double gu_b[3] = {grad_u[3 * b + 0], grad_u[3 * b + 1], grad_u[3 * b + 2]};
+    double gv_b[3] = {grad_v[3 * b + 0], grad_v[3 * b + 1], grad_v[3 * b + 2]};
+    double gw_b[3] = {grad_w[3 * b + 0], grad_w[3 * b + 1], grad_w[3 * b + 2]};
+    double gT_b[3] = {grad_T[3 * b + 0], grad_T[3 * b + 1], grad_T[3 * b + 2]};
+    if (pp.is_rotational) {
+      pp.rotate_b_to_a(rb, rb_a);
+      const double ub_orig[3] = {ub_a[0], ub_a[1], ub_a[2]};
+      pp.rotate_b_to_a(ub_orig, ub_a);
+      const double gT_orig[3] = {gT_b[0], gT_b[1], gT_b[2]};
+      pp.rotate_b_to_a(gT_orig, gT_b);
+      // G_b_at_a = R^T * G_b * R
+      const double* R = pp.rot_a_to_b;
+      const double Gb[3][3] = {
+          {gu_b[0], gu_b[1], gu_b[2]},
+          {gv_b[0], gv_b[1], gv_b[2]},
+          {gw_b[0], gw_b[1], gw_b[2]},
+      };
+      double T[3][3]{};
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          T[i][j] = Gb[i][0] * R[0 * 3 + j] + Gb[i][1] * R[1 * 3 + j] + Gb[i][2] * R[2 * 3 + j];
+      for (int j = 0; j < 3; ++j) {
+        gu_b[j] = R[0 * 3 + 0] * T[0][j] + R[1 * 3 + 0] * T[1][j] + R[2 * 3 + 0] * T[2][j];
+        gv_b[j] = R[0 * 3 + 1] * T[0][j] + R[1 * 3 + 1] * T[1][j] + R[2 * 3 + 1] * T[2][j];
+        gw_b[j] = R[0 * 3 + 2] * T[0][j] + R[1 * 3 + 2] * T[1][j] + R[2 * 3 + 2] * T[2][j];
+      }
+    }
     const double e_lr[3] = {
-        (fa.centroid[0] - mesh.cell_centroid[3 * a + 0]) + (mesh.cell_centroid[3 * b + 0] - fb.centroid[0]),
-        (fa.centroid[1] - mesh.cell_centroid[3 * a + 1]) + (mesh.cell_centroid[3 * b + 1] - fb.centroid[1]),
-        (fa.centroid[2] - mesh.cell_centroid[3 * a + 2]) + (mesh.cell_centroid[3 * b + 2] - fb.centroid[2]),
+        (fa.centroid[0] - mesh.cell_centroid[3 * a + 0]) + rb_a[0],
+        (fa.centroid[1] - mesh.cell_centroid[3 * a + 1]) + rb_a[1],
+        (fa.centroid[2] - mesh.cell_centroid[3 * a + 2]) + rb_a[2],
     };
     double gu[3], gv[3], gw[3], gT[3];
-    alpha_damping_face_grad(&grad_u[3 * a], &grad_u[3 * b], prim[a].u, prim[b].u, e_lr, fa.normal, gu);
-    alpha_damping_face_grad(&grad_v[3 * a], &grad_v[3 * b], prim[a].v, prim[b].v, e_lr, fa.normal, gv);
-    alpha_damping_face_grad(&grad_w[3 * a], &grad_w[3 * b], prim[a].w, prim[b].w, e_lr, fa.normal, gw);
-    alpha_damping_face_grad(&grad_T[3 * a], &grad_T[3 * b], prim[a].T, prim[b].T, e_lr, fa.normal, gT);
-    const double uf = 0.5 * (prim[a].u + prim[b].u);
-    const double vf = 0.5 * (prim[a].v + prim[b].v);
-    const double wf = 0.5 * (prim[a].w + prim[b].w);
+    alpha_damping_face_grad(&grad_u[3 * a], gu_b, prim[a].u, ub_a[0], e_lr, fa.normal, gu);
+    alpha_damping_face_grad(&grad_v[3 * a], gv_b, prim[a].v, ub_a[1], e_lr, fa.normal, gv);
+    alpha_damping_face_grad(&grad_w[3 * a], gw_b, prim[a].w, ub_a[2], e_lr, fa.normal, gw);
+    alpha_damping_face_grad(&grad_T[3 * a], gT_b, prim[a].T, prim[b].T, e_lr, fa.normal, gT);
+    const double uf = 0.5 * (prim[a].u + ub_a[0]);
+    const double vf = 0.5 * (prim[a].v + ub_a[1]);
+    const double wf = 0.5 * (prim[a].w + ub_a[2]);
     const double mu_f = 0.5 * (mu_eff_[a] + mu_eff_[b]);
     const double kappa_f = 0.5 * (kappa_eff_[a] + kappa_eff_[b]);
     const Flux5 fv = eval_viscous_face(fa.normal, fa.area, gu, gv, gw, gT, uf, vf, wf, mu_f, kappa_f);

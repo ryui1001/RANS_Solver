@@ -92,9 +92,27 @@ bool ensure_limiter_csr(const Mesh& mesh, bool include_boundary,
     csr.limit_off[c + 1] += csr.limit_off[c];
   }
   csr.gather_other.assign(csr.gather_off[nc], 0);
+  csr.gather_rot_id.assign(csr.gather_off[nc], 0);
+  csr.rot_mats = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
   csr.limit_adj.assign(csr.limit_off[nc], LimiterCsrCache::LimitEntry{});
   std::vector<std::size_t> g_cur = csr.gather_off;
   std::vector<std::size_t> l_cur = csr.limit_off;
+  auto register_rot = [&](const double M[9]) -> int {
+    const std::size_t n_mats = csr.rot_mats.size() / 9;
+    for (std::size_t id = 0; id < n_mats; ++id) {
+      bool same = true;
+      for (int k = 0; k < 9; ++k) {
+        if (std::fabs(csr.rot_mats[9 * id + static_cast<std::size_t>(k)] - M[k]) > 1e-12) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return static_cast<int>(id);
+    }
+    const int new_id = static_cast<int>(n_mats);
+    for (int k = 0; k < 9; ++k) csr.rot_mats.push_back(M[k]);
+    return new_id;
+  };
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
     const std::size_t a = static_cast<std::size_t>(f.owner);
@@ -112,8 +130,22 @@ bool ensure_limiter_csr(const Mesh& mesh, bool include_boundary,
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     const std::size_t a = static_cast<std::size_t>(pp.cell_a);
     const std::size_t b = static_cast<std::size_t>(pp.cell_b);
-    csr.gather_other[g_cur[a]++] = b;
-    csr.gather_other[g_cur[b]++] = a;
+    int rid_a = 0, rid_b = 0;
+    if (pp.is_rotational) {
+      const double rt[9] = {
+          pp.rot_a_to_b[0], pp.rot_a_to_b[3], pp.rot_a_to_b[6],
+          pp.rot_a_to_b[1], pp.rot_a_to_b[4], pp.rot_a_to_b[7],
+          pp.rot_a_to_b[2], pp.rot_a_to_b[5], pp.rot_a_to_b[8],
+      };
+      rid_a = register_rot(rt);
+      rid_b = register_rot(pp.rot_a_to_b);
+    }
+    const std::size_t ga = g_cur[a]++;
+    const std::size_t gb = g_cur[b]++;
+    csr.gather_other[ga] = b;
+    csr.gather_rot_id[ga] = rid_a;
+    csr.gather_other[gb] = a;
+    csr.gather_rot_id[gb] = rid_b;
     const FaceGeom& fa = mesh.faces[static_cast<std::size_t>(pp.face_a)];
     const FaceGeom& fb = mesh.faces[static_cast<std::size_t>(pp.face_b)];
     if (store_displacement) {
@@ -146,11 +178,18 @@ void gather_neighbour_minmax(std::size_t nc, const LimiterCsrCache& csr,
   parallel_for_heavy(0, nc, [&](std::size_t c) {
     for (std::size_t e = csr.gather_off[c]; e < csr.gather_off[c + 1]; ++e) {
       const Primitive& qn = prim[csr.gather_other[e]];
+      double vb[5] = {qn.rho, qn.u, qn.v, qn.w, qn.p};
+      const int rid = csr.gather_rot_id[e];
+      if (rid > 0) {
+        const double* M = &csr.rot_mats[9 * static_cast<std::size_t>(rid)];
+        vb[1] = M[0] * qn.u + M[1] * qn.v + M[2] * qn.w;
+        vb[2] = M[3] * qn.u + M[4] * qn.v + M[5] * qn.w;
+        vb[3] = M[6] * qn.u + M[7] * qn.v + M[8] * qn.w;
+      }
       for (int m = 0; m < 5; ++m) {
-        const double vb = prim_comp(qn, m);
         const std::size_t idx = 5 * c + static_cast<std::size_t>(m);
-        q_min[idx] = std::fmin(q_min[idx], vb);
-        q_max[idx] = std::fmax(q_max[idx], vb);
+        q_min[idx] = std::fmin(q_min[idx], vb[m]);
+        q_max[idx] = std::fmax(q_max[idx], vb[m]);
       }
     }
   });
@@ -226,7 +265,14 @@ void VenkatakrishnanLimiter::compute_limiters(const Mesh& mesh,
     double qmax[5] = {qc[0], qc[1], qc[2], qc[3], qc[4]};
     for (std::size_t e = csr_.gather_off[c]; e < csr_.gather_off[c + 1]; ++e) {
       const Primitive& qn = prim[csr_.gather_other[e]];
-      const double vb[5] = {qn.rho, qn.u, qn.v, qn.w, qn.p};
+      double vb[5] = {qn.rho, qn.u, qn.v, qn.w, qn.p};
+      const int rid = csr_.gather_rot_id[e];
+      if (rid > 0) {
+        const double* M = &csr_.rot_mats[9 * static_cast<std::size_t>(rid)];
+        vb[1] = M[0] * qn.u + M[1] * qn.v + M[2] * qn.w;
+        vb[2] = M[3] * qn.u + M[4] * qn.v + M[5] * qn.w;
+        vb[3] = M[6] * qn.u + M[7] * qn.v + M[8] * qn.w;
+      }
       for (int m = 0; m < 5; ++m) {
         qmin[m] = std::fmin(qmin[m], vb[m]);
         qmax[m] = std::fmax(qmax[m], vb[m]);
@@ -314,7 +360,14 @@ void R3Limiter::compute_limiters(const Mesh& mesh, std::span<const Primitive> pr
     double qmax[5] = {qc[0], qc[1], qc[2], qc[3], qc[4]};
     for (std::size_t e = csr_.gather_off[c]; e < csr_.gather_off[c + 1]; ++e) {
       const Primitive& qn = prim[csr_.gather_other[e]];
-      const double vb[5] = {qn.rho, qn.u, qn.v, qn.w, qn.p};
+      double vb[5] = {qn.rho, qn.u, qn.v, qn.w, qn.p};
+      const int rid = csr_.gather_rot_id[e];
+      if (rid > 0) {
+        const double* M = &csr_.rot_mats[9 * static_cast<std::size_t>(rid)];
+        vb[1] = M[0] * qn.u + M[1] * qn.v + M[2] * qn.w;
+        vb[2] = M[3] * qn.u + M[4] * qn.v + M[5] * qn.w;
+        vb[3] = M[6] * qn.u + M[7] * qn.v + M[8] * qn.w;
+      }
       for (int m = 0; m < 5; ++m) {
         qmin[m] = std::fmin(qmin[m], vb[m]);
         qmax[m] = std::fmax(qmax[m], vb[m]);
@@ -476,8 +529,7 @@ void VanAlbadaLimiter::compute_limiters(const Mesh& mesh,
       const LimiterCsrCache::LimitEntry& le = csr_.limit_adj[e];
       for (int m = 0; m < 5; ++m) {
         const std::size_t gi = 15 * c + 3 * static_cast<std::size_t>(m);
-        const double df = cell_grad[gi + 0] * le.v[0] +
-                          cell_grad[gi + 1] * le.v[1] +
+        const double df = cell_grad[gi] * le.v[0] + cell_grad[gi + 1] * le.v[1] +
                           cell_grad[gi + 2] * le.v[2];
         const std::size_t idx = 5 * c + static_cast<std::size_t>(m);
         const double qc = prim_comp(prim[c], m);

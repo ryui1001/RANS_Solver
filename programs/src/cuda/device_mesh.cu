@@ -102,6 +102,7 @@ DeviceMesh& DeviceMesh::operator=(DeviceMesh&& other) noexcept {
   release();
   std::memcpy(this, &other, offsetof(DeviceMesh, h_color_ptr));
   h_color_ptr = std::move(other.h_color_ptr);
+  h_patch_slices = std::move(other.h_patch_slices);
   const std::size_t tail_off = offsetof(DeviceMesh, d_line_ptr);
   std::memcpy(reinterpret_cast<char*>(this) + tail_off,
               reinterpret_cast<const char*>(&other) + tail_off, sizeof(DeviceMesh) - tail_off);
@@ -135,6 +136,8 @@ void DeviceMesh::release() noexcept {
   free_dev(d_per_sepx);
   free_dev(d_per_sepy);
   free_dev(d_per_sepz);
+  free_dev(d_per_rot);
+  free_dev(d_per_is_rot);
   free_dev(d_cf_ptr);
   free_dev(d_cf_face);
   free_dev(d_cf_sign);
@@ -144,6 +147,8 @@ void DeviceMesh::release() noexcept {
   free_dev(d_ls_w);
   free_dev(d_ls_inv);
   free_dev(d_ls_rank);
+  free_dev(d_ls_rot_id);
+  free_dev(d_ls_rot_mats);
   free_dev(d_bgc_own);
   free_dev(d_bgc_c1);
   free_dev(d_bgc_c2);
@@ -153,6 +158,7 @@ void DeviceMesh::release() noexcept {
   free_dev(d_bgc_t);
   free_dev(d_lim_g_ptr);
   free_dev(d_lim_g_nb);
+  free_dev(d_lim_g_rot_id);
   free_dev(d_lim_l_ptr);
   free_dev(d_lim_rx);
   free_dev(d_lim_ry);
@@ -168,6 +174,7 @@ void DeviceMesh::release() noexcept {
   free_dev(d_bf_u);
   free_dev(d_bf_v);
   free_dev(d_bf_w);
+  free_dev(d_bf_mrf_scale);
   free_dev(d_wall_dist);
   free_dev(d_bf_turb0_kind);
   free_dev(d_bf_turb0_param);
@@ -257,8 +264,8 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
 
   // 3. Periodic pairs
   const std::size_t np = mesh.periodic_pairs.size();
-  std::vector<int> p_fa(np), p_fb(np), p_ca(np), p_cb(np);
-  std::vector<double> p_sx(np), p_sy(np), p_sz(np);
+  std::vector<int> p_fa(np), p_fb(np), p_ca(np), p_cb(np), p_is_rot(np);
+  std::vector<double> p_sx(np), p_sy(np), p_sz(np), p_rot(9 * np);
   for (std::size_t i = 0; i < np; ++i) {
     const PeriodicPair& pp = mesh.periodic_pairs[i];
     p_fa[i] = static_cast<int>(pp.face_a);
@@ -268,6 +275,8 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
     p_sx[i] = pp.separation[0];
     p_sy[i] = pp.separation[1];
     p_sz[i] = pp.separation[2];
+    p_is_rot[i] = pp.is_rotational ? 1 : 0;
+    for (int k = 0; k < 9; ++k) p_rot[9 * i + static_cast<std::size_t>(k)] = pp.rot_a_to_b[k];
   }
   dm.d_per_face_a = upload_vec(p_fa);
   dm.d_per_face_b = upload_vec(p_fb);
@@ -276,6 +285,8 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
   dm.d_per_sepx = upload_vec(p_sx);
   dm.d_per_sepy = upload_vec(p_sy);
   dm.d_per_sepz = upload_vec(p_sz);
+  dm.d_per_rot = upload_vec(p_rot);
+  dm.d_per_is_rot = upload_vec(p_is_rot);
 
   // 4. Cell -> Face CSR (for deterministic race-free residual gather)
   std::vector<int> cf_ptr(nc + 1, 0);
@@ -285,15 +296,15 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
   std::vector<double> cf_sign(nnz_cf);
   for (std::size_t k = 0; k < nnz_cf; ++k) {
     const CellFaceEdge& e = topo.cell_face_edges[k];
-    // For periodic pairs, face_flux is stored at face_a with sign +1 for cell_a, -1 for cell_b.
-    cf_face[k] = static_cast<int>(e.is_periodic ? std::min(e.face, e.other_face) : e.face);
+    cf_face[k] = static_cast<int>(e.face);
     cf_sign[k] = e.sign;
   }
-  // Exact periodic face_a mapping
+  // Periodic faces: each side stores its own outward flux at face_a and face_b
+  // (allowing rotational momentum flux transform R * F_m on face_b with zero gather changes).
   std::unordered_map<long long, std::pair<long long, double>> per_face_map;
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     per_face_map[pp.face_a] = {pp.face_a, 1.0};
-    per_face_map[pp.face_b] = {pp.face_a, -1.0};
+    per_face_map[pp.face_b] = {pp.face_b, 1.0};
   }
   for (std::size_t k = 0; k < nnz_cf; ++k) {
     const CellFaceEdge& e = topo.cell_face_edges[k];
@@ -319,6 +330,8 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
   dm.d_ls_w = upload_vec(ls.weights);
   dm.d_ls_inv = upload_vec(ls.inv);
   dm.d_ls_rank = upload_vec(ls.rank);
+  dm.d_ls_rot_id = upload_vec(ls.rot_id);
+  dm.d_ls_rot_mats = upload_vec(ls.rot_mats);
 
   // 6. Boundary normal gradient extrapolation pairs (matches MusclReconstructor::ensure_cache)
   std::vector<int> bgc_own, bgc_c1, bgc_c2;
@@ -384,10 +397,25 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
     ll_ptr[c + 1] += ll_ptr[c];
   }
   std::vector<int> lg_nb(static_cast<std::size_t>(lg_ptr[nc]));
+  std::vector<int> lg_rot_id(static_cast<std::size_t>(lg_ptr[nc]), 0);
   std::vector<double> ll_rx(static_cast<std::size_t>(ll_ptr[nc]));
   std::vector<double> ll_ry(static_cast<std::size_t>(ll_ptr[nc]));
   std::vector<double> ll_rz(static_cast<std::size_t>(ll_ptr[nc]));
   std::vector<int> g_cur = lg_ptr, l_cur = ll_ptr;
+  auto find_ls_rot = [&](const double M[9]) -> int {
+    const std::size_t n_mats = ls.rot_mats.size() / 9;
+    for (std::size_t id = 0; id < n_mats; ++id) {
+      bool same = true;
+      for (int k = 0; k < 9; ++k) {
+        if (std::fabs(ls.rot_mats[9 * id + static_cast<std::size_t>(k)] - M[k]) > 1e-12) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return static_cast<int>(id);
+    }
+    return 0;
+  };
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
     const std::size_t a = static_cast<std::size_t>(f.owner);
@@ -408,8 +436,22 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
     const std::size_t b = static_cast<std::size_t>(pp.cell_b);
     const FaceGeom& fa = mesh.faces[static_cast<std::size_t>(pp.face_a)];
     const FaceGeom& fb = mesh.faces[static_cast<std::size_t>(pp.face_b)];
-    lg_nb[static_cast<std::size_t>(g_cur[a]++)] = static_cast<int>(b);
-    lg_nb[static_cast<std::size_t>(g_cur[b]++)] = static_cast<int>(a);
+    int rid_a = 0, rid_b = 0;
+    if (pp.is_rotational) {
+      const double rt[9] = {
+          pp.rot_a_to_b[0], pp.rot_a_to_b[3], pp.rot_a_to_b[6],
+          pp.rot_a_to_b[1], pp.rot_a_to_b[4], pp.rot_a_to_b[7],
+          pp.rot_a_to_b[2], pp.rot_a_to_b[5], pp.rot_a_to_b[8],
+      };
+      rid_a = find_ls_rot(rt);
+      rid_b = find_ls_rot(pp.rot_a_to_b);
+    }
+    const std::size_t ga = static_cast<std::size_t>(g_cur[a]++);
+    const std::size_t gb = static_cast<std::size_t>(g_cur[b]++);
+    lg_nb[ga] = static_cast<int>(b);
+    lg_rot_id[ga] = rid_a;
+    lg_nb[gb] = static_cast<int>(a);
+    lg_rot_id[gb] = rid_b;
     const std::size_t la = static_cast<std::size_t>(l_cur[a]++);
     const std::size_t lb = static_cast<std::size_t>(l_cur[b]++);
     ll_rx[la] = fa.normal[0] * fa.d_owner;
@@ -429,6 +471,7 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
   }
   dm.d_lim_g_ptr = upload_vec(lg_ptr);
   dm.d_lim_g_nb = upload_vec(lg_nb);
+  dm.d_lim_g_rot_id = upload_vec(lg_rot_id);
   dm.d_lim_l_ptr = upload_vec(ll_ptr);
   dm.d_lim_rx = upload_vec(ll_rx);
   dm.d_lim_ry = upload_vec(ll_ry);
@@ -436,10 +479,11 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
 
   // 8. Flattened boundary face descriptors (including G2/G3 wall stencils)
   std::vector<int> bf_face, bf_kind, bf_c2, bf_c3;
-  std::vector<double> bf_d2, bf_d3, bf_p, bf_T, bf_u, bf_v, bf_w;
+  std::vector<double> bf_d2, bf_d3, bf_p, bf_T, bf_u, bf_v, bf_w, bf_mrf_scale;
   for (const BoundaryPatchDesc& desc : patches) {
     const BoundaryPatch* patch = mesh.find_patch(desc.patch_name);
     if (!patch) continue;
+    const int slice_off = static_cast<int>(bf_face.size());
     for (long long fi : patch->face_ids) {
       if (topo.is_periodic_face[static_cast<std::size_t>(fi)]) continue;
       const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
@@ -479,7 +523,10 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
       bf_u.push_back(is_wall ? desc.wall_u : desc.freestream.u);
       bf_v.push_back(is_wall ? desc.wall_v : desc.freestream.v);
       bf_w.push_back(is_wall ? desc.wall_w : desc.freestream.w);
+      bf_mrf_scale.push_back(desc.stationary_in_inertial ? 0.0 : 1.0);
     }
+    const int slice_cnt = static_cast<int>(bf_face.size()) - slice_off;
+    dm.h_patch_slices[desc.patch_name] = BoundaryPatchSlice{slice_off, slice_cnt};
   }
   dm.n_bnd_faces_desc = static_cast<int>(bf_face.size());
   dm.d_bf_face = upload_vec(bf_face);
@@ -493,6 +540,7 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
   dm.d_bf_u = upload_vec(bf_u);
   dm.d_bf_v = upload_vec(bf_v);
   dm.d_bf_w = upload_vec(bf_w);
+  dm.d_bf_mrf_scale = upload_vec(bf_mrf_scale);
 
   // 8b. Wall distance & turbulence scalar BCs (aligned with d_bf_face)
   if (wall_dist != nullptr) {
@@ -605,6 +653,31 @@ DeviceMesh DeviceMesh::upload(const Mesh& mesh, const std::vector<BoundaryPatchD
   dm.d_off_sign = upload_vec(off_s);
 
   return dm;
+}
+
+void DeviceMesh::update_boundary_face_values(int offset, int count,
+                                             const double* p, const double* T,
+                                             const double* u, const double* v, const double* w,
+                                             const double* turb0_param,
+                                             const double* turb1_param) const {
+  if (count <= 0) return;
+  if (offset < 0 || offset + count > n_bnd_faces_desc) {
+    throw SolverError(ErrCode::CountMismatch,
+                      "DeviceMesh::update_boundary_face_values: slice out of range");
+  }
+  const std::size_t bytes = static_cast<std::size_t>(count) * sizeof(double);
+  auto copy_if = [&](double* dst, const double* src, const char* tag) {
+    if (src != nullptr && dst != nullptr) {
+      check_cuda(cudaMemcpy(dst + offset, src, bytes, cudaMemcpyHostToDevice), tag);
+    }
+  };
+  copy_if(d_bf_p, p, "update_bf_p");
+  copy_if(d_bf_T, T, "update_bf_T");
+  copy_if(d_bf_u, u, "update_bf_u");
+  copy_if(d_bf_v, v, "update_bf_v");
+  copy_if(d_bf_w, w, "update_bf_w");
+  copy_if(d_bf_turb0_param, turb0_param, "update_bf_turb0_param");
+  copy_if(d_bf_turb1_param, turb1_param, "update_bf_turb1_param");
 }
 
 }  // namespace rans::cuda

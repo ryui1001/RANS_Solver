@@ -94,9 +94,25 @@ void FirstOrderReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas
     const PeriodicPair& pp = mesh.periodic_pairs[static_cast<std::size_t>(pi)];
     const std::size_t ia = static_cast<std::size_t>(pp.face_a);
     qL_out[ia] = states[static_cast<std::size_t>(pp.cell_a)];
-    qR_out[ia] = states[static_cast<std::size_t>(pp.cell_b)];
     wL_out[ia] = prim[static_cast<std::size_t>(pp.cell_a)];
-    wR_out[ia] = prim[static_cast<std::size_t>(pp.cell_b)];
+    if (!pp.is_rotational) {
+      qR_out[ia] = states[static_cast<std::size_t>(pp.cell_b)];
+      wR_out[ia] = prim[static_cast<std::size_t>(pp.cell_b)];
+    } else {
+      Primitive wb = prim[static_cast<std::size_t>(pp.cell_b)];
+      const double vin[3] = {wb.u, wb.v, wb.w};
+      double vrot[3];
+      pp.rotate_b_to_a(vin, vrot);
+      wb.u = vrot[0];
+      wb.v = vrot[1];
+      wb.w = vrot[2];
+      wR_out[ia] = wb;
+      Conservative qb = states[static_cast<std::size_t>(pp.cell_b)];
+      qb.rho_u = qb.rho * vrot[0];
+      qb.rho_v = qb.rho * vrot[1];
+      qb.rho_w = qb.rho * vrot[2];
+      qR_out[ia] = qb;
+    }
   });
 }
 
@@ -319,7 +335,15 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
     double b[3][5] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
     for (std::size_t p = pb; p < pe; ++p) {
       const Primitive& qn = prim[static_cast<std::size_t>(grad_stencils_.neighbours[p])];
-      const double dq[5] = {qn.rho - qc.rho, qn.u - qc.u, qn.v - qc.v, qn.w - qc.w, qn.p - qc.p};
+      double un = qn.u, vn = qn.v, wn = qn.w;
+      const int rid = grad_stencils_.rot_id[p];
+      if (rid > 0) {
+        const double* M = &grad_stencils_.rot_mats[9 * static_cast<std::size_t>(rid)];
+        un = M[0] * qn.u + M[1] * qn.v + M[2] * qn.w;
+        vn = M[3] * qn.u + M[4] * qn.v + M[5] * qn.w;
+        wn = M[6] * qn.u + M[7] * qn.v + M[8] * qn.w;
+      }
+      const double dq[5] = {qn.rho - qc.rho, un - qc.u, vn - qc.v, wn - qc.w, qn.p - qc.p};
       const double* d = &grad_stencils_.wdx[3 * p];
       for (int i = 0; i < 3; ++i)
         for (int m = 0; m < 5; ++m) b[i][m] += d[i] * dq[m];
@@ -444,8 +468,34 @@ void MusclReconstructor::reconstruct_faces(const Mesh& mesh, const IdealGas& gas
       const double rL[3] = {fa.centroid[0] - xL[0], fa.centroid[1] - xL[1], fa.centroid[2] - xL[2]};
       const double rR[3] = {fb.centroid[0] - xR[0], fb.centroid[1] - xR[1], fb.centroid[2] - xR[2]};
       try {
-        const Primitive wL = extrap(pp.cell_a, prim[ir], rL);
-        const Primitive wR = extrap(pp.cell_b, prim[il], rR);
+        Primitive wL, wR;
+        if (!pp.is_rotational) {
+          wL = extrap(pp.cell_a, prim[ir], rL);
+          wR = extrap(pp.cell_b, prim[il], rR);
+        } else {
+          Primitive pb_a = prim[ir];
+          {
+            const double vin[3] = {pb_a.u, pb_a.v, pb_a.w};
+            double vrot[3];
+            pp.rotate_b_to_a(vin, vrot);
+            pb_a.u = vrot[0]; pb_a.v = vrot[1]; pb_a.w = vrot[2];
+          }
+          Primitive pa_b = prim[il];
+          {
+            const double vin[3] = {pa_b.u, pa_b.v, pa_b.w};
+            double vrot[3];
+            pp.rotate_a_to_b(vin, vrot);
+            pa_b.u = vrot[0]; pa_b.v = vrot[1]; pa_b.w = vrot[2];
+          }
+          wL = extrap(pp.cell_a, pb_a, rL);
+          wR = extrap(pp.cell_b, pa_b, rR);
+          {
+            const double vin[3] = {wR.u, wR.v, wR.w};
+            double vrot[3];
+            pp.rotate_b_to_a(vin, vrot);
+            wR.u = vrot[0]; wR.v = vrot[1]; wR.w = vrot[2];
+          }
+        }
         wL_out[ia] = wL;
         wR_out[ia] = wR;
         qL_out[ia] = gas.to_conservative(wL);

@@ -39,6 +39,10 @@ struct LsStencilCsr {
   std::vector<double> weights;       // size 3 * nnz, viscous/turb Householder-QR WLSQ weights (w = 1/|dx|)
   std::vector<double> inv;           // size 9 * n_cells, identity when MUSCL QR succeeds, else pseudoinverse fallback
   std::vector<int> rank;             // size n_cells
+  // Rotational periodicity vector transform: rot_id[p] indexes 3x3 row-major matrix in rot_mats
+  // (0 = identity; for rotational edges, transforms neighbor vector into cell's frame).
+  std::vector<int> rot_id;           // size nnz
+  std::vector<double> rot_mats;      // size 9 * n_rot (index 0 is 3x3 identity)
 };
 
 // 対称 3x3 の Jacobi 対角化擬似逆。戻り値は有効ランク。

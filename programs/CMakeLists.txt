@@ -110,7 +110,8 @@ add_library(rans_solver_lib STATIC
   src/app/flat_plate_io.cpp
   src/app/flat_plate_driver.cpp
   src/app/rmesh_rans_io.cpp
-  src/app/rmesh_rans_driver.cpp)
+  src/app/rmesh_rans_driver.cpp
+  src/coupling/mixing_plane.cpp)
 target_include_directories(rans_solver_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # libm は POSIX 系のみ。Windows の CRT には独立した数学ライブラリが無い。
@@ -257,12 +258,28 @@ if(RANS_ENABLE_CUDA)
   add_test(NAME mrf_rotating_frame_verification COMMAND mrf_rotating_frame_verification)
   set_tests_properties(mrf_rotating_frame_verification PROPERTIES LABELS "verification;cuda")
 
+  add_executable(rotational_periodic_verification tests/verification/rotational_periodic_verification.cpp)
+  target_link_libraries(rotational_periodic_verification PRIVATE rans_cuda_lib)
+  add_test(NAME rotational_periodic_verification COMMAND rotational_periodic_verification)
+  set_tests_properties(rotational_periodic_verification PROPERTIES LABELS "verification;cuda")
+
+  add_executable(mixing_plane_verification tests/verification/mixing_plane_verification.cpp)
+  target_link_libraries(mixing_plane_verification PRIVATE rans_cuda_lib)
+  add_test(NAME mixing_plane_verification COMMAND mixing_plane_verification)
+  set_tests_properties(mixing_plane_verification PROPERTIES LABELS "verification;cuda")
+
   add_executable(cgns_rans_main
     main/cgns_rans_main.cpp
     src/app/cgns_cli_opts.cpp
     src/app/cgns_rans_driver.cpp
     src/app/unsteady_driver.cpp)
   target_link_libraries(cgns_rans_main PRIVATE rans_cuda_lib)
+
+  add_executable(multizone_rans_main
+    main/multizone_rans_main.cpp
+    src/app/multizone_config.cpp
+    src/app/multizone_driver.cpp)
+  target_link_libraries(multizone_rans_main PRIVATE rans_cuda_lib)
 
   add_executable(cuda_perf_bench
     tests/verification/cuda_perf_bench.cpp

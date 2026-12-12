@@ -24,6 +24,14 @@ struct PeriodicSpec {
   std::array<double, 3> translation{0.0, 0.0, 0.0};
 };
 
+struct PeriodicRotSpec {
+  std::string patch_a;
+  std::string patch_b;
+  std::array<double, 3> origin{0.0, 0.0, 0.0};
+  std::array<double, 3> axis{0.0, 0.0, 1.0};
+  double angle_deg = 0.0;
+};
+
 struct Opts3d {
   std::string mesh_path;
   std::string turb_mode = "sa_neg";      // laminar | sa | sa_neg | sst
@@ -66,6 +74,8 @@ struct Opts3d {
   double mut_ratio = 10.0;   // eddy-to-molecular viscosity ratio at inlet for SST
   double wall_temp = -1.0;   // > 0 => NoSlipIsothermal(wall_temp)
   std::vector<PeriodicSpec> periodics;
+  std::vector<PeriodicRotSpec> periodic_rots;
+  std::vector<std::string> stationary_walls;
   // Rotating frame (MRF) options
   std::array<double, 3> mrf_omega{0.0, 0.0, 0.0};
   std::array<double, 3> mrf_origin{0.0, 0.0, 0.0};

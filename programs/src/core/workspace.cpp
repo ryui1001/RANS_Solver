@@ -75,7 +75,26 @@ void ResidualWorkspace::ensure_agg_cache(const Mesh& mesh) {
   for (std::size_t c = 0; c < nc; ++c) agg_.offsets[c + 1] += agg_.offsets[c];
   agg_.faces.assign(agg_.offsets[nc], 0);
   agg_.sign.assign(agg_.offsets[nc], 0);
+  agg_.rot_id.assign(agg_.offsets[nc], 0);
+  agg_.rot_mats = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
   std::vector<std::size_t> cursor(agg_.offsets.begin(), agg_.offsets.begin() + nc);
+
+  auto register_rot = [&](const double M[9]) -> int {
+    const std::size_t n_mats = agg_.rot_mats.size() / 9;
+    for (std::size_t id = 0; id < n_mats; ++id) {
+      bool same = true;
+      for (int k = 0; k < 9; ++k) {
+        if (std::fabs(agg_.rot_mats[9 * id + static_cast<std::size_t>(k)] - M[k]) > 1e-12) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return static_cast<int>(id);
+    }
+    const int new_id = static_cast<int>(n_mats);
+    for (int k = 0; k < 9; ++k) agg_.rot_mats.push_back(M[k]);
+    return new_id;
+  };
 
   // 記入順 = 従来の面優先ループの訪問順（内面 fi 昇順 → 周期ペア出現順）。
   // したがって各セルの加算列は変更前とビット単位で同一。
@@ -95,6 +114,9 @@ void ResidualWorkspace::ensure_agg_cache(const Mesh& mesh) {
     const std::size_t pb = cursor[static_cast<std::size_t>(pp.cell_b)]++;
     agg_.faces[pb] = pp.face_a;
     agg_.sign[pb] = -1;
+    if (pp.is_rotational) {
+      agg_.rot_id[pb] = register_rot(pp.rot_a_to_b);
+    }
   }
   agg_.mesh = &mesh;
   agg_.int_faces = mesh.n_interior_faces;
@@ -113,7 +135,15 @@ void ResidualWorkspace::accumulate_interior_to_cells(const Mesh& mesh) {
     const std::size_t e = agg_.offsets[static_cast<std::size_t>(c) + 1];
     Flux5& r = residual[static_cast<std::size_t>(c)];
     for (std::size_t p = b; p < e; ++p) {
-      const Flux5& f = face_flux[static_cast<std::size_t>(agg_.faces[p])];
+      Flux5 f = face_flux[static_cast<std::size_t>(agg_.faces[p])];
+      const int rid = agg_.rot_id[p];
+      if (rid > 0) {
+        const double* M = &agg_.rot_mats[9 * static_cast<std::size_t>(rid)];
+        const double mx = f.mx, my = f.my, mz = f.mz;
+        f.mx = M[0] * mx + M[1] * my + M[2] * mz;
+        f.my = M[3] * mx + M[4] * my + M[5] * mz;
+        f.mz = M[6] * mx + M[7] * my + M[8] * mz;
+      }
       if (agg_.sign[p] > 0) r += f;
       else r -= f;
     }
@@ -135,7 +165,15 @@ void ResidualWorkspace::accumulate_viscous_to_cells(const Mesh& mesh) {
     const std::size_t e = agg_.offsets[static_cast<std::size_t>(c) + 1];
     Flux5& r = residual[static_cast<std::size_t>(c)];
     for (std::size_t p = b; p < e; ++p) {
-      const Flux5& f = face_flux_visc[static_cast<std::size_t>(agg_.faces[p])];
+      Flux5 f = face_flux_visc[static_cast<std::size_t>(agg_.faces[p])];
+      const int rid = agg_.rot_id[p];
+      if (rid > 0) {
+        const double* M = &agg_.rot_mats[9 * static_cast<std::size_t>(rid)];
+        const double mx = f.mx, my = f.my, mz = f.mz;
+        f.mx = M[0] * mx + M[1] * my + M[2] * mz;
+        f.my = M[3] * mx + M[4] * my + M[5] * mz;
+        f.mz = M[6] * mx + M[7] * my + M[8] * mz;
+      }
       if (agg_.sign[p] > 0) r -= f;
       else r += f;
     }

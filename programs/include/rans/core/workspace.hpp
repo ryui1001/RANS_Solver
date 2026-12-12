@@ -59,6 +59,8 @@ struct ResidualWorkspace {
     std::vector<std::size_t> offsets;
     std::vector<long long> faces;
     std::vector<signed char> sign;
+    std::vector<int> rot_id;
+    std::vector<double> rot_mats;
   };
   AggCache agg_;
   void ensure_agg_cache(const Mesh& mesh);

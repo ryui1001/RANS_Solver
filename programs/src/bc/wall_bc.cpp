@@ -283,7 +283,7 @@ void NoSlipWallBc::apply_viscous(const Mesh& mesh, const BoundaryPatch& patch,
     const double* cell_g[3] = {&grad_u[3 * c1], &grad_v[3 * c1], &grad_w[3 * c1]};
     const double q1_vel[3] = {q1.u, q1.v, q1.w};
     std::array<double, 3> uw = velocity_;
-    if (frame_.enabled()) {
+    if (frame_.enabled() && !stationary_in_inertial_) {
       double vg[3];
       frame_.frame_velocity(f.centroid, vg);
       uw[0] += vg[0];

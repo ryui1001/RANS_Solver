@@ -208,14 +208,26 @@ std::vector<LsStencil> build_ls_stencils(const Mesh& mesh) {
   const std::size_t nc = static_cast<std::size_t>(mesh.n_cells);
   std::vector<LsStencil> out(nc);
 
-  auto add_edge = [&](long long c, long long other, long long face_c, long long face_o) {
+  auto add_edge = [&](long long c, long long other, long long face_c, long long face_o,
+                      const double* rot_o_to_c) {
     std::array<double, 3> d{};
+    const std::size_t ic = 3 * static_cast<std::size_t>(c);
+    const std::size_t io = 3 * static_cast<std::size_t>(other);
+    const double ro[3] = {
+        mesh.cell_centroid[io + 0] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[0],
+        mesh.cell_centroid[io + 1] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[1],
+        mesh.cell_centroid[io + 2] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[2],
+    };
+    double ro_rot[3] = {ro[0], ro[1], ro[2]};
+    if (rot_o_to_c != nullptr) {
+      ro_rot[0] = rot_o_to_c[0] * ro[0] + rot_o_to_c[1] * ro[1] + rot_o_to_c[2] * ro[2];
+      ro_rot[1] = rot_o_to_c[3] * ro[0] + rot_o_to_c[4] * ro[1] + rot_o_to_c[5] * ro[2];
+      ro_rot[2] = rot_o_to_c[6] * ro[0] + rot_o_to_c[7] * ro[1] + rot_o_to_c[8] * ro[2];
+    }
     for (int k = 0; k < 3; ++k) {
-      const std::size_t ic = 3 * static_cast<std::size_t>(c) + static_cast<std::size_t>(k);
-      const std::size_t io = 3 * static_cast<std::size_t>(other) + static_cast<std::size_t>(k);
       d[static_cast<std::size_t>(k)] =
-          (mesh.faces[static_cast<std::size_t>(face_c)].centroid[k] - mesh.cell_centroid[ic]) +
-          (mesh.cell_centroid[io] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[k]);
+          (mesh.faces[static_cast<std::size_t>(face_c)].centroid[k] - mesh.cell_centroid[ic + static_cast<std::size_t>(k)]) +
+          ro_rot[k];
     }
     out[static_cast<std::size_t>(c)].neighbours.push_back(other);
     out[static_cast<std::size_t>(c)].offsets.push_back(d);
@@ -223,13 +235,23 @@ std::vector<LsStencil> build_ls_stencils(const Mesh& mesh) {
 
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    add_edge(f.owner, f.neighbour, fi, fi);
-    add_edge(f.neighbour, f.owner, fi, fi);
+    add_edge(f.owner, f.neighbour, fi, fi, nullptr);
+    add_edge(f.neighbour, f.owner, fi, fi, nullptr);
   }
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     if (pp.cell_a == pp.cell_b) continue;  // 同一セルの周期ペアは自己隣接なので除外
-    add_edge(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b);
-    add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a);
+    if (pp.is_rotational) {
+      const double rt[9] = {
+          pp.rot_a_to_b[0], pp.rot_a_to_b[3], pp.rot_a_to_b[6],
+          pp.rot_a_to_b[1], pp.rot_a_to_b[4], pp.rot_a_to_b[7],
+          pp.rot_a_to_b[2], pp.rot_a_to_b[5], pp.rot_a_to_b[8],
+      };
+      add_edge(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b, rt);
+      add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a, pp.rot_a_to_b);
+    } else {
+      add_edge(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b, nullptr);
+      add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a, nullptr);
+    }
   }
 
   for (std::size_t c = 0; c < nc; ++c) {
@@ -268,29 +290,74 @@ LsStencilCsr build_ls_stencils_csr(const Mesh& mesh) {
   const std::size_t nnz = csr.row_ptr[nc];
   csr.neighbours.resize(nnz);
   csr.dx.resize(3 * nnz);
+  csr.rot_id.assign(nnz, 0);
+  csr.rot_mats = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
   std::vector<std::size_t> cursor(csr.row_ptr.begin(), csr.row_ptr.begin() + nc);
 
-  auto add_edge = [&](long long c, long long other, long long face_c, long long face_o) {
+  auto register_rot = [&](const double M[9]) -> int {
+    const std::size_t n_mats = csr.rot_mats.size() / 9;
+    for (std::size_t id = 0; id < n_mats; ++id) {
+      bool same = true;
+      for (int k = 0; k < 9; ++k) {
+        if (std::fabs(csr.rot_mats[9 * id + static_cast<std::size_t>(k)] - M[k]) > 1e-12) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return static_cast<int>(id);
+    }
+    const int new_id = static_cast<int>(n_mats);
+    for (int k = 0; k < 9; ++k) csr.rot_mats.push_back(M[k]);
+    return new_id;
+  };
+
+  auto add_edge = [&](long long c, long long other, long long face_c, long long face_o,
+                      int rid) {
     const std::size_t pos = cursor[static_cast<std::size_t>(c)]++;
     csr.neighbours[pos] = other;
+    csr.rot_id[pos] = rid;
+    const std::size_t ic = 3 * static_cast<std::size_t>(c);
+    const std::size_t io = 3 * static_cast<std::size_t>(other);
+    const double ro[3] = {
+        mesh.cell_centroid[io + 0] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[0],
+        mesh.cell_centroid[io + 1] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[1],
+        mesh.cell_centroid[io + 2] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[2],
+    };
+    double ro_rot[3] = {ro[0], ro[1], ro[2]};
+    if (rid > 0) {
+      const double* M = &csr.rot_mats[9 * static_cast<std::size_t>(rid)];
+      ro_rot[0] = M[0] * ro[0] + M[1] * ro[1] + M[2] * ro[2];
+      ro_rot[1] = M[3] * ro[0] + M[4] * ro[1] + M[5] * ro[2];
+      ro_rot[2] = M[6] * ro[0] + M[7] * ro[1] + M[8] * ro[2];
+    }
     for (int k = 0; k < 3; ++k) {
-      const std::size_t ic = 3 * static_cast<std::size_t>(c) + static_cast<std::size_t>(k);
-      const std::size_t io = 3 * static_cast<std::size_t>(other) + static_cast<std::size_t>(k);
       csr.dx[3 * pos + static_cast<std::size_t>(k)] =
-          (mesh.faces[static_cast<std::size_t>(face_c)].centroid[k] - mesh.cell_centroid[ic]) +
-          (mesh.cell_centroid[io] - mesh.faces[static_cast<std::size_t>(face_o)].centroid[k]);
+          (mesh.faces[static_cast<std::size_t>(face_c)].centroid[k] - mesh.cell_centroid[ic + static_cast<std::size_t>(k)]) +
+          ro_rot[k];
     }
   };
 
   for (long long fi = 0; fi < mesh.n_interior_faces; ++fi) {
     const FaceGeom& f = mesh.faces[static_cast<std::size_t>(fi)];
-    add_edge(f.owner, f.neighbour, fi, fi);
-    add_edge(f.neighbour, f.owner, fi, fi);
+    add_edge(f.owner, f.neighbour, fi, fi, 0);
+    add_edge(f.neighbour, f.owner, fi, fi, 0);
   }
   for (const PeriodicPair& pp : mesh.periodic_pairs) {
     if (pp.cell_a == pp.cell_b) continue;
-    add_edge(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b);
-    add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a);
+    if (pp.is_rotational) {
+      const double rt[9] = {
+          pp.rot_a_to_b[0], pp.rot_a_to_b[3], pp.rot_a_to_b[6],
+          pp.rot_a_to_b[1], pp.rot_a_to_b[4], pp.rot_a_to_b[7],
+          pp.rot_a_to_b[2], pp.rot_a_to_b[5], pp.rot_a_to_b[8],
+      };
+      const int rid_b_to_a = register_rot(rt);
+      const int rid_a_to_b = register_rot(pp.rot_a_to_b);
+      add_edge(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b, rid_b_to_a);
+      add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a, rid_a_to_b);
+    } else {
+      add_edge(pp.cell_a, pp.cell_b, pp.face_a, pp.face_b, 0);
+      add_edge(pp.cell_b, pp.cell_a, pp.face_b, pp.face_a, 0);
+    }
   }
 
   csr.wdx.resize(3 * nnz);
@@ -391,37 +458,25 @@ bool solve_constrained_wlsq_qr(const double dx_b[3], double dq_b,
   const double g_n = dq_b / db_norm;
 
   // Orthonormal tangent basis [t1, t2] perpendicular to nc
-  double t1[3];
-  if (std::fabs(nc[2]) < 0.9) {
-    t1[0] = -nc[1]; t1[1] = nc[0]; t1[2] = 0.0;
-  } else {
-    t1[0] = 0.0; t1[1] = -nc[2]; t1[2] = nc[1];
-  }
+  double t1[3] = {0.0, 0.0, 0.0};
+  if (std::fabs(nc[2]) < 0.9) { t1[0] = -nc[1]; t1[1] = nc[0]; }
+  else { t1[1] = -nc[2]; t1[2] = nc[1]; }
   const double t1_len = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
   t1[0] /= t1_len; t1[1] /= t1_len; t1[2] /= t1_len;
-  const double t2[3] = {
-      nc[1] * t1[2] - nc[2] * t1[1],
-      nc[2] * t1[0] - nc[0] * t1[2],
-      nc[0] * t1[1] - nc[1] * t1[0],
-  };
-
+  const double t2[3] = {nc[1] * t1[2] - nc[2] * t1[1], nc[2] * t1[0] - nc[0] * t1[2],
+                        nc[0] * t1[1] - nc[1] * t1[0]};
   if (n_nb == 0) {
     for (int k = 0; k < 3; ++k) grad_out[k] = g_n * nc[k];
     return true;
   }
-
-  // Build weighted m x 2 tangential system A_t [gt1, gt2]^T = rhs
-  std::vector<double> at(n_nb * 2, 0.0);
-  std::vector<double> rhs(n_nb, 0.0);
+  std::vector<double> at(n_nb * 2, 0.0), rhs(n_nb, 0.0);
   for (std::size_t k = 0; k < n_nb; ++k) {
     const double* d = &nb_dx[3 * k];
     const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     const double w = (r > 1e-30) ? (1.0 / r) : 0.0;
     const double dn = d[0] * nc[0] + d[1] * nc[1] + d[2] * nc[2];
-    const double dt1 = d[0] * t1[0] + d[1] * t1[1] + d[2] * t1[2];
-    const double dt2 = d[0] * t2[0] + d[1] * t2[1] + d[2] * t2[2];
-    at[2 * k + 0] = w * dt1;
-    at[2 * k + 1] = w * dt2;
+    at[2 * k + 0] = w * (d[0] * t1[0] + d[1] * t1[1] + d[2] * t1[2]);
+    at[2 * k + 1] = w * (d[0] * t2[0] + d[1] * t2[1] + d[2] * t2[2]);
     rhs[k] = w * (nb_dq[k] - g_n * dn);
   }
 
@@ -454,37 +509,34 @@ bool solve_constrained_wlsq_qr(const double dx_b[3], double dq_b,
       for (std::size_t i = 0; i < n_nb; ++i) std::swap(at[2 * i + 0], at[2 * i + 1]);
     }
     const double nx = std::sqrt(best);
-    const double x0 = at[2 * static_cast<std::size_t>(j) + static_cast<std::size_t>(j)];
-    const double alpha = (x0 >= 0.0) ? -nx : nx;
+    const std::size_t jj = static_cast<std::size_t>(j);
+    const double alpha = (at[2 * jj + jj] >= 0.0) ? -nx : nx;
     double v2 = 0.0;
-    for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) {
-      v[i] = at[2 * i + static_cast<std::size_t>(j)] - (i == static_cast<std::size_t>(j) ? alpha : 0.0);
+    for (std::size_t i = jj; i < n_nb; ++i) {
+      v[i] = at[2 * i + jj] - (i == jj ? alpha : 0.0);
       v2 += v[i] * v[i];
     }
     const double beta = (v2 > 0.0) ? (2.0 / v2) : 0.0;
     for (int col = j; col < 2; ++col) {
       double dot = 0.0;
-      for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) dot += v[i] * at[2 * i + static_cast<std::size_t>(col)];
-      for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) at[2 * i + static_cast<std::size_t>(col)] -= beta * dot * v[i];
+      for (std::size_t i = jj; i < n_nb; ++i) dot += v[i] * at[2 * i + static_cast<std::size_t>(col)];
+      for (std::size_t i = jj; i < n_nb; ++i) at[2 * i + static_cast<std::size_t>(col)] -= beta * dot * v[i];
     }
     double rdot = 0.0;
-    for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) rdot += v[i] * rhs[i];
-    for (std::size_t i = static_cast<std::size_t>(j); i < n_nb; ++i) rhs[i] -= beta * rdot * v[i];
-    at[2 * static_cast<std::size_t>(j) + static_cast<std::size_t>(j)] = alpha;
+    for (std::size_t i = jj; i < n_nb; ++i) rdot += v[i] * rhs[i];
+    for (std::size_t i = jj; i < n_nb; ++i) rhs[i] -= beta * rdot * v[i];
+    at[2 * jj + jj] = alpha;
     ++rank;
   }
-
-  double gt[2] = {0.0, 0.0};
-  double z[2] = {0.0, 0.0};
+  double gt[2] = {0.0, 0.0}, z[2] = {0.0, 0.0};
   for (int i = rank - 1; i >= 0; --i) {
-    double val = rhs[static_cast<std::size_t>(i)];
-    for (int j = i + 1; j < rank; ++j) val -= at[2 * static_cast<std::size_t>(i) + static_cast<std::size_t>(j)] * z[j];
-    z[i] = val / at[2 * static_cast<std::size_t>(i) + static_cast<std::size_t>(i)];
+    const std::size_t ii = static_cast<std::size_t>(i);
+    double val = rhs[ii];
+    for (int j = i + 1; j < rank; ++j) val -= at[2 * ii + static_cast<std::size_t>(j)] * z[j];
+    z[i] = val / at[2 * ii + ii];
   }
   for (int i = 0; i < rank; ++i) gt[perm[i]] = z[i];
-  for (int k = 0; k < 3; ++k) {
-    grad_out[k] = g_n * nc[k] + gt[0] * t1[k] + gt[1] * t2[k];
-  }
+  for (int k = 0; k < 3; ++k) grad_out[k] = g_n * nc[k] + gt[0] * t1[k] + gt[1] * t2[k];
   return true;
 }
 

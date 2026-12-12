@@ -12,6 +12,7 @@
 // ③ 対応する設計書セクション (Design Reference):
 //    - docs/cuda_backend_design.md §2, §3, §5
 // ============================================================================
+#include "rans/core/rotating_frame.hpp"
 #include "rans/cuda/device_mesh.hpp"
 
 namespace rans::cuda {
@@ -29,6 +30,7 @@ struct TurbTransportConfig {
   bool sst_use_log_omega = true;
   double gamma = 1.4;
   double R = 287.058;
+  RotatingFrame mrf{};
 };
 
 class CudaTurbTransport {

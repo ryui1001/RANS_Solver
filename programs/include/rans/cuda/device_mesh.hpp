@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "rans/bc/farfield_bc.hpp"
@@ -58,6 +59,13 @@ struct BoundaryPatchDesc {
   double wall_u = 0.0;
   double wall_v = 0.0;
   double wall_w = 0.0;
+  // When true in a rotating MRF zone, wall velocity is fixed in the inertial frame (e.g. casing shroud).
+  bool stationary_in_inertial = false;
+};
+
+struct BoundaryPatchSlice {
+  int offset = 0;
+  int count = 0;
 };
 
 struct DeviceMesh {
@@ -97,6 +105,8 @@ struct DeviceMesh {
   double* d_per_sepx = nullptr;
   double* d_per_sepy = nullptr;
   double* d_per_sepz = nullptr;
+  double* d_per_rot = nullptr;    // 9 * n_periodic_pairs (row-major rot_a_to_b)
+  int* d_per_is_rot = nullptr;    // n_periodic_pairs (0=translational, 1=rotational)
 
   // Cell -> Face CSR for race-free deterministic residual aggregation
   int* d_cf_ptr = nullptr;     // n_cells + 1
@@ -110,6 +120,8 @@ struct DeviceMesh {
   double* d_ls_w = nullptr;     // 3 * nnz_ls (Householder-QR direct weights for Viscous)
   double* d_ls_inv = nullptr;   // 9 * n_cells (3x3 pseudoinverse for MUSCL)
   int* d_ls_rank = nullptr;     // n_cells
+  int* d_ls_rot_id = nullptr;   // nnz_ls (rotational transform index into d_ls_rot_mats)
+  double* d_ls_rot_mats = nullptr;  // 9 * n_rot (index 0 = identity)
 
   // Boundary normal gradient extrapolation corrections (for MUSCL)
   int* d_bgc_own = nullptr;
@@ -123,6 +135,7 @@ struct DeviceMesh {
   // Venkatakrishnan limiter CSR
   int* d_lim_g_ptr = nullptr;   // n_cells + 1
   int* d_lim_g_nb = nullptr;    // nnz_g
+  int* d_lim_g_rot_id = nullptr; // nnz_g (rotational transform index into d_ls_rot_mats)
   int* d_lim_l_ptr = nullptr;   // n_cells + 1
   double* d_lim_rx = nullptr;   // nnz_l
   double* d_lim_ry = nullptr;   // nnz_l
@@ -140,6 +153,7 @@ struct DeviceMesh {
   double* d_bf_u = nullptr;     // freestream u or wall_u
   double* d_bf_v = nullptr;
   double* d_bf_w = nullptr;
+  double* d_bf_mrf_scale = nullptr;  // 1.0 rotating with MRF, 0.0 stationary in inertial frame
 
   // Optional wall distance & turbulence scalar BCs (aligned with d_bf_face)
   double* d_wall_dist = nullptr;       // n_cells (nullptr if laminar)
@@ -155,6 +169,7 @@ struct DeviceMesh {
   int max_line_len = 0;
   int n_line_colors = 0;
   std::vector<int> h_color_ptr;  // host copy of color_ptr for kernel launch sizing
+  std::unordered_map<std::string, BoundaryPatchSlice> h_patch_slices;
   int* d_line_ptr = nullptr;     // n_lines + 1
   int* d_line_cells = nullptr;   // n_cells
   int* d_color_lines = nullptr;  // n_lines (sorted by descending line length within each color)
@@ -182,6 +197,13 @@ struct DeviceMesh {
                            const WallDistanceField* wall_dist = nullptr,
                            const std::vector<TurbPatchDesc>& turb_bc0 = {},
                            const std::vector<TurbPatchDesc>& turb_bc1 = {});
+  // Update a contiguous slice [offset, offset+count) of flattened boundary face parameters
+  // on the device (used by multi-zone mixing-plane coupling). Any null pointer is skipped.
+  void update_boundary_face_values(int offset, int count,
+                                   const double* p, const double* T,
+                                   const double* u, const double* v, const double* w,
+                                   const double* turb0_param = nullptr,
+                                   const double* turb1_param = nullptr) const;
   void release() noexcept;
 };
 

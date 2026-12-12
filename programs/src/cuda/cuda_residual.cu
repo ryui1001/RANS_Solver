@@ -285,6 +285,8 @@ __global__ void k_update_eff_visc(int nc, double cp_over_pr,
 
 __global__ void k_compute_gradients(int nc, const int* __restrict__ ls_ptr,
                                     const int* __restrict__ ls_nb,
+                                    const int* __restrict__ ls_rot_id,
+                                    const double* __restrict__ ls_rot_mats,
                                     const double* __restrict__ ls_wdx,
                                     const double* __restrict__ ls_w,
                                     const double* __restrict__ ls_inv,
@@ -317,10 +319,21 @@ __global__ void k_compute_gradients(int nc, const int* __restrict__ ls_ptr,
   double gv[4][3] = {{0}};
   for (int p = pb; p < pe; ++p) {
     const int nb = ls_nb[p];
+    double un = prim[1 * nc + nb];
+    double vn = prim[2 * nc + nb];
+    double wn = prim[3 * nc + nb];
+    const int rid = ls_rot_id[p];
+    if (rid > 0) {
+      const double* M = &ls_rot_mats[9 * rid];
+      const double u0 = un, v0 = vn, w0 = wn;
+      un = M[0] * u0 + M[1] * v0 + M[2] * w0;
+      vn = M[3] * u0 + M[4] * v0 + M[5] * w0;
+      wn = M[6] * u0 + M[7] * v0 + M[8] * w0;
+    }
     const double d0 = prim[0 * nc + nb] - q0;
-    const double d1 = prim[1 * nc + nb] - q1;
-    const double d2 = prim[2 * nc + nb] - q2;
-    const double d3 = prim[3 * nc + nb] - q3;
+    const double d1 = un - q1;
+    const double d2 = vn - q2;
+    const double d3 = wn - q3;
     const double d4 = prim[4 * nc + nb] - q4;
     const double d5 = prim[5 * nc + nb] - q5;
     if (need_muscl) {
@@ -445,6 +458,8 @@ __global__ void k_vk_limiter(int nc, int lim_kind, double vk_k, bool scale_inv,
                              double inv_total_vol,
                              const double* __restrict__ q_scale2,
                              const int* __restrict__ g_ptr, const int* __restrict__ g_nb,
+                             const int* __restrict__ g_rot_id,
+                             const double* __restrict__ rot_mats,
                              const int* __restrict__ l_ptr,
                              const double* __restrict__ rx, const double* __restrict__ ry,
                              const double* __restrict__ rz,
@@ -463,15 +478,32 @@ __global__ void k_vk_limiter(int nc, int lim_kind, double vk_k, bool scale_inv,
   const double eps3_dimless = eps3 * inv_total_vol;
   const int gb = g_ptr[c], ge = g_ptr[c + 1];
   const int lb = l_ptr[c], le = l_ptr[c + 1];
+  double qmin[5], qmax[5], qc_v[5];
+  for (int m = 0; m < 5; ++m) {
+    qc_v[m] = prim[m * nc + c];
+    qmin[m] = qc_v[m];
+    qmax[m] = qc_v[m];
+  }
+  for (int e = gb; e < ge; ++e) {
+    const int nb = g_nb[e];
+    double vn[5] = {prim[0 * nc + nb], prim[1 * nc + nb], prim[2 * nc + nb],
+                    prim[3 * nc + nb], prim[4 * nc + nb]};
+    const int rid = g_rot_id[e];
+    if (rid > 0) {
+      const double* M = &rot_mats[9 * rid];
+      const double u0 = vn[1], v0 = vn[2], w0 = vn[3];
+      vn[1] = M[0] * u0 + M[1] * v0 + M[2] * w0;
+      vn[2] = M[3] * u0 + M[4] * v0 + M[5] * w0;
+      vn[3] = M[6] * u0 + M[7] * v0 + M[8] * w0;
+    }
+    for (int m = 0; m < 5; ++m) {
+      qmin[m] = fmin(qmin[m], vn[m]);
+      qmax[m] = fmax(qmax[m], vn[m]);
+    }
+  }
   for (int m = 0; m < 5; ++m) {
     const double eps3_m = scale_inv ? (eps3_dimless * q_scale2[m]) : eps3;
-    const double qc = prim[m * nc + c];
-    double qmin = qc, qmax = qc;
-    for (int e = gb; e < ge; ++e) {
-      const double qn = prim[m * nc + g_nb[e]];
-      qmin = fmin(qmin, qn);
-      qmax = fmax(qmax, qn);
-    }
+    const double qc = qc_v[m];
     const double gx = grad_muscl[(3 * m + 0) * nc + c];
     const double gy = grad_muscl[(3 * m + 1) * nc + c];
     const double gz = grad_muscl[(3 * m + 2) * nc + c];
@@ -479,7 +511,7 @@ __global__ void k_vk_limiter(int nc, int lim_kind, double vk_k, bool scale_inv,
     for (int e = lb; e < le; ++e) {
       const double df = gx * rx[e] + gy * ry[e] + gz * rz[e];
       if (df == 0.0 || !isfinite(df)) continue;
-      const double dext = (df > 0.0) ? (qmax - qc) : (qmin - qc);
+      const double dext = (df > 0.0) ? (qmax[m] - qc) : (qmin[m] - qc);
       const double r = dext / df;
       double val = 1.0;
       if (vk_k == 0.0) {
@@ -593,6 +625,8 @@ __global__ void k_periodic_faces(int n_per, int nc, int nf_tot, double gamma, do
                                  double r0x, double r0y, double r0z,
                                  const int* __restrict__ p_fa, const int* __restrict__ p_fb,
                                  const int* __restrict__ p_ca, const int* __restrict__ p_cb,
+                                 const double* __restrict__ p_rot,
+                                 const int* __restrict__ p_is_rot,
                                  const double* __restrict__ f_nx, const double* __restrict__ f_ny,
                                  const double* __restrict__ f_nz, const double* __restrict__ f_area,
                                  const double* __restrict__ f_fx, const double* __restrict__ f_fy,
@@ -610,28 +644,50 @@ __global__ void k_periodic_faces(int n_per, int nc, int nf_tot, double gamma, do
   const int pi = blockIdx.x * blockDim.x + threadIdx.x;
   if (pi >= n_per) return;
   const int fa = p_fa[pi], fb = p_fb[pi], a = p_ca[pi], b = p_cb[pi];
+  const bool is_rot = (p_is_rot[pi] != 0);
+  const double* R = &p_rot[9 * pi];
   const double nx = f_nx[fa], ny = f_ny[fa], nz = f_nz[fa], area = f_area[fa];
+
+  const double ua = prim[1 * nc + a], va = prim[2 * nc + a], wa = prim[3 * nc + a];
+  const double ub = prim[1 * nc + b], vb = prim[2 * nc + b], wb = prim[3 * nc + b];
+  double ub_a = ub, vb_a = vb, wb_a = wb;
+  double ua_b = ua, va_b = va, wa_b = wa;
+  if (is_rot) {
+    ub_a = R[0] * ub + R[3] * vb + R[6] * wb;
+    vb_a = R[1] * ub + R[4] * vb + R[7] * wb;
+    wb_a = R[2] * ub + R[5] * vb + R[8] * wb;
+    ua_b = R[0] * ua + R[1] * va + R[2] * wa;
+    va_b = R[3] * ua + R[4] * va + R[5] * wa;
+    wa_b = R[6] * ua + R[7] * va + R[8] * wa;
+  }
 
   double wL[5], wR[5];
   if (first_order) {
-    for (int m = 0; m < 5; ++m) {
-      wL[m] = prim[m * nc + a];
-      wR[m] = prim[m * nc + b];
-    }
+    wL[0] = prim[0 * nc + a]; wL[1] = ua;   wL[2] = va;   wL[3] = wa;   wL[4] = prim[4 * nc + a];
+    wR[0] = prim[0 * nc + b]; wR[1] = ub_a; wR[2] = vb_a; wR[3] = wb_a; wR[4] = prim[4 * nc + b];
   } else {
     const double omk = 1.0 - kappa, hk = 0.5 * kappa;
     const double rLx = f_fx[fa] - cx[a], rLy = f_fy[fa] - cy[a], rLz = f_fz[fa] - cz[a];
     const double rRx = f_fx[fb] - cx[b], rRy = f_fy[fb] - cy[b], rRz = f_fz[fb] - cz[b];
+    const double qa_v[5] = {prim[0 * nc + a], ua, va, wa, prim[4 * nc + a]};
+    const double qb_v[5] = {prim[0 * nc + b], ub, vb, wb, prim[4 * nc + b]};
+    const double qb_at_a[5] = {qb_v[0], ub_a, vb_a, wb_a, qb_v[4]};
+    const double qa_at_b[5] = {qa_v[0], ua_b, va_b, wa_b, qa_v[4]};
     for (int m = 0; m < 5; ++m) {
-      const double qa = prim[m * nc + a], qb = prim[m * nc + b];
       const double gL = grad_muscl[(3 * m + 0) * nc + a] * rLx +
                         grad_muscl[(3 * m + 1) * nc + a] * rLy +
                         grad_muscl[(3 * m + 2) * nc + a] * rLz;
       const double gR = grad_muscl[(3 * m + 0) * nc + b] * rRx +
                         grad_muscl[(3 * m + 1) * nc + b] * rRy +
                         grad_muscl[(3 * m + 2) * nc + b] * rRz;
-      wL[m] = qa + phi[m * nc + a] * (omk * gL + hk * (qb - qa));
-      wR[m] = qb + phi[m * nc + b] * (omk * gR + hk * (qa - qb));
+      wL[m] = qa_v[m] + phi[m * nc + a] * (omk * gL + hk * (qb_at_a[m] - qa_v[m]));
+      wR[m] = qb_v[m] + phi[m * nc + b] * (omk * gR + hk * (qa_at_b[m] - qb_v[m]));
+    }
+    if (is_rot) {
+      const double u0 = wR[1], v0 = wR[2], w0 = wR[3];
+      wR[1] = R[0] * u0 + R[3] * v0 + R[6] * w0;
+      wR[2] = R[1] * u0 + R[4] * v0 + R[7] * w0;
+      wR[3] = R[2] * u0 + R[5] * v0 + R[8] * w0;
     }
   }
   double vgx, vgy, vgz;
@@ -639,26 +695,53 @@ __global__ void k_periodic_faces(int n_per, int nc, int nf_tot, double gamma, do
   double finv[5], sr = 0.0;
   slau_flux_d(gamma, flux_kind, wL[0], wL[1], wL[2], wL[3], wL[4],
               wR[0], wR[1], wR[2], wR[3], wR[4], nx, ny, nz, area, vgx, vgy, vgz, finv, sr);
-  if (enable_visc) {
-    const double ex = (f_fx[fa] - cx[a]) + (cx[b] - f_fx[fb]);
-    const double ey = (f_fy[fa] - cy[a]) + (cy[b] - f_fy[fb]);
-    const double ez = (f_fz[fa] - cz[a]) + (cz[b] - f_fz[fb]);
+  if (enable_visc && a != b) {
+    const double rbx = cx[b] - f_fx[fb], rby = cy[b] - f_fy[fb], rbz = cz[b] - f_fz[fb];
+    double rbx_a = rbx, rby_a = rby, rbz_a = rbz;
+    double gub[3] = {grad_visc[0 * nc + b], grad_visc[1 * nc + b], grad_visc[2 * nc + b]};
+    double gvb[3] = {grad_visc[3 * nc + b], grad_visc[4 * nc + b], grad_visc[5 * nc + b]};
+    double gwb[3] = {grad_visc[6 * nc + b], grad_visc[7 * nc + b], grad_visc[8 * nc + b]};
+    double gTb[3] = {grad_visc[9 * nc + b], grad_visc[10 * nc + b], grad_visc[11 * nc + b]};
+    if (is_rot) {
+      rbx_a = R[0] * rbx + R[3] * rby + R[6] * rbz;
+      rby_a = R[1] * rbx + R[4] * rby + R[7] * rbz;
+      rbz_a = R[2] * rbx + R[5] * rby + R[8] * rbz;
+      const double gT0 = gTb[0], gT1 = gTb[1], gT2 = gTb[2];
+      gTb[0] = R[0] * gT0 + R[3] * gT1 + R[6] * gT2;
+      gTb[1] = R[1] * gT0 + R[4] * gT1 + R[7] * gT2;
+      gTb[2] = R[2] * gT0 + R[5] * gT1 + R[8] * gT2;
+      const double Gb[3][3] = {{gub[0], gub[1], gub[2]},
+                               {gvb[0], gvb[1], gvb[2]},
+                               {gwb[0], gwb[1], gwb[2]}};
+      double T[3][3];
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          T[i][j] = Gb[i][0] * R[0 * 3 + j] + Gb[i][1] * R[1 * 3 + j] + Gb[i][2] * R[2 * 3 + j];
+      for (int j = 0; j < 3; ++j) {
+        gub[j] = R[0] * T[0][j] + R[3] * T[1][j] + R[6] * T[2][j];
+        gvb[j] = R[1] * T[0][j] + R[4] * T[1][j] + R[7] * T[2][j];
+        gwb[j] = R[2] * T[0][j] + R[5] * T[1][j] + R[8] * T[2][j];
+      }
+    }
+    const double ex = (f_fx[fa] - cx[a]) + rbx_a;
+    const double ey = (f_fy[fa] - cy[a]) + rby_a;
+    const double ez = (f_fz[fa] - cz[a]) + rbz_a;
     double gu[3], gv[3], gw[3], gT[3];
     alpha_damping_grad_d(grad_visc[0 * nc + a], grad_visc[1 * nc + a], grad_visc[2 * nc + a],
-                         grad_visc[0 * nc + b], grad_visc[1 * nc + b], grad_visc[2 * nc + b],
-                         prim[1 * nc + a], prim[1 * nc + b], ex, ey, ez, nx, ny, nz, gu[0], gu[1], gu[2]);
+                         gub[0], gub[1], gub[2],
+                         ua, ub_a, ex, ey, ez, nx, ny, nz, gu[0], gu[1], gu[2]);
     alpha_damping_grad_d(grad_visc[3 * nc + a], grad_visc[4 * nc + a], grad_visc[5 * nc + a],
-                         grad_visc[3 * nc + b], grad_visc[4 * nc + b], grad_visc[5 * nc + b],
-                         prim[2 * nc + a], prim[2 * nc + b], ex, ey, ez, nx, ny, nz, gv[0], gv[1], gv[2]);
+                         gvb[0], gvb[1], gvb[2],
+                         va, vb_a, ex, ey, ez, nx, ny, nz, gv[0], gv[1], gv[2]);
     alpha_damping_grad_d(grad_visc[6 * nc + a], grad_visc[7 * nc + a], grad_visc[8 * nc + a],
-                         grad_visc[6 * nc + b], grad_visc[7 * nc + b], grad_visc[8 * nc + b],
-                         prim[3 * nc + a], prim[3 * nc + b], ex, ey, ez, nx, ny, nz, gw[0], gw[1], gw[2]);
+                         gwb[0], gwb[1], gwb[2],
+                         wa, wb_a, ex, ey, ez, nx, ny, nz, gw[0], gw[1], gw[2]);
     alpha_damping_grad_d(grad_visc[9 * nc + a], grad_visc[10 * nc + a], grad_visc[11 * nc + a],
-                         grad_visc[9 * nc + b], grad_visc[10 * nc + b], grad_visc[11 * nc + b],
+                         gTb[0], gTb[1], gTb[2],
                          prim[5 * nc + a], prim[5 * nc + b], ex, ey, ez, nx, ny, nz, gT[0], gT[1], gT[2]);
-    const double uf = 0.5 * (prim[1 * nc + a] + prim[1 * nc + b]);
-    const double vf = 0.5 * (prim[2 * nc + a] + prim[2 * nc + b]);
-    const double wf = 0.5 * (prim[3 * nc + a] + prim[3 * nc + b]);
+    const double uf = 0.5 * (ua + ub_a);
+    const double vf = 0.5 * (va + vb_a);
+    const double wf = 0.5 * (wa + wb_a);
     const double muf = 0.5 * (mu_eff[a] + mu_eff[b]);
     const double kaf = 0.5 * (kappa_eff[a] + kappa_eff[b]);
     double fv[5];
@@ -669,6 +752,17 @@ __global__ void k_periodic_faces(int n_per, int nc, int nf_tot, double gamma, do
     sr += 2.0 * nueff * area / (f_do[fa] + f_do[fb]);
   }
   for (int m = 0; m < 5; ++m) face_flux[m * nf_tot + fa] = finv[m];
+  face_flux[0 * nf_tot + fb] = -finv[0];
+  if (is_rot) {
+    face_flux[1 * nf_tot + fb] = -(R[0] * finv[1] + R[1] * finv[2] + R[2] * finv[3]);
+    face_flux[2 * nf_tot + fb] = -(R[3] * finv[1] + R[4] * finv[2] + R[5] * finv[3]);
+    face_flux[3 * nf_tot + fb] = -(R[6] * finv[1] + R[7] * finv[2] + R[8] * finv[3]);
+  } else {
+    face_flux[1 * nf_tot + fb] = -finv[1];
+    face_flux[2 * nf_tot + fb] = -finv[2];
+    face_flux[3 * nf_tot + fb] = -finv[3];
+  }
+  face_flux[4 * nf_tot + fb] = -finv[4];
   face_sr[fa] = sr;
   face_sr[fb] = sr;
 }
@@ -683,6 +777,7 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
                                  const double* __restrict__ bf_p, const double* __restrict__ bf_T,
                                  const double* __restrict__ bf_u, const double* __restrict__ bf_v,
                                  const double* __restrict__ bf_w,
+                                 const double* __restrict__ bf_mrf_scale,
                                  const int* __restrict__ f_own,
                                  const double* __restrict__ f_nx, const double* __restrict__ f_ny,
                                  const double* __restrict__ f_nz, const double* __restrict__ f_area,
@@ -727,7 +822,8 @@ __global__ void k_boundary_faces(int n_bf, int nc, int nf_tot, double gamma, dou
     const double wn = (u * nx + v * ny + w * nz) - vgn;
     sr = (fabs(wn) + a) * area;
     if (enable_visc) {
-      const double uw = bf_u[k] + vgx, vw = bf_v[k] + vgy, ww = bf_w[k] + vgz;
+      const double ms = bf_mrf_scale[k];
+      const double uw = bf_u[k] + ms * vgx, vw = bf_v[k] + ms * vgy, ww = bf_w[k] + ms * vgz;
       const int c2 = bf_c2[k], c3 = bf_c3[k];
       const double d2 = bf_d2[k], d3 = bf_d3[k];
       double dudn, dvdn, dwdn;
@@ -1076,7 +1172,8 @@ void CudaResidualEvaluator::prepare_primitives_and_gradients(const double* d_U_s
   const bool need_visc = cfg_.enable_viscous || force_visc_grad;
   if (need_muscl || need_visc) {
     k_compute_gradients<<<grid_for(nc), kBlock>>>(
-        nc, dmesh_.d_ls_ptr, dmesh_.d_ls_nb, dmesh_.d_ls_wdx, dmesh_.d_ls_w, dmesh_.d_ls_inv,
+        nc, dmesh_.d_ls_ptr, dmesh_.d_ls_nb, dmesh_.d_ls_rot_id, dmesh_.d_ls_rot_mats,
+        dmesh_.d_ls_wdx, dmesh_.d_ls_w, dmesh_.d_ls_inv,
         dmesh_.d_ls_rank, d_prim_, d_grad_muscl_, d_grad_visc_, need_muscl, need_visc);
   }
 }
@@ -1110,7 +1207,8 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
     }
     k_vk_limiter<<<grid_for(nc), kBlock>>>(
         nc, static_cast<int>(cfg_.limiter), cfg_.vk_k, use_si, inv_total_vol_, d_vk_scale2_,
-        dmesh_.d_lim_g_ptr, dmesh_.d_lim_g_nb, dmesh_.d_lim_l_ptr,
+        dmesh_.d_lim_g_ptr, dmesh_.d_lim_g_nb, dmesh_.d_lim_g_rot_id, dmesh_.d_ls_rot_mats,
+        dmesh_.d_lim_l_ptr,
         dmesh_.d_lim_rx, dmesh_.d_lim_ry, dmesh_.d_lim_rz, dmesh_.d_cell_vol,
         d_prim_, d_grad_muscl_, d_phi_);
   }
@@ -1134,7 +1232,8 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
         dmesh_.n_periodic_pairs, nc, nf_tot, cfg_.gamma, cv, static_cast<int>(cfg_.flux),
         cfg_.first_order, cfg_.muscl_kappa, cfg_.enable_viscous, mrf_on, ox, oy, oz, r0x, r0y, r0z,
         dmesh_.d_per_face_a,
-        dmesh_.d_per_face_b, dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_face_nx,
+        dmesh_.d_per_face_b, dmesh_.d_per_cell_a, dmesh_.d_per_cell_b,
+        dmesh_.d_per_rot, dmesh_.d_per_is_rot, dmesh_.d_face_nx,
         dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy,
         dmesh_.d_face_fz, dmesh_.d_face_d_owner, dmesh_.d_cell_cx, dmesh_.d_cell_cy,
         dmesh_.d_cell_cz, d_prim_, d_grad_muscl_, d_phi_, d_grad_visc_, d_mu_eff_, d_kappa_eff_,
@@ -1146,7 +1245,7 @@ void CudaResidualEvaluator::finish_residual_on_device(double* d_R_soa, bool comp
         cfg_.enable_viscous, mrf_on, ox, oy, oz, r0x, r0y, r0z,
         dmesh_.d_bf_face, dmesh_.d_bf_kind, dmesh_.d_bf_c2, dmesh_.d_bf_c3,
         dmesh_.d_bf_d2, dmesh_.d_bf_d3, dmesh_.d_bf_p, dmesh_.d_bf_T, dmesh_.d_bf_u,
-        dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_face_owner, dmesh_.d_face_nx, dmesh_.d_face_ny,
+        dmesh_.d_bf_v, dmesh_.d_bf_w, dmesh_.d_bf_mrf_scale, dmesh_.d_face_owner, dmesh_.d_face_nx, dmesh_.d_face_ny,
         dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
         dmesh_.d_face_d_owner, d_prim_, d_grad_visc_,
         d_mu_eff_, d_kappa_eff_, d_face_flux_, d_face_sr_);

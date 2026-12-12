@@ -76,6 +76,8 @@ class NoSlipWallBc final : public BoundaryCondition {
     frame_ = frame;
   }
   const RotatingFrame& rotating_frame() const noexcept { return frame_; }
+  void set_stationary_in_inertial(bool stationary) noexcept { stationary_in_inertial_ = stationary; }
+  bool stationary_in_inertial() const noexcept { return stationary_in_inertial_; }
 
   void apply_inviscid(const Mesh& mesh, const BoundaryPatch& patch,
                       const IdealGas& gas, const InviscidFlux& flux,
@@ -106,6 +108,7 @@ class NoSlipWallBc final : public BoundaryCondition {
   WallThermal thermal_;
   std::array<double, 3> velocity_;
   RotatingFrame frame_{};
+  bool stationary_in_inertial_ = false;
   mutable std::vector<CachedPatchStencils> stencil_cache_;
 };
 

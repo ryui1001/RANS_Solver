@@ -169,6 +169,16 @@ int run_cgns_rans_cli(int argc, char** argv) {
               << " pairs=" << st.n_pairs << " max_centroid_err=" << st.max_centroid_err
               << " max_area_err=" << st.max_rel_area_err << " min_ndot=" << st.min_normal_dot << "\n";
   }
+  for (const PeriodicRotSpec& pr : o.periodic_rots) {
+    const double rad = pr.angle_deg * (3.14159265358979323846 / 180.0);
+    const PeriodicPairingStats st = attach_periodic_rotation(
+        mesh, pr.patch_a, pr.patch_b, pr.origin, pr.axis, rad);
+    std::cerr << "cgns_rans_main: periodic-rot " << pr.patch_a << " <-> " << pr.patch_b
+              << " deg=" << pr.angle_deg << " pairs=" << st.n_pairs
+              << " max_centroid_err=" << st.max_centroid_err
+              << " max_area_err=" << st.max_rel_area_err << " min_ndot=" << st.min_normal_dot
+              << "\n";
+  }
   mesh.validate();
 
   double t_inf = o.t_inf;
@@ -261,7 +271,12 @@ int run_cgns_rans_cli(int argc, char** argv) {
         gpu_tbc1.push_back({p.name, cuda::TurbBcKind::InletFixed, std::log(w_inf)});
       }
     }
-    gpu_bcs.push_back({p.name, bk, fs, p_back, wall_T, 0.0, 0.0, 0.0});
+    cuda::BoundaryPatchDesc bdesc{p.name, bk, fs, p_back, wall_T, 0.0, 0.0, 0.0};
+    if (std::find(o.stationary_walls.begin(), o.stationary_walls.end(), p.name) !=
+        o.stationary_walls.end()) {
+      bdesc.stationary_in_inertial = true;
+    }
+    gpu_bcs.push_back(bdesc);
   }
 
   WallDistance wd({.wall_patch_names = wall_patches, .n_candidate_faces = 12});
@@ -338,6 +353,7 @@ int run_cgns_rans_cli(int argc, char** argv) {
     tcfg.sst_use_log_omega = true;
     tcfg.gamma = gas.gamma();
     tcfg.R = gas.R();
+    tcfg.mrf = rcfg.mrf;
     gturb = std::make_unique<cuda::CudaTurbTransport>(dm, tcfg);
   }
 
@@ -486,15 +502,10 @@ int run_cgns_rans_cli(int argc, char** argv) {
   }
 
   if (!o.out_vtu.empty()) {
-    const VtuFieldInputs vin{.mesh = &mesh,
-                             .gas = &gas,
-                             .states = &states,
+    const VtuFieldInputs vin{.mesh = &mesh, .gas = &gas, .states = &states,
                              .turb = turb.n_scalars() > 0 ? &turb : nullptr,
                              .wall = wall_patches.empty() ? nullptr : &wf,
-                             .mu_mol = mu_mol,
-                             .mu_t = mu_t,
-                             .p_inf = p_inf,
-                             .q_inf = q_inf};
+                             .mu_mol = mu_mol, .mu_t = mu_t, .p_inf = p_inf, .q_inf = q_inf};
     if (is_cgns) write_cgns_vtu(o.mesh_path, o.out_vtu, vin);
     else write_centroid_vtu(o.out_vtu, vin);
   }

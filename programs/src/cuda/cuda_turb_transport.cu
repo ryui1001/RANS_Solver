@@ -92,6 +92,15 @@ __device__ inline double d_clamp(double x, double lo, double hi) {
   return x < lo ? lo : (x > hi ? hi : x);
 }
 
+__device__ inline void mrf_vel_t(double ox, double oy, double oz, double r0x, double r0y,
+                                 double r0z, double x, double y, double z, double& vgx,
+                                 double& vgy, double& vgz) {
+  const double rx = x - r0x, ry = y - r0y, rz = z - r0z;
+  vgx = oy * rz - oz * ry;
+  vgy = oz * rx - ox * rz;
+  vgz = ox * ry - oy * rx;
+}
+
 __device__ inline double vorticity_mag_3d(const double gu[3], const double gv[3],
                                           const double gw[3]) {
   const double wx = gw[1] - gv[2];
@@ -400,20 +409,32 @@ __global__ void k_sa_interior_faces(int n_int, int nc, bool sa_neg,
                                     const double* __restrict__ f_ny,
                                     const double* __restrict__ f_nz,
                                     const double* __restrict__ f_area,
+                                    const double* __restrict__ f_fx,
+                                    const double* __restrict__ f_fy,
+                                    const double* __restrict__ f_fz,
                                     const double* __restrict__ f_do,
                                     const double* __restrict__ f_dn,
                                     const double* __restrict__ prim,
                                     const double* __restrict__ mu_mol,
                                     const double* __restrict__ phi,
+                                    int mrf_en, double ox, double oy, double oz,
+                                    double r0x, double r0y, double r0z,
                                     double* __restrict__ face_flux) {
   const int f = blockIdx.x * blockDim.x + threadIdx.x;
   if (f >= n_int) return;
   const int o = f_owner[f];
   const int n = f_nb[f];
 
-  const double uf = 0.5 * (prim[1 * nc + o] + prim[1 * nc + n]);
-  const double vf = 0.5 * (prim[2 * nc + o] + prim[2 * nc + n]);
-  const double wf = 0.5 * (prim[3 * nc + o] + prim[3 * nc + n]);
+  double uf = 0.5 * (prim[1 * nc + o] + prim[1 * nc + n]);
+  double vf = 0.5 * (prim[2 * nc + o] + prim[2 * nc + n]);
+  double wf = 0.5 * (prim[3 * nc + o] + prim[3 * nc + n]);
+  if (mrf_en) {
+    double vgx, vgy, vgz;
+    mrf_vel_t(ox, oy, oz, r0x, r0y, r0z, f_fx[f], f_fy[f], f_fz[f], vgx, vgy, vgz);
+    uf -= vgx;
+    vf -= vgy;
+    wf -= vgz;
+  }
   const double area = f_area[f];
   const double mdot = (uf * f_nx[f] + vf * f_ny[f] + wf * f_nz[f]) * area;
 
@@ -437,14 +458,21 @@ __global__ void k_sa_periodic_faces(int n_per, int nc, bool sa_neg,
                                     const int* __restrict__ per_fb,
                                     const int* __restrict__ per_ca,
                                     const int* __restrict__ per_cb,
+                                    const double* __restrict__ per_rot,
+                                    const int* __restrict__ per_is_rot,
                                     const double* __restrict__ f_nx,
                                     const double* __restrict__ f_ny,
                                     const double* __restrict__ f_nz,
                                     const double* __restrict__ f_area,
+                                    const double* __restrict__ f_fx,
+                                    const double* __restrict__ f_fy,
+                                    const double* __restrict__ f_fz,
                                     const double* __restrict__ f_do,
                                     const double* __restrict__ prim,
                                     const double* __restrict__ mu_mol,
                                     const double* __restrict__ phi,
+                                    int mrf_en, double ox, double oy, double oz,
+                                    double r0x, double r0y, double r0z,
                                     double* __restrict__ face_flux) {
   const int p = blockIdx.x * blockDim.x + threadIdx.x;
   if (p >= n_per) return;
@@ -457,9 +485,28 @@ __global__ void k_sa_periodic_faces(int n_per, int nc, bool sa_neg,
     face_flux[fb] = 0.0;
     return;
   }
-  const double uf = 0.5 * (prim[1 * nc + ca] + prim[1 * nc + cb]);
-  const double vf = 0.5 * (prim[2 * nc + ca] + prim[2 * nc + cb]);
-  const double wf = 0.5 * (prim[3 * nc + ca] + prim[3 * nc + cb]);
+  double ub = prim[1 * nc + cb];
+  double vb = prim[2 * nc + cb];
+  double wb = prim[3 * nc + cb];
+  if (per_is_rot[p]) {
+    const double* R = &per_rot[9 * p];
+    const double ux = R[0] * ub + R[3] * vb + R[6] * wb;
+    const double uy = R[1] * ub + R[4] * vb + R[7] * wb;
+    const double uz = R[2] * ub + R[5] * vb + R[8] * wb;
+    ub = ux;
+    vb = uy;
+    wb = uz;
+  }
+  double uf = 0.5 * (prim[1 * nc + ca] + ub);
+  double vf = 0.5 * (prim[2 * nc + ca] + vb);
+  double wf = 0.5 * (prim[3 * nc + ca] + wb);
+  if (mrf_en) {
+    double vgx, vgy, vgz;
+    mrf_vel_t(ox, oy, oz, r0x, r0y, r0z, f_fx[fa], f_fy[fa], f_fz[fa], vgx, vgy, vgz);
+    uf -= vgx;
+    vf -= vgy;
+    wf -= vgz;
+  }
   const double area = f_area[fa];
   const double mdot = (uf * f_nx[fa] + vf * f_ny[fa] + wf * f_nz[fa]) * area;
 
@@ -500,6 +547,8 @@ __global__ void k_sa_boundary_faces(int n_bf, int nc, bool sa_neg,
                                     const double* __restrict__ grad_visc,
                                     const double* __restrict__ wall_dist,
                                     const double* __restrict__ phi,
+                                    int mrf_en, double ox, double oy, double oz,
+                                    double r0x, double r0y, double r0z,
                                     double* __restrict__ face_flux) {
   const int b = blockIdx.x * blockDim.x + threadIdx.x;
   if (b >= n_bf) return;
@@ -509,12 +558,19 @@ __global__ void k_sa_boundary_faces(int n_bf, int nc, bool sa_neg,
   const double dx = f_fx[f] - cx[o];
   const double dy = f_fy[f] - cy[o];
   const double dz = f_fz[f] - cz[o];
-  const double uf = prim[1 * nc + o] + grad_visc[0 * nc + o] * dx +
-                    grad_visc[1 * nc + o] * dy + grad_visc[2 * nc + o] * dz;
-  const double vf = prim[2 * nc + o] + grad_visc[3 * nc + o] * dx +
-                    grad_visc[4 * nc + o] * dy + grad_visc[5 * nc + o] * dz;
-  const double wf = prim[3 * nc + o] + grad_visc[6 * nc + o] * dx +
-                    grad_visc[7 * nc + o] * dy + grad_visc[8 * nc + o] * dz;
+  double uf = prim[1 * nc + o] + grad_visc[0 * nc + o] * dx +
+              grad_visc[1 * nc + o] * dy + grad_visc[2 * nc + o] * dz;
+  double vf = prim[2 * nc + o] + grad_visc[3 * nc + o] * dx +
+              grad_visc[4 * nc + o] * dy + grad_visc[5 * nc + o] * dz;
+  double wf = prim[3 * nc + o] + grad_visc[6 * nc + o] * dx +
+              grad_visc[7 * nc + o] * dy + grad_visc[8 * nc + o] * dz;
+  if (mrf_en) {
+    double vgx, vgy, vgz;
+    mrf_vel_t(ox, oy, oz, r0x, r0y, r0z, f_fx[f], f_fy[f], f_fz[f], vgx, vgy, vgz);
+    uf -= vgx;
+    vf -= vgy;
+    wf -= vgz;
+  }
   const double area = f_area[f];
   const double mdot = (uf * f_nx[f] + vf * f_ny[f] + wf * f_nz[f]) * area;
 
@@ -545,11 +601,16 @@ __global__ void k_sst_interior_faces(int n_int, int nc, int nf,
                                      const double* __restrict__ f_ny,
                                      const double* __restrict__ f_nz,
                                      const double* __restrict__ f_area,
+                                     const double* __restrict__ f_fx,
+                                     const double* __restrict__ f_fy,
+                                     const double* __restrict__ f_fz,
                                      const double* __restrict__ f_do,
                                      const double* __restrict__ f_dn,
                                      const double* __restrict__ prim,
                                      const double* __restrict__ phi,
                                      const double* __restrict__ diff_cell,
+                                     int mrf_en, double ox, double oy, double oz,
+                                     double r0x, double r0y, double r0z,
                                      double* __restrict__ face_flux) {
   const int f = blockIdx.x * blockDim.x + threadIdx.x;
   if (f >= n_int) return;
@@ -557,9 +618,16 @@ __global__ void k_sst_interior_faces(int n_int, int nc, int nf,
   const int n = f_nb[f];
 
   const double rho_f = 0.5 * (prim[0 * nc + o] + prim[0 * nc + n]);
-  const double uf = 0.5 * (prim[1 * nc + o] + prim[1 * nc + n]);
-  const double vf = 0.5 * (prim[2 * nc + o] + prim[2 * nc + n]);
-  const double wf = 0.5 * (prim[3 * nc + o] + prim[3 * nc + n]);
+  double uf = 0.5 * (prim[1 * nc + o] + prim[1 * nc + n]);
+  double vf = 0.5 * (prim[2 * nc + o] + prim[2 * nc + n]);
+  double wf = 0.5 * (prim[3 * nc + o] + prim[3 * nc + n]);
+  if (mrf_en) {
+    double vgx, vgy, vgz;
+    mrf_vel_t(ox, oy, oz, r0x, r0y, r0z, f_fx[f], f_fy[f], f_fz[f], vgx, vgy, vgz);
+    uf -= vgx;
+    vf -= vgy;
+    wf -= vgz;
+  }
   const double area = f_area[f];
   const double mdot = rho_f * (uf * f_nx[f] + vf * f_ny[f] + wf * f_nz[f]) * area;
   const double inv_dist = area / d_max(f_do[f] + f_dn[f], 1.0e-30);
@@ -580,14 +648,21 @@ __global__ void k_sst_periodic_faces(int n_per, int nc, int nf,
                                      const int* __restrict__ per_fb,
                                      const int* __restrict__ per_ca,
                                      const int* __restrict__ per_cb,
+                                     const double* __restrict__ per_rot,
+                                     const int* __restrict__ per_is_rot,
                                      const double* __restrict__ f_nx,
                                      const double* __restrict__ f_ny,
                                      const double* __restrict__ f_nz,
                                      const double* __restrict__ f_area,
+                                     const double* __restrict__ f_fx,
+                                     const double* __restrict__ f_fy,
+                                     const double* __restrict__ f_fz,
                                      const double* __restrict__ f_do,
                                      const double* __restrict__ prim,
                                      const double* __restrict__ phi,
                                      const double* __restrict__ diff_cell,
+                                     int mrf_en, double ox, double oy, double oz,
+                                     double r0x, double r0y, double r0z,
                                      double* __restrict__ face_flux) {
   const int p = blockIdx.x * blockDim.x + threadIdx.x;
   if (p >= n_per) return;
@@ -603,9 +678,28 @@ __global__ void k_sst_periodic_faces(int n_per, int nc, int nf,
     return;
   }
   const double rho_f = 0.5 * (prim[0 * nc + ca] + prim[0 * nc + cb]);
-  const double uf = 0.5 * (prim[1 * nc + ca] + prim[1 * nc + cb]);
-  const double vf = 0.5 * (prim[2 * nc + ca] + prim[2 * nc + cb]);
-  const double wf = 0.5 * (prim[3 * nc + ca] + prim[3 * nc + cb]);
+  double ub = prim[1 * nc + cb];
+  double vb = prim[2 * nc + cb];
+  double wb = prim[3 * nc + cb];
+  if (per_is_rot[p]) {
+    const double* R = &per_rot[9 * p];
+    const double ux = R[0] * ub + R[3] * vb + R[6] * wb;
+    const double uy = R[1] * ub + R[4] * vb + R[7] * wb;
+    const double uz = R[2] * ub + R[5] * vb + R[8] * wb;
+    ub = ux;
+    vb = uy;
+    wb = uz;
+  }
+  double uf = 0.5 * (prim[1 * nc + ca] + ub);
+  double vf = 0.5 * (prim[2 * nc + ca] + vb);
+  double wf = 0.5 * (prim[3 * nc + ca] + wb);
+  if (mrf_en) {
+    double vgx, vgy, vgz;
+    mrf_vel_t(ox, oy, oz, r0x, r0y, r0z, f_fx[fa], f_fy[fa], f_fz[fa], vgx, vgy, vgz);
+    uf -= vgx;
+    vf -= vgy;
+    wf -= vgz;
+  }
   const double area = f_area[fa];
   const double mdot = rho_f * (uf * f_nx[fa] + vf * f_ny[fa] + wf * f_nz[fa]) * area;
   const double inv_dist = area / d_max(f_do[fa] + f_do[fb], 1.0e-30);
@@ -649,6 +743,8 @@ __global__ void k_sst_boundary_faces(int n_bf, int nc, int nf,
                                      const double* __restrict__ phi,
                                      const double* __restrict__ diff_cell,
                                      const double* __restrict__ grad_diff,
+                                     int mrf_en, double ox, double oy, double oz,
+                                     double r0x, double r0y, double r0z,
                                      double* __restrict__ face_flux) {
   const int b = blockIdx.x * blockDim.x + threadIdx.x;
   if (b >= n_bf) return;
@@ -661,12 +757,19 @@ __global__ void k_sst_boundary_faces(int n_bf, int nc, int nf,
   const double rho_f = d_max(prim[0 * nc + o] + grad_rho[0 * nc + o] * dx +
                                  grad_rho[1 * nc + o] * dy + grad_rho[2 * nc + o] * dz,
                              1.0e-12);
-  const double uf = prim[1 * nc + o] + grad_visc[0 * nc + o] * dx +
-                    grad_visc[1 * nc + o] * dy + grad_visc[2 * nc + o] * dz;
-  const double vf = prim[2 * nc + o] + grad_visc[3 * nc + o] * dx +
-                    grad_visc[4 * nc + o] * dy + grad_visc[5 * nc + o] * dz;
-  const double wf = prim[3 * nc + o] + grad_visc[6 * nc + o] * dx +
-                    grad_visc[7 * nc + o] * dy + grad_visc[8 * nc + o] * dz;
+  double uf = prim[1 * nc + o] + grad_visc[0 * nc + o] * dx +
+              grad_visc[1 * nc + o] * dy + grad_visc[2 * nc + o] * dz;
+  double vf = prim[2 * nc + o] + grad_visc[3 * nc + o] * dx +
+              grad_visc[4 * nc + o] * dy + grad_visc[5 * nc + o] * dz;
+  double wf = prim[3 * nc + o] + grad_visc[6 * nc + o] * dx +
+              grad_visc[7 * nc + o] * dy + grad_visc[8 * nc + o] * dz;
+  if (mrf_en) {
+    double vgx, vgy, vgz;
+    mrf_vel_t(ox, oy, oz, r0x, r0y, r0z, f_fx[f], f_fy[f], f_fz[f], vgx, vgy, vgz);
+    uf -= vgx;
+    vf -= vgy;
+    wf -= vgz;
+  }
   const double area = f_area[f];
   const double mdot = rho_f * (uf * f_nx[f] + vf * f_ny[f] + wf * f_nz[f]) * area;
   const double inv_dist = area / d_max(f_do[f], 1.0e-30);
@@ -800,6 +903,10 @@ void CudaTurbTransport::evaluate_residual_on_device(const double* d_prim, const 
   }
 
   // 2. Cell source/sink (and SST diffusivity + density/diffusivity gradients)
+  const int mrf_en = cfg_.mrf.enabled() ? 1 : 0;
+  const double ox = cfg_.mrf.omega[0], oy = cfg_.mrf.omega[1], oz = cfg_.mrf.omega[2];
+  const double r0x = cfg_.mrf.origin[0], r0y = cfg_.mrf.origin[1], r0z = cfg_.mrf.origin[2];
+
   if (cfg_.model == TurbModelKind::Sa) {
     k_sa_sources<<<grd_c, blk>>>(nc, cfg_.sa_use_ft2, cfg_.sa_neg, d_prim, d_mu_mol, d_grad_visc,
                                  dmesh_.d_wall_dist, d_phi, d_grad_phi_, d_src_, d_lam_);
@@ -808,15 +915,17 @@ void CudaTurbTransport::evaluate_residual_on_device(const double* d_prim, const 
       k_sa_interior_faces<<<(n_int + blk - 1) / blk, blk>>>(
           n_int, nc, cfg_.sa_neg, dmesh_.d_face_owner, dmesh_.d_face_neighbour,
           dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
+          dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
           dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour, d_prim, d_mu_mol, d_phi,
-          d_face_flux_);
+          mrf_en, ox, oy, oz, r0x, r0y, r0z, d_face_flux_);
     }
     if (n_per > 0) {
       k_sa_periodic_faces<<<(n_per + blk - 1) / blk, blk>>>(
           n_per, nc, cfg_.sa_neg, dmesh_.d_per_face_a, dmesh_.d_per_face_b,
-          dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_face_nx, dmesh_.d_face_ny,
-          dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, d_prim, d_mu_mol, d_phi,
-          d_face_flux_);
+          dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_per_rot, dmesh_.d_per_is_rot,
+          dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
+          dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz, dmesh_.d_face_d_owner,
+          d_prim, d_mu_mol, d_phi, mrf_en, ox, oy, oz, r0x, r0y, r0z, d_face_flux_);
     }
     if (n_bf > 0) {
       k_sa_boundary_faces<<<(n_bf + blk - 1) / blk, blk>>>(
@@ -825,7 +934,7 @@ void CudaTurbTransport::evaluate_residual_on_device(const double* d_prim, const 
           dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
           dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz, dmesh_.d_face_d_owner,
           dmesh_.d_cell_cx, dmesh_.d_cell_cy, dmesh_.d_cell_cz, d_prim, d_mu_mol, d_grad_visc,
-          dmesh_.d_wall_dist, d_phi, d_face_flux_);
+          dmesh_.d_wall_dist, d_phi, mrf_en, ox, oy, oz, r0x, r0y, r0z, d_face_flux_);
     }
   } else if (cfg_.model == TurbModelKind::Sst) {
     k_sst_sources<<<grd_c, blk>>>(nc, cfg_.sst_use_log_omega, d_prim, d_mu_mol, d_grad_visc,
@@ -842,14 +951,17 @@ void CudaTurbTransport::evaluate_residual_on_device(const double* d_prim, const 
       k_sst_interior_faces<<<(n_int + blk - 1) / blk, blk>>>(
           n_int, nc, nf, dmesh_.d_face_owner, dmesh_.d_face_neighbour,
           dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
-          dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour, d_prim, d_phi, d_diff_, d_face_flux_);
+          dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz,
+          dmesh_.d_face_d_owner, dmesh_.d_face_d_neighbour, d_prim, d_phi, d_diff_,
+          mrf_en, ox, oy, oz, r0x, r0y, r0z, d_face_flux_);
     }
     if (n_per > 0) {
       k_sst_periodic_faces<<<(n_per + blk - 1) / blk, blk>>>(
           n_per, nc, nf, dmesh_.d_per_face_a, dmesh_.d_per_face_b,
-          dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_face_nx, dmesh_.d_face_ny,
-          dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_d_owner, d_prim, d_phi, d_diff_,
-          d_face_flux_);
+          dmesh_.d_per_cell_a, dmesh_.d_per_cell_b, dmesh_.d_per_rot, dmesh_.d_per_is_rot,
+          dmesh_.d_face_nx, dmesh_.d_face_ny, dmesh_.d_face_nz, dmesh_.d_face_area,
+          dmesh_.d_face_fx, dmesh_.d_face_fy, dmesh_.d_face_fz, dmesh_.d_face_d_owner,
+          d_prim, d_phi, d_diff_, mrf_en, ox, oy, oz, r0x, r0y, r0z, d_face_flux_);
     }
     if (n_bf > 0) {
       k_sst_boundary_faces<<<(n_bf + blk - 1) / blk, blk>>>(
@@ -859,7 +971,7 @@ void CudaTurbTransport::evaluate_residual_on_device(const double* d_prim, const 
           dmesh_.d_face_nz, dmesh_.d_face_area, dmesh_.d_face_fx, dmesh_.d_face_fy,
           dmesh_.d_face_fz, dmesh_.d_face_d_owner, dmesh_.d_cell_cx, dmesh_.d_cell_cy,
           dmesh_.d_cell_cz, d_prim, d_mu_mol, d_grad_visc, d_grad_rho_, dmesh_.d_wall_dist,
-          d_phi, d_diff_, d_grad_diff_, d_face_flux_);
+          d_phi, d_diff_, d_grad_diff_, mrf_en, ox, oy, oz, r0x, r0y, r0z, d_face_flux_);
     }
   }
 
